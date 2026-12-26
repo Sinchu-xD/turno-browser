@@ -16,6 +16,9 @@
  * a conic gradient turned by the Web Animations API, once every 11 s, seen only through a soft band
  * at the edge. No `@property` (ignored in a shadow tree, and visible to the page on the document).
  * With reduced motion it stands still.
+ *
+ * When an action arrives, the stroke finds the blocks in view before its target, in reading order
+ * (`stroke`); what comes after the target is never among them.
  */
 
 /** A rectangle in viewport CSS pixels. */
@@ -49,6 +52,8 @@ export type OverlayCommand =
   | { op: "move"; key: string; x: number; y: number; ms: number }
   /** `kind`: the action the element is the target of; the Chrome-drawn cursor colors its box by it. */
   | { op: "ring"; key: string; box: OverlayBox | null; kind?: "click" | "hover" | "type" | "drag" }
+  /** The stroke that searches down to `box`, over `ms` (`strokeOver`). Reduced motion skips it. */
+  | { op: "stroke"; key: string; box: OverlayBox; ms: number }
   | { op: "ripple"; key: string; x: number; y: number }
   | { op: "typing"; key: string; box: OverlayBox | null }
   /** `failed`: the call that ended failed (the Chrome-drawn cursor shows its box in red a moment). */
@@ -139,6 +144,20 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     visible: boolean;
     reduced: boolean;
     text: OverlayText;
+    strokes: number;
+    /**
+     * The last stroke: the blocks in view, those it runs over before the target, the time spent
+     * finding them and its longest slice. None drawn when the search outlasted the stroke.
+     */
+    stroke?: {
+      inView: number;
+      drawn: number;
+      looked: number;
+      findMs: number;
+      longest: number;
+      ms: number;
+      boxes: { x: number; y: number }[];
+    };
   };
   const w = window as unknown as Record<string, Parts | undefined>;
   const important = (el: HTMLElement, props: Record<string, string>) => {
@@ -259,6 +278,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       stuck: false,
       visible: true,
       reduced,
+      strokes: 0,
       // Every batch from the host starts with the words (`text`).
       text: { working: "", workingAs: "", paused: "", yourTurn: "", stuck: "" },
     };
@@ -318,6 +338,116 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
   };
 
   const colorOf = (key: string) => parts.cursors.get(key)?.color ?? "#2b59ff";
+
+  // The stroke that searches down to the target, as the presence trial drew it.
+  // A block: an element of BLOCKS (what a person reads or acts on), the outermost of each nest,
+  // visible, with at least 18 x 10 px in view and less than half the view (a block that big is
+  // the page's layout: its parts count instead); the thirty largest when there are more. In view:
+  // the part of its box inside the viewport less 4 px at each edge. Reading order: top to bottom
+  // by rows (a block within 12 px of the top of a row's first block is in that row), left to
+  // right within a row. Before the target: it ends above the target's top, or it starts above the
+  // target's middle and ends left of it. The stroke takes the eight of those nearest the target,
+  // runs over them in reading order and lands on the target.
+  // Only the elements near the target in the document are looked at (3,000 shown ones before it,
+  // 1,000 after; a hidden subtree or an SVG is skipped whole), so the cost does not grow with the
+  // page; and in idle time, in slices of at most 4 ms (checked before each element) that give way
+  // to input, so an action never waits for it. A search that outlasts the stroke draws nothing.
+  const BLOCKS =
+    "h1,h2,h3,h4,h5,h6,p,img,figure,input:not([type=hidden]),textarea,select,button,[role=button],[role=link],ul,ol,dl,li,table,tr,pre,blockquote,summary,label,a";
+  type Block = { e: Element; x: number; y: number; w: number; h: number; row: number };
+  const inputPending = () =>
+    (navigator as unknown as { scheduling?: { isInputPending?: () => boolean } }).scheduling?.isInputPending?.() ===
+    true;
+  const strokeOver = (to: OverlayBox, ms: number) => {
+    const t0 = performance.now();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const found: Block[] = [];
+    const look = (e: Element) => {
+      if (!e.matches(BLOCKS)) return;
+      let r = e.getBoundingClientRect();
+      if (r.bottom < 4 || r.top > vh - 4 || r.right < 4 || r.left > vw - 4 || r.width < 18 || r.height < 10) return;
+      if (!e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return;
+      // A paragraph or heading of text alone is as wide as its text.
+      if (!e.children.length && /^(P|H[1-6]|SUMMARY)$/.test(e.tagName)) {
+        const range = document.createRange();
+        range.selectNodeContents(e);
+        const t = range.getBoundingClientRect();
+        if (t.width > 6) r = t;
+      }
+      const x = Math.max(r.left, 4);
+      const y = Math.max(r.top, 4);
+      const w = Math.min(r.right, vw - 4) - x;
+      const h = Math.min(r.bottom, vh - 4) - y;
+      if (w >= 18 && h >= 10 && w * h <= vw * vh * 0.5) found.push({ e, x, y, w, h, row: 0 });
+    };
+    // Skips a subtree with no box (`display: contents` has none but shows its children) or an SVG.
+    const acceptNode = (e: Element) =>
+      e instanceof SVGElement || (!e.checkVisibility() && getComputedStyle(e).display !== "contents")
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT;
+    function* nearby(): Generator<Element> {
+      const anchor = document.elementFromPoint(to.x + to.width / 2, to.y + to.height / 2);
+      if (!anchor) return;
+      yield anchor; // the target itself is a block in view too
+      for (const [dir, n] of [
+        ["previousNode", 3000],
+        ["nextNode", 1000],
+      ] as const) {
+        const walker = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_ELEMENT, { acceptNode });
+        walker.currentNode = anchor;
+        for (let i = 0, e = walker[dir](); i < n && e && found.length <= 600; i++, e = walker[dir]())
+          yield e as Element;
+      }
+    }
+    const near = nearby();
+    let work = 0;
+    let looked = 0;
+    let longest = 0;
+    const scan = (d: IdleDeadline) => {
+      if (w[GLOBAL] !== parts) return; // removed meanwhile
+      const start = performance.now();
+      if (start - t0 > ms) {
+        parts.stroke = { inView: 0, drawn: 0, looked, findMs: work, longest, ms, boxes: [] };
+        return;
+      }
+      const end = start + (d.didTimeout ? 4 : Math.min(4, d.timeRemaining()));
+      let done = false;
+      while (!done && performance.now() < end && !inputPending()) {
+        const n = near.next();
+        done = !!n.done;
+        if (done) break;
+        look(n.value);
+        looked++;
+      }
+      work += performance.now() - start;
+      longest = Math.max(longest, performance.now() - start);
+      if (done) finish();
+      else requestIdleCallback(scan, { timeout: 100 });
+    };
+    const finish = () => {
+      const all = new Set(found.map((b) => b.e));
+      let blocks = found.filter((b) => {
+        for (let up = b.e.parentElement; up; up = up.parentElement) if (all.has(up)) return false;
+        return true;
+      });
+      if (blocks.length > 30) blocks = blocks.sort((a, b) => b.w * b.h - a.w * a.h).slice(0, 30);
+      blocks.sort((a, b) => a.y - b.y || a.x - b.x);
+      let top = Number.NEGATIVE_INFINITY;
+      let row = -1;
+      for (const b of blocks) {
+        if (b.y - top >= 12) [top, row] = [b.y, row + 1];
+        b.row = row;
+      }
+      blocks.sort((a, b) => a.row - b.row || a.x - b.x);
+      const mid = to.y + to.height / 2;
+      const before = blocks.filter((b) => b.y + b.h <= to.y + 2 || (b.y < mid && b.x + b.w <= to.x + 2)).slice(-8);
+      const list = [...before, { x: to.x, y: to.y, w: to.width, h: to.height }];
+      const boxes = list.map(({ x, y }) => ({ x, y }));
+      parts.stroke = { inView: blocks.length, drawn: before.length, looked, findMs: work, longest, ms, boxes };
+    };
+    requestIdleCallback(scan, { timeout: 100 });
+  };
 
   const paintBadge = () => {
     const on = parts.busy.size > 0 || parts.thinking.size > 0 || parts.paused || parts.stuck;
@@ -442,6 +572,12 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
         ring.classList.add("show");
         const r = ring;
         later(`ring:${cmd.key}`, 1600, () => r.classList.remove("show"));
+        break;
+      }
+      case "stroke": {
+        if (parts.reduced || cmd.ms <= 0) break;
+        parts.strokes++;
+        strokeOver(cmd.box, cmd.ms);
         break;
       }
       case "ripple": {
