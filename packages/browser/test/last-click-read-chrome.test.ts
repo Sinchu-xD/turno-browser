@@ -37,11 +37,16 @@ const lateButton = (ms: number) => `<title>checkout</title>${ORDER}<form aria-la
     document.getElementById("f").append(b);
   }, ${ms})</script>`;
 
-/** A form whose two plain fields show after `a` and `b` ms. */
+/**
+ * A form whose two plain fields show `a` and `b` ms after a `start` event on the document, which
+ * the test sends just before the fill (the agent's scripts run apart from the page's own, the DOM
+ * is shared): counted from the page's load instead, the time the navigation itself took
+ * on a slow machine would move both fields closer to the fill.
+ */
 const lateFields = (a: number, b: number) => `<title>fields</title><form id="f"></form>
   <script>
     const add = (id) => { const i = document.createElement("input"); i.id = id; document.getElementById("f").append(i); };
-    setTimeout(() => add("user"), ${a}); setTimeout(() => add("note"), ${b});
+    document.addEventListener("start", () => { setTimeout(() => add("user"), ${a}); setTimeout(() => add("note"), ${b}); }, { once: true });
   </script>`;
 
 /** A sign-in form whose password field shows after `ms`. */
@@ -245,13 +250,16 @@ describe.skipIf(reason !== undefined)(
 
     it("gives the click's own error for a button not there after 2 s, at once, and never clicks it", async () => {
       const client = await start();
-      await ok(client, "browser_navigate", { url: `${web.url}/late?ms=3000` });
+      // The button shows after 6 s, well past the check's 2 s: a second read of the target (the
+      // flow capture's, with its own 2 s) would then run to its end, so the call would take 4 s or
+      // more, while the check's 2 s alone have taken up to 2942 ms on a slow runner.
+      await ok(client, "browser_navigate", { url: `${web.url}/late?ms=6000` });
       const clicked = await call(client, "browser_click", { target: "#order", element: "Place order button" });
       expect(clicked.isError, clicked.text).toBe(true);
       expect(clicked.text).toContain('"#order" does not match any elements');
-      // The 2 s are the check's alone: the flow capture adds no read of its own.
-      expect(clicked.ms).toBeLessThan(2_900);
-      await settle(2_000);
+      expect(clicked.ms).toBeLessThan(3_500);
+      // Past the moment the button shows: it is never clicked.
+      await settle(5_000);
       expect(await evaluate(client, "() => document.title")).toContain('"checkout"');
     }, 60_000);
 
@@ -311,6 +319,7 @@ describe.skipIf(reason !== undefined)(
     it("gives a form's fields one time to show between them, not 2 s each", async () => {
       const client = await start();
       await ok(client, "browser_navigate", { url: `${web.url}/fields?a=1500&b=3000` });
+      expect(await result(client, "() => document.dispatchEvent(new Event('start'))")).toBe(true);
       const form = await call(client, "browser_fill_form", {
         fields: [
           { name: "User", type: "textbox", target: "#user", value: "ada" },

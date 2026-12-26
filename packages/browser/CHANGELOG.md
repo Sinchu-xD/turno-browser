@@ -1,5 +1,38 @@
 # turno-browser
 
+## 0.27.1
+
+### Patch Changes
+
+- d4a881e: The challenge detector decides whether a page is short (1,500 characters or less, where a phrase in the body counts) from its visible text at the common window width that shows the most text, not only at the width it is read at. Since 0.27.0 a docs page whose contents are shown only on narrower screens read as short at a 1280 pixel window, and a word such as "captcha" in its prose made it a captcha page. A block page that repeats its menu for phones and desktops is as long as one copy, so it stays short, and text hidden at every width still does not count.
+- 04c2fca: `browser_tabs` with `action: "list"` no longer fails when a tab closes while the tabs are read (a popup the domain policy takes back, a page that closes itself): the list runs once more while the browser is open, and a second failure comes back as it is.
+
+## 0.27.0
+
+### Minor Changes
+
+- a69ef0a: The challenge detector reads breakpoint classes at the page's own width: `classifyPage` uses the page's viewport width (1200 pixels, as before, when the page has no viewport of its own), and `classifyChallenge(html, { width })` takes one. So a message in `hidden xl:block` counts on a page 1280 pixels wide, as on a page opened with Playwright's default viewport. Bootstrap 3's `visible-*` and `hidden-*` classes are read as the ranges they are (xs below 768, sm to 991, md to 1199, lg from 1200). A variant named after a member every JavaScript object has (`constructor:hidden`, `toString:hidden`) is no breakpoint, so it no longer hides the element.
+
+### Patch Changes
+
+- cbf08a3: The note an agent gets after a live view pause no longer says a tab's title went blank when the person navigated and resumed right away: a tab still loading its new document is read once that document is parsed, within the same one second as before.
+
+## 0.26.0
+
+### Minor Changes
+
+- 0d71ce1: A headless Chrome gets the coherent user agent by default from its first launch, without a `login` before and for a profile without identity.json too: when turno has not read that Chrome version's client hints yet, the launch reads them with a short extra headless launch and keeps them, and the launch check runs as before. When they cannot be read or the check fails, the server's stderr says so and Chrome starts with its own user agent. A headed Chrome is unchanged, and `userAgent` in identity.json (`coherent` or `off`) still wins.
+- 7130006: `turno-browser/engine` cools a site down across the workers that share a store: `coolDown(url, { forMs, reason })` stores it, `admit` then rejects that site with the new `PaceError` code `COOLING` (with `site` and `until`), `cooling(url)` reads it and `endCoolDown(site, since)` ends it. The caller decides when to cool a site and for how long. `admit` now reads the store for every URL, so a failing store also rejects a URL no budget matches, and it refuses with a `TypeError` a URL whose host names no site, such as `http://./`.
+
+### Patch Changes
+
+- e2148c6: The default coherent user agent in a headless Chrome stays on when the client hints it read cannot be kept on disk, and kept client hints that name another Chrome build are read again and replaced instead of failing the launch check on every launch. When the read fails, the default is off until the server restarts, and the note says a restart reads them again; an explicit `"userAgent": "coherent"` reads again on each launch.
+- 4822146: A failed client hints read for an explicit `"userAgent": "coherent"` no longer says a restart is needed, since the next launch reads again, and its message no longer repeats its prefix. A read that succeeds clears a failure remembered for the default user agent.
+- bedf8ff: The challenge detector reads an element's classes as the 1200-pixel window Chrome opens on a desktop: for display and for visibility apart, an important class beats one that is not, then the class of the widest breakpoint that applies wins, and a hiding class wins a tie. A class shown only on narrower screens (`visible-md`), only on paper (`visible-print`) or past 1200 (`xl:block`, `d-xxl-block`), hidden again at a wider breakpoint (`md:block lg:hidden`, `d-md-block d-lg-none`) or hidden from some width on (`md:hidden`, `d-md-none`, `hidden-lg`) counts as hidden, and `min-[900px]:`, `min-md:`, `@md:`, `max-2xl:` and the important mark on the utility (`md:!block`, `md:block!`) show an element as `md:block` does. On 47 saved pages from real sign-in flows no verdict changed.
+- a015774: The challenge detector reads a few more class lists as a browser shows them: `visible-print` hides an element next to `visible-lg`, the generic hiding classes (`hide`, `is-hidden`, `ng-hide`, ...) are important as in the stylesheets that define them, so `is-hidden md:block` stays hidden, and a bare utility with the important mark (`hidden !block`) shows the element. A tag name with an underscore (`<my_el contenteditable>`) is read as a tag.
+- e70d5bf: `turno-browser/engine`: once the store acknowledges an admission in time, `admit` resolves and records only `admit`, even when its signal aborts or its deadline passes before it returns; before, the slot was spent and the call rejected with `CLOSED` or `TIMEOUT` as well. Each attempt starts from a fresh state.
+- dd29a09: Examples in help text and messages use the identities work, personal and client.
+
 ## 0.25.0
 
 ### Minor Changes

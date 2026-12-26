@@ -14,10 +14,14 @@ and the workflow run that built it. What users can check is in
   agent adapter interface are stable. From then on, breaking changes need a major version.
 - **Node**: every line that is LTS (active or maintenance) when a release ships. Today that is
   22, 24 and 26; `engines` says `>=22.11` (the floor of Changesets 3). CI on main tests all
-  three on macOS and Linux, and Windows on Node 22 and 24. A pull request splits the browser
-  suite across the three Linux lines, as a merge group does, and runs the full browser suite on
-  Windows and, when its scope needs it, the full check on macOS, both on Node 24 only. A Node
-  line leaves the matrix, and `engines`, in the first minor release after its end of life.
+  three on macOS and Linux, and Windows on Node 22 and 24. The browser suite, most of a check's
+  time, runs in parts that take about as long, each on a runner of its own
+  (`packages/browser/test/helpers/shard-sequencer.ts`): on main, two per Linux and Windows line,
+  and on macOS a third per line, so each browser test runs once on macOS while the other checks
+  run on every line; on a pull request, six across the three Linux lines (a merge group runs the
+  same six) and five on Windows Node 24. When its scope needs it, a pull request also runs the
+  full check on macOS, on Node 24 only. A Node line leaves the matrix, and `engines`, in the
+  first minor release after its end of life.
 
 ## Every change
 
@@ -67,11 +71,14 @@ to `main`, in four jobs:
    repository checks; the test suites ran in `ci` on the same push), `pnpm pack:check`, then
    `scripts/release-plan.mjs` packs every public package whose version is not on npm yet and
    writes a CycloneDX SBOM per package. Before the tarballs go up as a workflow artifact,
-   `scripts/ci-green.mjs` waits, for up to 150 minutes, until the `ci` run of the push of the
+   `scripts/ci-green.mjs` waits, for up to 240 minutes, until the `ci` run of the push of the
    same commit has passed in its current attempt, with its `ci passed` job, which needs every job
    a push runs. A ci that failed fails this job at once: rerun ci's failed jobs, and once that
-   passes, use "Re-run failed jobs" on the release run. This job has no `id-token` and no
-   secrets.
+   passes, use "Re-run failed jobs" on the release run. The one exception is a run whose only
+   failures are jobs GitHub gave no runner (it cancels a job it could not place after 15 minutes
+   to an hour when macOS runners run short): `ci-retry.yml` runs those jobs again, up to three
+   attempts in all, and this job keeps waiting, as long as each new attempt starts within 45
+   minutes of the one before. This job has no `id-token` and no secrets.
 3. **publish**: in the protected `npm` environment, downloads the tarballs, attests them
    (`actions/attest-build-provenance`) and runs `npm publish <tarball> --provenance` for each,
    dependencies first: `release-plan.mjs` lists a package after the workspace packages it
@@ -232,14 +239,17 @@ Releases after that need nothing by hand. The same steps apply to any other new 
   `pull_request_target`, no cache in the release workflow. `zizmor.yml` lints the workflows on
   every change to `.github/`; `scorecard.yml` runs the OpenSSF Scorecard weekly. Harden-Runner,
   by job:
-  - Block mode, with an allow list each: the four jobs of `release.yml`, and the Linux smoke
-    job and the upload job of `standalone.yml`. When one fails with a blocked connection, see
+  - Block mode, with an allow list each: the four jobs of `release.yml`, the jobs of
+    `main-watch.yml` and `ci-retry.yml`, and the Linux smoke job and the upload job of
+    `standalone.yml`. When one fails with a blocked connection, see
     "Egress allow lists" below.
   - Audit mode: the build job and the macOS and Windows smoke jobs of `standalone.yml` (GitHub's
-    macOS and Windows runners support only audit mode), and the Linux jobs of `ci.yml`,
-    `install.yml`, `bench.yml`, `short-bench.yml`, `docs.yml`, `scorecard.yml` and `zizmor.yml`.
-  - None: the macOS jobs of `ci.yml`, `install.yml` and `bench.yml`, and the Windows job of
-    `ci.yml`.
+    macOS and Windows runners support only audit mode), the Linux jobs of `ci.yml` except its
+    `check` gates, and the Linux jobs of `install.yml`, `bench.yml`, `short-bench.yml`,
+    `docs.yml`, `scorecard.yml` and `zizmor.yml`.
+  - None: the macOS jobs of `ci.yml`, `install.yml` and `bench.yml`, the Windows job of
+    `ci.yml`, and the three `check (ubuntu-latest, node N)` gates of `ci.yml`, which only test
+    the browser job's result and reach no host.
 - Dependencies: pnpm waits three days before installing a newly published version
   (`minimumReleaseAge`), refuses a version that lost its provenance (`trustPolicy:
   no-downgrade`) and refuses an unsupported Node (`engineStrict`). Dependabot opens one grouped
@@ -252,8 +262,8 @@ Releases after that need nothing by hand. The same steps apply to any other new 
 
 ## Egress allow lists
 
-Each job of `release.yml` and each Linux job of `standalone.yml` lists the hosts it may reach
-under `allowed-endpoints`. A host outside the list is blocked, and the step that needed it
+Each job of `release.yml`, `main-watch.yml` and `ci-retry.yml`, and each Linux job of
+`standalone.yml`, lists the hosts it may reach under `allowed-endpoints`. A host outside the list is blocked, and the step that needed it
 fails (a timeout or `ECONNREFUSED`, often a pnpm `ERR_PNPM_META_FETCH_FAIL`). To check a run, open the "View security insights"
 link that Harden-Runner prints in the job log: its Network events tab lists every connection,
 blocked ones marked. To add a host, append `host:443` to that job's list in a pull request.

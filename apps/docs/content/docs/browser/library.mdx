@@ -191,7 +191,16 @@ sees and types into, whatever it is for (a sign-in form, a chat box): at worst a
 unreported, never a block. A frame with only boxes to tick, a select or a file input (a cookie
 consent) does not count.
 
-For HTML you already have, use `classifyChallenge(html)` to get the kind and markers.
+A message hidden by a breakpoint class (`hidden xl:block`, `d-none d-lg-block`) counts only at a
+width where it shows. The main frame is read at the page's viewport width (`page.viewportSize()`);
+a page with no viewport of its own, as in a windowed Chrome, and every child frame are read at
+1200 pixels, the window Chrome opens on a desktop. A page opened with Playwright's defaults has a
+1280-pixel viewport, so a class such as `xl:block` (from 1280) applies there. A viewport width
+that is not a positive finite number throws a `RangeError`.
+
+For HTML you already have, use `classifyChallenge(html)` to get the kind and markers, and
+`classifyChallenge(html, { width: 1280 })` to read it at the width it was shown at. A `width` that
+is not a positive finite number throws a `RangeError`.
 
 ## Share a pace across workers
 
@@ -216,8 +225,8 @@ slot is spent and the call rejects with `STORE`. Once a write is acknowledged in
 resolves, even if its signal aborts or its 60 s pass before it returns. Each window
 grows by 200 ms plus the largest `maxWriteMs` any worker has stored for the identity. The
 stored value only rises, so a lower value takes effect only for a new identity, or once you
-delete `identity/<id>/pace` in your own store, which also forgets the identity's counted times. A worker still running with a larger value
-stores it again on its next admission.
+delete `identity/<id>/pace` in your own store, which also forgets the identity's counted
+times. A worker still running with a larger value stores it again on its next admission.
 A store call that never settles holds the instance's other writes until it expires at 60 s.
 
 Respond to each `PaceError.code` as follows.
@@ -244,8 +253,8 @@ Share one `memoryStore()` within a process or supply a shared `StateStore`.
 
 Each counted admission rewrites one JSON value (up to 8 MiB) at `identity/<id>/pace`
 (up to 256 bytes). Write latency and contention limit throughput. The format has
-`"v": 1`, with exactly its four keys (`v`, `w`, `log`, `agent`): any other field is a new format. A newer format returns
-`STORE` and is never overwritten.
+`"v": 1`, with exactly its four keys (`v`, `w`, `log`, `agent`): any other field is a new
+format. A newer format returns `STORE` and is never overwritten.
 
 Workers can use different rule sets. Each enforces its own rules over the times all workers
 store. A rule's ID covers its match and window, so a new match or window starts empty.

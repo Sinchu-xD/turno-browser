@@ -101,9 +101,69 @@ test("waits while ci runs, then passes; gives up with the reason when the wait i
   );
 });
 
+/** An API over one failed run whose jobs and their annotations are given. */
+function cutApi(fields, jobs, notes = {}) {
+  return (path) => {
+    if (path.endsWith("/workflows/ci.yml")) return { id: 7, path: ".github/workflows/ci.yml" };
+    if (path.includes("/runs?")) return { workflow_runs: [run({ conclusion: "failure", ...fields })] };
+    const annotations = /check-runs\/(\d+)\/annotations/.exec(path);
+    if (annotations) return notes[annotations[1]] ?? [];
+    return [{ jobs }];
+  };
+}
+const NO_RUNNER = { message: "The job was not acquired by Runner of type hosted even after multiple attempts" };
+const ended = "2026-12-22T07:44:00Z";
+const minutesAfter = (minutes) => () => Date.parse(ended) + minutes * 60_000;
+const macos = { id: 5, name: "browser (macos-latest, node 22, 1/3)", conclusion: "cancelled", steps: [] };
+
+test("a run that failed only for want of a runner is waited for, as ci-retry runs it again", () => {
+  const api = cutApi({ updated_at: ended }, [macos, { id: 6, name: "check (ubuntu)", conclusion: "success" }], {
+    5: [NO_RUNNER],
+  });
+  assert.match(
+    look({ repo, sha, api, now: minutesAfter(2) }).wait,
+    /got no runner for browser \(macos-latest, node 22, 1\/3\)/,
+  );
+  // No new attempt within the grace, or the last attempt: the run failed.
+  assert.throws(() => look({ repo, sha, api, now: minutesAfter(46) }), /no new attempt started within 45 minutes/);
+  const last = cutApi({ updated_at: ended, run_attempt: 3 }, [macos], { 5: [NO_RUNNER] });
+  assert.throws(() => look({ repo, sha, api: last, now: minutesAfter(2) }), NotGreen);
+});
+
+test("any other failure beside a missing runner fails the run at once", () => {
+  const now = minutesAfter(2);
+  const failing = [
+    cutApi({ updated_at: ended }, [macos], { 5: [{ message: "Process completed with exit code 1." }] }),
+    cutApi({ updated_at: ended }, [{ ...macos, steps: [{ name: "Set up job" }] }], { 5: [NO_RUNNER] }),
+    cutApi({ updated_at: ended }, [macos, { id: 8, name: "windows", conclusion: "failure", steps: [] }], {
+      5: [NO_RUNNER],
+    }),
+    cutApi({ updated_at: ended }, [{ id: 9, name: PASSED_JOB, conclusion: "failure", steps: [{ name: "check" }] }]),
+  ];
+  for (const api of failing) assert.throws(() => look({ repo, sha, api, now }), NotGreen);
+  // The usual shape: the cut job, and the ci passed job that ran and failed with it.
+  const usual = cutApi(
+    { updated_at: ended },
+    [macos, { id: 9, name: PASSED_JOB, conclusion: "failure", steps: [{ name: "check" }] }],
+    { 5: [NO_RUNNER] },
+  );
+  assert.match(
+    look({ repo, sha, api: usual, now }).wait,
+    /got no runner for browser \(macos-latest, node 22, 1\/3\); ci-retry/,
+  );
+  // A run cancelled as a whole is not ci-retry's to run again.
+  const cancelled = cutApi({ updated_at: ended, conclusion: "cancelled" }, [macos], { 5: [NO_RUNNER] });
+  assert.throws(() => look({ repo, sha, api: cancelled, now }), /ended with cancelled/);
+  // The ci passed job itself may be the one that got no runner.
+  const passedCut = cutApi({ updated_at: ended }, [{ id: 9, name: PASSED_JOB, conclusion: "cancelled", steps: [] }], {
+    9: [NO_RUNNER],
+  });
+  assert.match(look({ repo, sha, api: passedCut, now }).wait, /got no runner for ci passed/);
+});
+
 // Jobs that run only for a pull request or a merge group, and so are skipped on a push. Every
 // other job of ci.yml must be one the ci passed job needs, or the release would not wait for it.
-const PULL_REQUEST_ONLY = ["macos-scope", "check-macos", "pull-request"];
+const PULL_REQUEST_ONLY = ["macos-scope", "check", "check-macos", "pull-request"];
 
 test("ci.yml: the ci passed job needs every job a push runs", () => {
   const yml = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
@@ -125,6 +185,42 @@ test("ci.yml: the ci passed job needs every job a push runs", () => {
       assert.doesNotMatch(when, /'push'|github\.event_name != /, `${id} runs only on a pull request, never on a push`);
       assert.ok(!needs.includes(id), `${id} runs only on a pull request, so ci-passed must not need it`);
     } else assert.ok(needs.includes(id), `ci-passed does not need the job "${id}": add it to its needs`);
+  }
+});
+
+test("ci.yml: every split of the browser suite runs each part exactly once", () => {
+  const yml = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  // The matrices' JSON literals, the push one and the pull request one of each job.
+  const lists = [...yml.matchAll(/'(\[\s*\{[^']*\])'/g)].map((m) => JSON.parse(m[1]));
+  assert.ok(lists.length >= 4, "the browser and windows jobs each list a push and a pull request matrix");
+  for (const list of lists) {
+    const groups = new Map();
+    // On each Node line exactly one part also runs the rest of the check (`fast`, or `first` on
+    // Windows), so none of it is skipped or run twice.
+    const lines = Map.groupBy(list, ({ os = "windows-latest", node }) => `${os} ${node}`);
+    for (const [line, entries] of lines) {
+      const extra = entries.filter((entry) => entry.fast ?? entry.first).length;
+      assert.equal(extra, 1, `${line}: ${extra} parts run the rest of the check`);
+    }
+    for (const { os = "windows-latest", node, part } of list) {
+      const [k, n] = part.split("/").map(Number);
+      assert.ok(k >= 1 && k <= n, `${os} node ${node}: part ${part}`);
+      const key = `${os} ${n}`;
+      groups.set(key, [...(groups.get(key) ?? []), { node, k }]);
+    }
+    for (const [key, parts] of groups) {
+      const n = Number(key.split(" ")[1]);
+      const all = Array.from({ length: n }, (_, i) => i + 1);
+      const sorted = (ks) => [...ks].sort((a, b) => a - b);
+      const nodes = [...new Set(parts.map((p) => p.node))];
+      // Either every Node line runs every part, or the lines share the parts between them.
+      const perLine = nodes.every((node) => {
+        const ks = parts.filter((p) => p.node === node).map((p) => p.k);
+        return JSON.stringify(sorted(ks)) === JSON.stringify(all);
+      });
+      const shared = JSON.stringify(sorted(parts.map((p) => p.k))) === JSON.stringify(all);
+      assert.ok(perLine || shared, `${key}: parts ${JSON.stringify(parts)} do not each run once`);
+    }
   }
 });
 

@@ -1,5 +1,17 @@
 # turno-cli
 
+## 0.14.4
+
+### Patch Changes
+
+- b82bf9f: A delegated write that needs your confirmation, asked through mcpd by a client on MCP 2026-07-28 that declares elicitation, is now refused with a message that says mcpd cannot relay the confirmation on that revision and that the write can be done in the owning profile directly. Before, the message said the client did not support MCP elicitation. Nothing is run in either case.
+
+## 0.14.3
+
+### Patch Changes
+
+- dd29a09: Examples in help text and messages use the identities work, personal and client.
+
 ## 0.14.2
 
 ### Patch Changes

@@ -25,7 +25,7 @@ It does not show who is at work: no arrow with the agent's name, no badge, no ty
 
 | On the page | What it tells you |
 |---|---|
-| An arrow with a pill, like `Claude Code · school` | which agent this is (the MCP client's name) and which identity; it glides to each element the agent acts on |
+| An arrow with a pill, like `Claude Code · work` | which agent this is (the MCP client's name) and which identity; it glides to each element the agent acts on |
 | A ring on an element | the target of the action in progress |
 | A ripple | a click just happened there |
 | A bubble by a field | the agent is typing into it |
@@ -52,8 +52,8 @@ Between calls the agent is thinking: from a moment after a call until the next o
 | `fast` | never drawn, not even by Chrome |
 
 ```sh
-turno-browser set school --presence visual
-turno-browser show school
+turno-browser set work --presence visual
+turno-browser show work
 ```
 
 The older `cursor` key and `--cursor` flag still work and are deprecated: `on` is `visual`, `off` is `fast`, `auto` is `auto`. `set --cursor` writes the `presence` it stands for and removes `cursor`, and `turno-browser doctor` says which `--presence` replaces a `cursor` left in `identity.json`. When both are in `identity.json`, `presence` wins. On the server, `--presence` comes first, then `--cursor`, then the file.

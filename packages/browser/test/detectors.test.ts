@@ -591,6 +591,11 @@ describe("attributes read by name", () => {
       "alert md:block md:hidden",
       "alert d-md-block d-md-none",
       "alert visible-lg hidden-lg",
+      "alert md:hidden md:block",
+      "alert d-md-none d-md-block",
+      "alert visible-lg visible-print",
+      "alert is-hidden md:block",
+      "alert hidden min-[80rem]:block",
     ])
       expect(classifyChallenge(signin(cls)), cls).toBeUndefined();
     // Shown at a desktop width, in every spelling of a breakpoint and of the important mark.
@@ -605,6 +610,10 @@ describe("attributes read by name", () => {
       "alert hidden md:!block lg:hidden",
       "alert hidden max-2xl:block",
       "alert d-block d-xxl-none",
+      "alert hidden !block",
+      "alert invisible !visible",
+      "alert hidden min-[1200px]:block",
+      "alert max-[1200px]:hidden",
       "alert max-md:hidden",
       "alert hidden lg:block",
       "alert dark:hidden",
@@ -613,6 +622,123 @@ describe("attributes read by name", () => {
     const outage =
       '<html><body><h1>Down for maintenance</h1><div class="hidden min-[900px]:flex"><input name="q"></div></body></html>';
     expect(classifyChallenge(outage)).toBeUndefined();
+  });
+
+  it("reads a class list at the width it is given", () => {
+    const signin = (cls: string) =>
+      `<html><body><div class="${cls}" role="alert">Your account has been locked.</div><input type="password" name="p"></body></html>`;
+    // Past 1200, xl (1280) applies, and a max- variant below the width does not.
+    expect(classifyChallenge(signin("alert hidden xl:block"), { width: 1280 })?.kind).toBe("locked");
+    expect(classifyChallenge(signin("alert hidden xl:block"), { width: 1279 })).toBeUndefined();
+    expect(classifyChallenge(signin("alert max-[1280px]:hidden"), { width: 1280 })?.kind).toBe("locked");
+    expect(classifyChallenge(signin("alert d-none d-xxl-block"), { width: 1920 })?.kind).toBe("locked");
+    // Narrower, a breakpoint that applies at 1200 does not, and visible-print still hides.
+    expect(classifyChallenge(signin("alert hidden lg:block"), { width: 1023 })).toBeUndefined();
+    // visible-print wins at the width it is read at, over an important class from a narrower one.
+    expect(classifyChallenge(signin("alert visible-print d-xxl-block"), { width: 1600 })).toBeUndefined();
+    // Bootstrap 3's sizes are ranges: xs below 768, sm to 991, md to 1199, lg from 1200.
+    const b3 = (cls: string, width: number) => classifyChallenge(signin(`alert ${cls}`), { width })?.kind;
+    for (const [cls, width] of [
+      ["visible-lg", 1024],
+      ["visible-md", 1200],
+      ["visible-md-block", 991],
+      ["visible-sm", 1000],
+      ["visible-xs", 768],
+      ["hidden-md", 1000],
+      ["hidden-sm", 800],
+      ["hidden-xs", 400],
+      ["visible-md hidden-md", 1000],
+    ] as const)
+      expect(b3(cls, width), `${cls} at ${width}`).toBeUndefined();
+    for (const [cls, width] of [
+      ["visible-lg", 1200],
+      ["visible-md", 1000],
+      ["visible-md-block", 992],
+      ["visible-sm", 800],
+      ["visible-xs", 400],
+      ["hidden-md", 1200],
+      ["hidden-sm", 1000],
+      ["hidden-xs", 768],
+      ["hidden-print", 400],
+      ["visible-sm visible-md", 1000],
+      ["visible-xs visible-sm", 400],
+      ["visible-xs-block visible-md", 767],
+    ] as const)
+      expect(b3(cls, width), `${cls} at ${width}`).toBe("locked");
+    // No width is the desktop one.
+    expect(classifyChallenge(signin("alert hidden xl:block"))).toBeUndefined();
+    for (const width of [0, -1, Number.NaN, Number.POSITIVE_INFINITY])
+      expect(() => classifyChallenge(signin("alert"), { width }), String(width)).toThrow(RangeError);
+  });
+
+  it("counts a page's length at the width that shows the most: contents hidden on a wide window keep an article long", () => {
+    const toc = Array.from({ length: 60 }, (_, i) => `<li>Section ${i + 1}: configuring the client</li>`).join("");
+    const docs = (cls: string) =>
+      `<html><head><title>Guide</title></head><body><nav class="${cls}"><ul>${toc}</ul></nav>` +
+      "<main><h1>Guide</h1><p>Some sites show a captcha after many requests. Slow down and retry.</p></main></body></html>";
+    // The contents are shown below 1280 (xl) only: at 1280 the visible text is short, the page is not.
+    for (const width of [1200, 1280, 1920])
+      expect(classifyChallenge(docs("xl:hidden"), { width }), String(width)).toBeUndefined();
+    expect(classifyChallenge(docs("hidden md:block"), { width: 375 })).toBeUndefined();
+    // A real short challenge page still counts, with a menu its classes hide on a wide window.
+    const challenge = (width: number) =>
+      classifyChallenge(
+        `<html><head><title>Checking</title></head><body><nav class="xl:hidden"><a href="/">Home</a> Menu</nav>` +
+          "<main><h1>One more step</h1><p>Complete the captcha to continue.</p></main></body></html>",
+        { width },
+      )?.kind;
+    expect(challenge(1280)).toBe("captcha");
+    expect(challenge(1200)).toBe("captcha");
+    // A block page that repeats its help list for phones and desktops is as long as one copy.
+    const help = Array.from(
+      { length: 10 },
+      (_, k) =>
+        `<li><button>Topic ${k + 1}</button><p>Answers about orders, returns and delivery for region ${k + 1}.</p></li>`,
+    ).join("");
+    const block =
+      `<html><head><title>Store</title></head><body><header><div class="md:hidden"><button>Menu</button><ul>${help}</ul></div>` +
+      `<div class="hidden md:block"><ul>${help}</ul></div></header>` +
+      "<main><h1>Access denied</h1><p>Please verify you are human to continue.</p></main></body></html>";
+    for (const width of [375, 1280]) expect(classifyChallenge(block, { width }), String(width)).toBeDefined();
+    // Text nested so that it shows at no width does not make a page long.
+    const nested = `<html><body><div class="hidden md:block"><p class="md:hidden">${"x".repeat(1600)}</p></div><h1>Please verify you are human</h1></body></html>`;
+    expect(classifyChallenge(nested, { width: 1280 })).toBeDefined();
+    // Text hidden at every width (a hidden block, a d-none with no breakpoint) still does not count.
+    const hiddenBlock = (cls: string) =>
+      classifyChallenge(
+        `<html><body><div class="${cls}">${toc}</div><h1>Complete the captcha to continue.</h1></body></html>`,
+        { width: 1280 },
+      )?.kind;
+    expect(hiddenBlock("hidden")).toBe("captcha");
+    expect(hiddenBlock("d-none")).toBe("captcha");
+  });
+
+  it("reads a variant named after an object's member as no breakpoint", () => {
+    const signin = (cls: string) =>
+      `<html><body><div class="${cls}" role="alert">Your account has been locked.</div><input type="password" name="p"></body></html>`;
+    // No rule exists for these classes, so the browser shows the element.
+    for (const cls of [
+      "constructor:hidden",
+      "toString:hidden",
+      "__proto__:hidden",
+      "hasOwnProperty:hidden",
+      "valueOf:hidden",
+      "@constructor:hidden",
+      "min-constructor:hidden",
+    ])
+      expect(classifyChallenge(signin(`alert ${cls}`))?.kind, cls).toBe("locked");
+  });
+
+  it("reads a tag name with an underscore", () => {
+    const outage = (field: string) => `<html><body><h1>Down for maintenance</h1>${field}</body></html>`;
+    expect(classifyChallenge(outage("<my_el contenteditable></my_el>"))).toBeUndefined();
+    expect(classifyChallenge(outage("<p>no field here</p>"))?.kind).toBe("unavailable");
+    // An element with an underscore in its name hides what is inside it.
+    const signin = (inner: string) =>
+      `<html><body><div role="alert">${inner}</div><input type="password" name="p"></body></html>`;
+    expect(classifyChallenge(signin('<my_el class="d-none">Your account has been locked.</my_el>'))).toBeUndefined();
+    expect(classifyChallenge(signin("<my_el>Your account has been locked.</my_el>"))?.kind).toBe("locked");
+    expect(classifyChallenge(outage('<my_el class="d-none"><input name="q"></my_el>'))?.kind).toBe("unavailable");
   });
 
   it("finds a one-time code field only by its autocomplete token", () => {
