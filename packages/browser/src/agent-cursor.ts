@@ -18,7 +18,7 @@ import type { UpstreamTool } from "./upstream.js";
  * window, or any browser with the live view on), each page shows who is at work and where. A Figma-like
  * arrow with the agent's name glides to each element it acts on, a ring marks the element, a
  * click leaves a ripple, a field being typed into gets a typing bubble, and light around the
- * window's edge with a badge ("turno · Claude Code at work", "your turn", "you have the controls") goes around the page
+ * window's edge with a notch at the top (the identity, "your turn", "you have the controls") goes around the page
  * while calls run. Several agent sessions on one identity's Chrome (`"sharing": "tabs"`) each
  * get a cursor and a color of their own.
  *
@@ -127,7 +127,7 @@ interface Actor {
   key: string;
   /** The agent's name without the "(2)" that tells sessions apart. */
   base: string;
-  /** The client's name: the badge says it is at work. */
+  /** The client's name: the notch names it next to the identity. */
   name: string;
   /** The cursor's pill: the name and the identity. */
   label: string;
@@ -150,7 +150,7 @@ export interface AgentCursorOptions {
   sleep?: (ms: number) => Promise<void>;
   /** The longest glide; 0 places the arrow without a glide. */
   maxGlideMs?: number;
-  /** The language of the badge (`ui-strings.ts`); English without it. */
+  /** The language of the notch (`ui-strings.ts`); English without it. */
   locale?: UiLocale;
   /**
    * Whether a page runs no script now (an alert, confirm or prompt is open): the overlay leaves it
@@ -247,7 +247,7 @@ export class AgentCursor {
   private readonly maxGlideMs: number;
   private lastKey = "";
   private paused = false;
-  /** The pause is a person step's: the light and the badge say it is their turn. */
+  /** The pause is a person step's: the light and the notch say it is their turn. */
   private yours = false;
   /** The session that looks stuck now, as the step timeline says (`live-timeline.ts`). */
   private stuck: string | undefined;
@@ -255,9 +255,9 @@ export class AgentCursor {
   private readonly quiet = new Set<string>();
   /** The sessions with a call in flight on this browser, whatever their page. */
   private readonly busy = new Set<string>();
-  /** The pages the overlay has been on, so a call starting elsewhere updates their badge. */
+  /** The pages the overlay has been on, so a call starting elsewhere updates their notch. */
   private readonly pages = new Set<Page>();
-  /** The badge's words, and the name of an agent that sent none. */
+  /** The notch's words, and the name of an agent that sent none. */
   private readonly text: OverlayText & { agent: string };
 
   constructor(private readonly options: AgentCursorOptions) {
@@ -336,10 +336,11 @@ export class AgentCursor {
     if (page.isClosed() || this.options.blocked?.(page) || this.isQuiet(key)) return undefined;
     // The direct session's key is "" (`DIRECT_SESSION`): every key, that one too, is an actor.
     const a = this.actor(key);
-    const { working, workingAs, paused, yourTurn, stuck } = this.text;
+    const { thinking, paused, yourTurn, stuck } = this.text;
+    const { identity } = this.options;
     const prelude: OverlayCommand[] = [
-      { op: "text", text: { working, workingAs, paused, yourTurn, stuck } },
-      { op: "actor", key, label: a.label, name: a.name, color: a.color },
+      { op: "text", text: { thinking, paused, yourTurn, stuck } },
+      { op: "actor", key, label: a.label, name: a.name, color: a.color, ...(identity ? { identity } : {}) },
       ...(this.options.palette ? [{ op: "light" as const, colors: this.options.palette }] : []),
     ];
     const at = this.pointOf(page, key);
@@ -369,7 +370,7 @@ export class AgentCursor {
     m.set(key, point);
   }
 
-  /** How many sessions other than `key` have a call in flight on this browser: the badge's "+N". */
+  /** How many sessions other than `key` have a call in flight on this browser: the notch's "+N". */
   private othersThan(key: string): number {
     return this.busy.size - (this.busy.has(key) ? 1 : 0);
   }
@@ -388,7 +389,7 @@ export class AgentCursor {
   }
 
   /**
-   * A call of session `key` begins on this page: the light and badge come on. `client` names the
+   * A call of session `key` begins on this page: the light and the notch come on. `client` names the
    * session's own agent when the call said it.
    */
   async begin(page: Page | undefined, key: string, client?: string): Promise<void> {
@@ -488,7 +489,7 @@ export class AgentCursor {
 
   /**
    * The session that looks stuck now (`undefined`: none). Every page of the session that was and of
-   * the one that is says so: their light and badge.
+   * the one that is says so: their light and notch.
    */
   async setStuck(key: string | undefined): Promise<void> {
     const was = this.stuck;

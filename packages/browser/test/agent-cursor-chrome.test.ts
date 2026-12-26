@@ -157,7 +157,7 @@ const DRAWN = `() => {
       return { label: c.label, x: c.x, y: c.y, moves: c.moves, pillLeft: r.left, pillRight: r.right };
     }),
     typing: [...p.typing.keys()],
-    badge: p.badgeText.textContent,
+    badge: p.words,
     width: window.innerWidth,
   };
 }`;
@@ -246,7 +246,7 @@ describe.skipIf(reason !== undefined)(
       const seen = () =>
         evaluate<Seen>(
           client,
-          "() => { const p = window.__turnoAgentCursor; return p ? { stuck: p.shell.classList.contains('stuck'), badge: p.badgeText.textContent } : null; }",
+          "() => { const p = window.__turnoAgentCursor; return p ? { stuck: p.shell.classList.contains('stuck'), badge: p.words } : null; }",
         );
       // The same click on the same element fails three times (STUCK_AFTER): the session looks stuck.
       // Nothing reads the page in between, as browser_evaluate is a call that works.
@@ -343,7 +343,7 @@ describe.skipIf(reason !== undefined)(
       expect(arrow!.pillRight).toBeLessThan(arrow!.x + 6);
     });
 
-    it("with shared tabs names each session's agent and counts the others at work on the badge", async () => {
+    it("with shared tabs names each session's agent and counts the others at work on the notch", async () => {
       const web = await site();
       onTestFinished(() => web.close());
       addIdentity("team", sb.env);
@@ -353,17 +353,17 @@ describe.skipIf(reason !== undefined)(
       const B: As = { session: "bbbbbbbb-2222-4222-8222-222222222222", agent: "codex-mcp-client" };
       const C: As = { session: "cccccccc-3333-4333-8333-333333333333", agent: "claude-code" };
       for (const as of [A, B, C]) await call(client, "browser_navigate", { url: web.url }, as);
-      // A waits in its tab while B looks at its own: B's badge counts A.
+      // A waits in its tab while B looks at its own: B's notch counts A.
       const waiting = call(client, "browser_wait_for", { time: 3 }, A);
       await new Promise((r) => setTimeout(r, 600));
       const seenByB = await drawn(client, B);
       await waiting;
-      expect(seenByB?.badge).toBe("turno · Codex at work +1");
+      expect(seenByB?.badge).toBe("team · Codex +1");
       expect(seenByB?.cursors.map((c) => c.label)).toContain("Codex · team");
       expect((await drawn(client, A))?.cursors.map((c) => c.label)).toContain("Claude Code · team");
       expect((await drawn(client, C))?.cursors.map((c) => c.label)).toContain("Claude Code (2) · team");
       // Nobody else at work: no count.
-      expect((await drawn(client, B))?.badge).toBe("turno · Codex at work");
+      expect((await drawn(client, B))?.badge).toBe("team");
     }, 60_000);
   },
 );

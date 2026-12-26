@@ -238,9 +238,8 @@ export interface UiStrings {
   cursor: {
     /** The name of an agent that sent none. */
     agent: string;
-    working: string;
-    /** `{name}`: the agent's name. */
-    workingAs: string;
+    /** No call runs, and one ended a moment ago. */
+    thinking: string;
     /** The person took the browser (a live view pause). */
     paused: string;
     /** A step waits for the person. */
@@ -507,8 +506,7 @@ export const UI_STRINGS: Record<UiLocale, UiStrings> = {
     },
     cursor: {
       agent: "Agent",
-      working: "turno · agent at work",
-      workingAs: "turno · {name} at work",
+      thinking: "Thinking",
       paused: "you have the controls",
       yourTurn: "your turn",
       stuck: "looks stuck",
@@ -778,8 +776,7 @@ export const UI_STRINGS: Record<UiLocale, UiStrings> = {
     },
     cursor: {
       agent: "Agente",
-      working: "turno · agente trabajando",
-      workingAs: "turno · {name} trabajando",
+      thinking: "Pensando",
       paused: "tú tienes el control",
       yourTurn: "te toca",
       stuck: "parece atorado",
