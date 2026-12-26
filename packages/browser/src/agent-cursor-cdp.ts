@@ -12,7 +12,7 @@ import type { HumanCue } from "./live-effects.js";
  * stay as they would be without turno. They show in the window and in the live view, and the
  * highlight is hidden while the model's screenshot is taken.
  *
- * What it does not draw: the named arrow that glides to the target, the light and badge around
+ * What it does not draw: the named arrow that glides to the target, the light and notch around
  * the page, and the typing bubble. Those are elements in the page (`agent-cursor-overlay.ts`),
  * drawn with `cursor: "on"`, and as a fallback here when Chrome refuses the protocol calls (an
  * engine without them, or a Chrome too old for the ripple keeps the highlight).
@@ -103,7 +103,7 @@ export class BrowserDrawnCursor extends AgentCursor {
   private readonly blocked: AgentCursorOptions["blocked"];
   private readonly ownOrigin: AgentCursorOptions["ownOrigin"];
   private readonly light: boolean;
-  /** The page of the person step a pause is for: at the balanced level it gets the light and the badge. */
+  /** The page of the person step a pause is for: at the balanced level it gets the light and the notch. */
   private stepPage: Page | undefined;
 
   constructor(options: AgentCursorOptions) {
@@ -178,6 +178,7 @@ export class BrowserDrawnCursor extends AgentCursor {
           stuck: false,
           thinking: false,
           badge: "",
+          notch: { left: 0, width: 0, solo: false },
           light: [],
           turning: false,
           lightOnly: false,

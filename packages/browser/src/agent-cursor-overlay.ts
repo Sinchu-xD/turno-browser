@@ -20,6 +20,9 @@
  * When an action arrives, a short line of light runs in reading order over the blocks in view
  * before its target and lands on it (`stroke`); what comes after the target is never drawn.
  * It animates opacity and transform alone.
+ *
+ * The notch says whose turn it is: one element that hangs from the middle of the top edge and
+ * changes shape with the state.
  */
 
 /** A rectangle in viewport CSS pixels. */
@@ -30,10 +33,10 @@ export interface OverlayBox {
   height: number;
 }
 
-/** The badge's words, in the person's language (`ui-strings.ts`). `{name}`: the agent's name. */
+/** The notch's words, in the person's language (`ui-strings.ts`). */
 export interface OverlayText {
-  working: string;
-  workingAs: string;
+  /** No call runs, and one ended a moment ago. */
+  thinking: string;
   /** The person has the browser (a live view pause). */
   paused: string;
   /** A step waits for the person. */
@@ -47,9 +50,10 @@ export type OverlayCommand =
   | { op: "text"; text: OverlayText }
   /** The identity's palette (`presence.ts`): the edge light's three colors. */
   | { op: "light"; colors: readonly [string, string, string] }
-  /** The light alone, with no arrow, badge or marks (`presence: balanced`, where Chrome draws the marks). */
+  /** The light and the notch's orb alone, with no arrow or marks (`presence: balanced`, where Chrome draws the marks). */
   | { op: "only"; on: boolean }
-  | { op: "actor"; key: string; label: string; name: string; color: string }
+  /** `identity`: the identity the browser is, which the notch names. */
+  | { op: "actor"; key: string; label: string; name: string; color: string; identity?: string }
   | { op: "move"; key: string; x: number; y: number; ms: number }
   /**
    * `kind`: the action the element is the target of; the Chrome-drawn cursor colors its box by it.
@@ -65,7 +69,7 @@ export type OverlayCommand =
   | { op: "typing"; key: string; box: OverlayBox | null }
   /** `failed`: the call that ended failed (the Chrome-drawn cursor shows its box in red a moment). */
   | { op: "busy"; key: string; on: boolean; failed?: boolean }
-  /** How many other sessions have a call in flight on this browser, on any page: the badge's "+N". */
+  /** How many other sessions have a call in flight on this browser, on any page: the notch's "+N". */
   | { op: "others"; n: number }
   /** The browser waits for the person: `yours` for a step that needs them, else they took the controls. */
   | { op: "paused"; on: boolean; yours?: boolean }
@@ -92,7 +96,10 @@ export interface OverlayReport {
     stuck: boolean;
     /** No call runs, and one ended a moment ago: the agent is thinking. */
     thinking: boolean;
+    /** What the notch says, its parts joined with " · "; "" for the bare orb. */
     badge: string;
+    /** Where the notch is (`left` and `width` in CSS pixels), and whether it is the bare orb. */
+    notch: { left: number; width: number; solo: boolean };
     /** The edge light's colors now, and whether it turns. */
     light: string[];
     turning: boolean;
@@ -134,8 +141,17 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     turn?: Animation;
     light?: readonly [string, string, string];
     lightOnly: boolean;
+    /** The notch, its body (sized to what it says) and what it says now. */
     badge: HTMLElement;
-    badgeText: HTMLElement;
+    body: HTMLElement;
+    words: string;
+    /** What the notch was built for last: it is built again only when that changes. */
+    drawn: string;
+    identity: string;
+    /** Its size, and whether it is the bare orb. */
+    nw: number;
+    nh: number;
+    solo: boolean;
     layer: HTMLElement;
     cursors: Map<string, Cursor>;
     rings: Map<string, HTMLElement>;
@@ -177,18 +193,38 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     .shell{position:fixed;inset:0;pointer-events:none;font:600 12px/16px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;letter-spacing:.01em}
     .halo{position:fixed;inset:0;overflow:hidden;opacity:0;transition:opacity .35s ease;-webkit-mask-image:var(--band);mask-image:var(--band);--band:linear-gradient(to right,#000,transparent 16px),linear-gradient(to left,#000,transparent 16px),linear-gradient(to bottom,#000,transparent 16px),linear-gradient(to top,#000,transparent 16px)}
     .spin{position:absolute;left:50%;top:50%;width:150vmax;height:150vmax;margin:-75vmax 0 0 -75vmax;background:conic-gradient(var(--l1),var(--l2),var(--l3),var(--l1))}
-    .badge{position:fixed;top:10px;left:50%;display:flex;align-items:center;gap:7px;padding:5px 11px 5px 9px;border-radius:999px;background:var(--c);color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.22),0 0 0 1px rgba(255,255,255,.25);white-space:nowrap;opacity:0;transform:translate(-50%,-8px);transition:opacity .35s ease,transform .35s ease}
-    .dot{width:7px;height:7px;border-radius:50%;background:#fff;box-shadow:0 0 0 0 rgba(255,255,255,.7);animation:pulse 1.4s ease-out infinite}
+    .notch{--rim:var(--l1);position:fixed;top:0;left:50%;opacity:0;transform:translate(-50%,-100%);visibility:hidden;transition:transform .5s cubic-bezier(.3,.8,.2,1),opacity .3s ease,visibility 0s linear .3s;filter:drop-shadow(0 6px 14px color-mix(in srgb,var(--rim) 50%,transparent))}
+    .nb{position:relative;overflow:hidden;width:34px;height:30px;border-radius:0 0 15px 15px;background:#0b0b12;color:#fff;transition:width .5s cubic-bezier(.34,1.36,.44,1),height .5s cubic-bezier(.34,1.36,.44,1)}
+    .nc{position:absolute;left:0;top:0;display:flex;flex-direction:column;gap:6px;width:max-content;padding:7px 12px 8px 9px}
+    .solo .nc{padding:7px 9px}
+    .nr{display:flex;align-items:center;gap:8px;min-height:16px;white-space:nowrap}
+    .nr em{font-style:normal;font-weight:500;opacity:.62;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+    .ns{max-width:250px;margin:-2px 0 0 24px;white-space:normal;font-weight:400;font-size:11px;line-height:1.35;opacity:.72}
+    .rim{position:absolute;left:8px;right:8px;bottom:0;height:2px;border-radius:2px;overflow:hidden}
+    .rim::before{content:"";position:absolute;top:0;bottom:0;left:0;width:200%;background:linear-gradient(90deg,var(--l1),var(--l2),var(--l3),var(--l1),var(--l2),var(--l3),var(--l1))}
+    .on .notch:not(.solo) .rim::before{animation:rim 3.2s linear infinite}
+    .orb{display:block;flex:none;width:16px;height:16px;border-radius:50%;background:radial-gradient(circle at 30% 24%,rgba(255,255,255,.96) 0,rgba(255,255,255,.5) 13%,transparent 44%),conic-gradient(from 205deg,var(--l2),var(--l1) 36%,var(--l3) 70%,var(--l2))}
+    .two{display:inline-flex}
+    .two .orb+.orb{margin-left:-5px;box-shadow:0 0 0 1.5px #0b0b12;filter:hue-rotate(150deg)}
+    .dots{display:inline-flex;gap:3px}
+    .dots i{width:4px;height:4px;border-radius:50%;background:currentColor;animation:dot 1.2s ease-in-out infinite}
+    .dots i:nth-child(2){animation-delay:.15s}
+    .dots i:nth-child(3){animation-delay:.3s}
+    .on .notch{opacity:1;transform:translate(-50%,0);visibility:inherit;transition-delay:0s}
+    .paused .notch{--rim:#F5B93A}
+    .paused .nr b{color:#F5B93A}
+    .paused .rim::before{background:#F5B93A;animation:none}
+    .paused .orb{background:radial-gradient(circle at 30% 24%,rgba(255,255,255,.96) 0,rgba(255,255,255,.5) 13%,transparent 44%),conic-gradient(from 205deg,#ffd87a,#F5B93A 40%,#f08a24 72%,#ffd87a)}
+    .stuck .notch{--rim:#D23C3C}
+    .stuck .nr b{color:#ff8a7c}
+    .stuck .rim::before{background:#D23C3C;animation:none}
+    .stuck .rim{animation:breathe 1.9s ease-in-out infinite}
     .on .halo{opacity:1}
-    .only .layer,.only:not(.paused):not(.stuck) .badge{display:none}
+    .only .layer{display:none}
     .stuck .halo{animation:breathe 2.4s ease-in-out infinite}
     .thinking .halo{animation:breathe 4s ease-in-out infinite}
     .paused .halo{opacity:.45}
     .yours .halo{opacity:1;--band:linear-gradient(to right,#000,transparent 28px),linear-gradient(to left,#000,transparent 28px),linear-gradient(to bottom,#000,transparent 28px),linear-gradient(to top,#000,transparent 28px);animation:arrive .7s ease-out}
-    .paused .badge{color:#2a2110}
-    .on .badge{opacity:1;transform:translate(-50%,0)}
-    .paused .dot{animation:none;border-radius:1px;width:6px;height:8px;background:linear-gradient(90deg,currentColor 0 35%,transparent 35% 65%,currentColor 65%)}
-    .yours .dot{border-radius:50%;width:7px;height:7px;background:currentColor}
     .cursor{position:fixed;left:0;top:0;transform:translate(var(--x),var(--y));transition:transform var(--ms) cubic-bezier(.22,.61,.36,1),opacity .4s ease;will-change:transform}
     .cursor svg{display:block;overflow:visible;filter:drop-shadow(0 2px 3px rgba(0,0,0,.3))}
     .pill{position:absolute;left:15px;top:19px;padding:3px 8px;border-radius:3px 10px 10px 10px;background:var(--c);color:#fff;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.2)}
@@ -208,14 +244,15 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     .typing i{width:4px;height:4px;border-radius:50%;background:#fff;animation:blink 1s infinite}
     .typing i:nth-child(2){animation-delay:.15s}
     .typing i:nth-child(3){animation-delay:.3s}
-    @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(255,255,255,.7)}70%{box-shadow:0 0 0 6px rgba(255,255,255,0)}100%{box-shadow:0 0 0 0 rgba(255,255,255,0)}}
+    @keyframes rim{to{transform:translateX(-50%)}}
+    @keyframes dot{0%,60%,100%{opacity:.25;transform:none}30%{opacity:1;transform:translateY(-2px)}}
     @keyframes breathe{0%,100%{opacity:1}50%{opacity:.5}}
     @keyframes arrive{0%{opacity:0;filter:brightness(1.9)}35%{opacity:1;filter:brightness(1.7)}100%{filter:none}}
     @keyframes ripple{to{transform:scale(3.4);opacity:0}}
     @keyframes blink{0%,100%{opacity:.35}50%{opacity:1}}
     @media (prefers-reduced-motion: reduce){
-      .halo,.badge,.cursor,.ring,.yours .halo,.stuck .halo,.thinking .halo{transition:none;animation:none}
-      .dot,.typing i{animation:none}
+      .halo,.notch,.nb,.cursor,.ring,.yours .halo,.stuck .halo,.thinking .halo{transition:none;animation:none}
+      .notch *,.rim::before,.typing i{animation:none!important}
       .ripple{animation-duration:.01s}
     }`;
 
@@ -257,11 +294,13 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     spin.className = "spin";
     halo.append(spin);
     const badge = document.createElement("div");
-    badge.className = "badge";
-    const dot = document.createElement("span");
-    dot.className = "dot";
-    const badgeText = document.createElement("span");
-    badge.append(dot, badgeText);
+    badge.className = "notch";
+    const body = document.createElement("div");
+    body.className = "nb";
+    const rim = document.createElement("div");
+    rim.className = "rim";
+    body.append(rim);
+    badge.append(body);
     const layer = document.createElement("div");
     layer.className = "layer";
     shell.append(halo, layer, badge);
@@ -277,7 +316,13 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       spin,
       lightOnly: false,
       badge,
-      badgeText,
+      body,
+      words: "",
+      drawn: "",
+      identity: "",
+      nw: 34,
+      nh: 30,
+      solo: false,
       layer,
       cursors: new Map(),
       rings: new Map(),
@@ -294,7 +339,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       reduced,
       strokes: 0,
       // Every batch from the host starts with the words (`text`).
-      text: { working: "", workingAs: "", paused: "", yourTurn: "", stuck: "" },
+      text: { thinking: "", paused: "", yourTurn: "", stuck: "" },
     };
   };
 
@@ -515,6 +560,49 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     requestIdleCallback(scan, { timeout: SLICE_EVERY });
   };
 
+  const el = (tag: string, cls = "", text = "") => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text) e.textContent = text;
+    return e;
+  };
+  const orbs = (n: number) => {
+    if (n < 2) return el("span", "orb");
+    const two = el("span", "two");
+    two.append(el("span", "orb"), el("span", "orb"));
+    return two;
+  };
+  /**
+   * Builds what the notch says, when that changed, and sizes it to fit. `lead`: the orb, or two
+   * with another agent at work; `main` and `rest` its words; `tail` a sign after them.
+   */
+  const notch = (v: { solo: boolean; n: number; main: string; rest: string; tail?: "dots" }) => {
+    const sig = JSON.stringify(v);
+    parts.solo = v.solo;
+    if (sig !== parts.drawn) {
+      parts.drawn = sig;
+      parts.words = [v.main, v.rest].filter(Boolean).join(" · ");
+      parts.badge.classList.toggle("solo", v.solo);
+      const c = el("div", "nc");
+      const row = el("div", "nr");
+      row.append(orbs(v.n));
+      if (v.main) row.append(el("b", "", v.main));
+      if (v.rest) row.append(el("em", "", v.rest));
+      if (v.tail) {
+        const g = el("span", v.tail);
+        g.append(el("i"), el("i"), el("i"));
+        row.append(g);
+      }
+      c.append(row);
+      parts.body.querySelector(".nc")?.remove();
+      parts.body.prepend(c);
+      parts.nw = c.offsetWidth || parts.nw;
+      parts.nh = c.offsetHeight || parts.nh;
+      parts.body.style.width = `${parts.nw}px`;
+      parts.body.style.height = `${parts.nh}px`;
+    }
+  };
+
   const paintBadge = () => {
     const on = parts.busy.size > 0 || parts.thinking.size > 0 || parts.paused || parts.stuck;
     const stuck = parts.stuck && !parts.paused;
@@ -535,7 +623,8 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     // The colors change only while it shows: one that fades out keeps the colors it had.
     if (on) {
       const light = parts.paused || stuck ? [color, color, color] : (parts.light ?? [color, color, color]);
-      for (const [i, c] of light.entries()) parts.halo.style.setProperty(`--l${i + 1}`, c);
+      for (const [i, c] of light.entries())
+        for (const e of [parts.halo, parts.badge]) e.style.setProperty(`--l${i + 1}`, c);
     }
     // It turns only while it shows (and while it fades out); standing still it costs nothing.
     const still = parts.timers.get("still");
@@ -554,19 +643,28 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       if (parts.turn.playbackRate !== rate) parts.turn.playbackRate = rate;
     } else if (!on && !parts.reduced) later("still", 400, () => parts.turn?.pause());
     else parts.turn?.pause();
-    parts.badge.style.setProperty("--c", color);
-    const name = parts.cursors.get(key)?.name;
+    const name = parts.cursors.get(key)?.name ?? "";
     // The other sessions at work: those on this page, or on the browser's other pages (shared
     // tabs), whichever says more.
     const n = Math.max(parts.busy.size - 1, parts.others);
-    const others = n > 0 ? ` +${n}` : "";
-    parts.badgeText.textContent = parts.paused
-      ? parts.yours
-        ? parts.text.yourTurn
-        : parts.text.paused
-      : stuck
-        ? parts.text.stuck
-        : `${name ? parts.text.workingAs.split("{name}").join(name) : parts.text.working}${others}`;
+    // Only the light (balanced): the bare orb while the agent works, the words once a person is needed.
+    const solo = parts.lightOnly && !parts.paused && !stuck;
+    // The identity, and the agent with the count of the others once there is more than one; with
+    // no identity, the agent.
+    const agents = n > 0 ? `${name} +${n}` : name;
+    const who = parts.identity || agents;
+    const agent = parts.identity && n > 0 ? agents : "";
+    notch(
+      parts.paused
+        ? { solo, n: 1, main: parts.yours ? parts.text.yourTurn : parts.text.paused, rest: "" }
+        : stuck
+          ? { solo, n: 1, main: parts.text.stuck, rest: "" }
+          : solo
+            ? { solo, n: 1, main: "", rest: "" }
+            : thinking
+              ? { solo, n: n + 1, main: parts.text.thinking, rest: "", tail: "dots" }
+              : { solo, n: n + 1, main: who, rest: agent },
+    );
   };
 
   // Reduced motion turned on or off while the page is open: the light follows it.
@@ -577,25 +675,29 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     });
   }
 
+  // The notch is painted once, after the whole batch: each command only marks it.
+  let dirty = false;
   for (const cmd of commands) {
     switch (cmd.op) {
       case "text":
         parts.text = cmd.text;
-        paintBadge();
+        dirty = true;
         break;
       case "light":
         parts.light = cmd.colors;
-        paintBadge();
+        dirty = true;
         break;
       case "only":
         parts.lightOnly = cmd.on;
         parts.shell.classList.toggle("only", cmd.on);
+        dirty = true;
         break;
       case "actor": {
         const c = cursorFor(cmd.key);
         c.label = cmd.label;
         c.name = cmd.name;
         c.color = cmd.color;
+        parts.identity = cmd.identity ?? "";
         c.pill.textContent = cmd.label;
         c.el.style.setProperty("--c", cmd.color);
         break;
@@ -706,7 +808,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
               parts.timers.delete(name);
             }
           }
-          paintBadge();
+          dirty = true;
         } else {
           // A run of calls reads as one stretch of work; between calls the agent thinks, as the
           // live view says (450 ms after a call, until 20 s pass with none).
@@ -725,17 +827,17 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       }
       case "stuck":
         parts.stuck = cmd.on;
-        paintBadge();
+        dirty = true;
         break;
       case "paused":
         parts.paused = cmd.on;
         parts.yours = cmd.on && cmd.yours === true;
-        paintBadge();
+        dirty = true;
         break;
       case "others":
         if (parts.others !== cmd.n) {
           parts.others = cmd.n;
-          paintBadge();
+          dirty = true;
         }
         break;
       case "visible":
@@ -750,6 +852,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
         break;
     }
   }
+  if (dirty && w[GLOBAL] === parts) paintBadge();
 
   const current = w[GLOBAL];
   return {
@@ -765,7 +868,8 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       yours: parts.yours,
       stuck: parts.stuck,
       thinking: parts.shell.classList.contains("thinking"),
-      badge: parts.badgeText.textContent ?? "",
+      badge: parts.words,
+      notch: { left: Math.round((window.innerWidth - parts.nw) / 2), width: parts.nw, solo: parts.solo },
       light: [1, 2, 3].map((i) => parts.halo.style.getPropertyValue(`--l${i}`)),
       turning: parts.turn?.playState === "running",
       lightOnly: parts.lightOnly,
