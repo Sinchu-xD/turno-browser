@@ -127,7 +127,7 @@ describe.skipIf(reason)(`the notch with a real Chrome${reason ? ` (skipped: ${re
       const p = (window as unknown as Record<string, any>).__turnoAgentCursor;
       return { low: p.low, solo: p.solo, words: p.words };
     });
-    expect(wide).toEqual({ low: true, solo: false, words: "your turn" });
+    expect(wide).toEqual({ low: true, solo: false, words: "Your turn" });
     await cursor.setPaused([page], false);
     await page.close();
   });
@@ -192,6 +192,20 @@ describe.skipIf(reason)(`the notch with a real Chrome${reason ? ` (skipped: ${re
     );
     // A call the notch has no words for: the identity.
     expect((await seen()).words).toBe("work");
+    await page.close();
+  });
+
+  it("says what the step asks, and why a session looks stuck", async () => {
+    const page = await browser.newPage({ viewport: { width: 800, height: 400 } });
+    await page.setContent("<p>a page</p>");
+    const cursor = new AgentCursor({ title: "claude-code", identity: "work", maxGlideMs: 0 });
+    await cursor.begin(page, "s1");
+    const words = async () => (await cursor.send(page, [], "s1"))!.state.badge;
+    await cursor.setPaused([page], true, { kind: "last-click", page }, { text: "Send the form" });
+    expect(await words()).toBe("The last click is yours · Send the form · the agent goes on once you have clicked.");
+    await cursor.setPaused([page], false);
+    await cursor.setStuck("s1", { target: "Search", count: 3 });
+    expect(await words()).toBe("Looks stuck · Search: the same step failed 3 times in a row.");
     await page.close();
   });
 });

@@ -3,6 +3,7 @@ import {
   type OverlayBox,
   type OverlayCommand,
   type OverlayDoing,
+  type OverlayTurn,
   type OverlayReport,
   type OverlayText,
   cursorOverlay,
@@ -322,8 +323,11 @@ export class AgentCursor {
   private paused = false;
   /** The pause is a person step's: the light and the notch say it is their turn. */
   private yours = false;
-  /** The session that looks stuck now, as the step timeline says (`live-timeline.ts`). */
+  /** The step the pause is for, its words cleaned by the host. */
+  private turn: OverlayTurn | undefined;
+  /** The session that looks stuck now, as the step timeline says (`live-timeline.ts`), and why. */
   private stuck: string | undefined;
+  private why: { target: string; count: number } | undefined;
   /** The sessions whose call in flight began with no one watching: they draw nothing. */
   private readonly quiet = new Set<string>();
   /** The sessions with a call in flight on this browser, whatever their page. */
@@ -428,8 +432,13 @@ export class AgentCursor {
     const at = this.pointOf(page, key);
     if (at) prelude.push({ op: "move", key, x: at.x, y: at.y, ms: 0 });
     prelude.push(
-      { op: "paused", on: this.paused, yours: this.yours },
-      { op: "stuck", on: this.stuck === key },
+      {
+        op: "paused",
+        on: this.paused,
+        yours: this.yours,
+        ...(this.turn ? { turn: this.turn } : {}),
+      },
+      { op: "stuck", on: this.stuck === key, ...(this.stuck === key && this.why ? { why: this.why } : {}) },
       { op: "others", n: this.othersThan(key) },
     );
     try {
@@ -630,11 +639,12 @@ export class AgentCursor {
   /**
    * A pause: every page says the person has the browser. `cue` is the person step it is for, when
    * it is one: then it is their turn (the Chrome-drawn cursor also marks the step's target);
-   * without it they took the controls.
+   * without it they took the controls. `hold.text`: the step's words, cleaned.
    */
-  async setPaused(pages: readonly Page[], on: boolean, cue?: HumanCue): Promise<void> {
+  async setPaused(pages: readonly Page[], on: boolean, cue?: HumanCue, hold: { text?: string } = {}): Promise<void> {
     this.paused = on;
     this.yours = on && cue !== undefined;
+    this.turn = this.yours && cue ? { kind: cue.kind, text: hold.text ?? "" } : undefined;
     await Promise.all(pages.map((page) => this.send(page, [])));
   }
 
@@ -642,9 +652,12 @@ export class AgentCursor {
    * The session that looks stuck now (`undefined`: none). Every page of the session that was and of
    * the one that is says so: their light and notch.
    */
-  async setStuck(key: string | undefined): Promise<void> {
+  async setStuck(key: string | undefined, why?: { target: string; count: number }): Promise<void> {
     const was = this.stuck;
-    if (was === key) return;
+    const told = this.why;
+    // The direct session's key is "" (`DIRECT_SESSION`).
+    this.why = key !== undefined ? why : undefined;
+    if (was === key && told?.count === this.why?.count && told?.target === this.why?.target) return;
     this.stuck = key;
     const pages = [...this.pages].filter((page) => {
       if (page.isClosed()) return false;

@@ -49,12 +49,20 @@ export interface OverlayText {
   signingIn: string;
   neverSees: string;
   neverSeesPasskey: string;
-  /** The person has the browser (a live view pause). */
+  /** The person has the browser: their own pause, or their input while the agent worked. */
   paused: string;
-  /** A step waits for the person. */
-  yourTurn: string;
-  /** The session's same call on the same target failed again and again (`live-timeline.ts`). */
+  /** A step waits for the person, by its kind; after a last click, when the agent goes on. */
+  turns: Record<OverlayTurn["kind"], string>;
+  clickHint: string;
+  /** The session's same call on the same target failed again and again (`live-timeline.ts`); `{n}`: how many times. */
   stuck: string;
+  stuckWhy: string;
+}
+
+/** The step a pause is for (`HumanCue`): its kind and what it asks, redacted and clipped by the host. */
+export interface OverlayTurn {
+  kind: "step" | "last-click" | "passkey" | "captcha";
+  text: string;
 }
 
 /**
@@ -95,9 +103,11 @@ export type OverlayCommand =
   /** How many other sessions have a call in flight on this browser, on any page: the notch's "+N". */
   | { op: "others"; n: number }
   /** The browser waits for the person: `yours` for a step that needs them, else they took the controls. */
-  | { op: "paused"; on: boolean; yours?: boolean }
+  /** `turn`: the step it is for. */
+  | { op: "paused"; on: boolean; yours?: boolean; turn?: OverlayTurn }
   /** The batch's session looks stuck: red, still, pulsing slowly, until one of its calls works. */
-  | { op: "stuck"; on: boolean }
+  /** `why`: the call's target and how many times it failed in a row, as the timeline names them. */
+  | { op: "stuck"; on: boolean; why?: { target: string; count: number } }
   | { op: "visible"; on: boolean }
   | { op: "remove" };
 
@@ -203,7 +213,9 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     lastBusy: string;
     paused: boolean;
     yours: boolean;
+    step?: OverlayTurn;
     stuck: boolean;
+    why?: { target: string; count: number };
     visible: boolean;
     reduced: boolean;
     text: OverlayText;
@@ -397,21 +409,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       reduced,
       strokes: 0,
       // Every batch from the host starts with the words (`text`).
-      text: {
-        thinking: "",
-        opening: "",
-        back: "",
-        forward: "",
-        reading: "",
-        clicking: "",
-        typing: "",
-        signingIn: "",
-        neverSees: "",
-        neverSeesPasskey: "",
-        paused: "",
-        yourTurn: "",
-        stuck: "",
-      },
+      text: {} as OverlayText,
     };
   };
 
@@ -737,12 +735,14 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     main: string;
     rest: string;
     tail?: "dots" | "bars" | "caret" | "line";
+    /** A line under the words. */
+    sub?: string;
   }) => {
     const sig = JSON.stringify(v);
     parts.solo = v.solo;
     if (sig !== parts.drawn) {
       parts.drawn = sig;
-      parts.words = [v.main, v.rest].filter(Boolean).join(" · ");
+      parts.words = [v.main, v.rest, v.sub].filter(Boolean).join(" · ");
       parts.badge.classList.toggle("solo", v.solo);
       const c = el("div", "nc");
       const row = el("div", "nr");
@@ -755,6 +755,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
         row.append(g);
       }
       c.append(row);
+      if (v.sub) c.append(el("div", "ns", v.sub));
       parts.body.querySelector(".nc")?.remove();
       parts.body.prepend(c);
       parts.nw = c.offsetWidth || parts.nw;
@@ -787,6 +788,12 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     if (d.kind === "read") return { solo: false, n, main: t.reading, rest: "", tail: "bars" as const };
     if (d.kind === "click") return { solo: false, n, main: t.clicking, rest: d.object };
     return { solo: false, n, main: t.typing, rest: d.object, tail: "caret" as const };
+  };
+
+  /** Why a session looks stuck: its target, then how many times the same step failed. */
+  const stuckWhy = (why: { target: string; count: number }) => {
+    const n = parts.text.stuckWhy.split("{n}").join(String(why.count));
+    return why.target ? `${why.target}: ${n}` : `${n.charAt(0).toUpperCase()}${n.slice(1)}`;
   };
 
   const paintBadge = () => {
@@ -840,21 +847,33 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     const agents = n > 0 ? `${name} +${n}` : name;
     const who = parts.identity || agents;
     const agent = parts.identity && n > 0 ? agents : "";
+    const t = parts.text;
+    const turn = parts.step;
+    const yours = { solo, n: 1, main: t.turns[turn?.kind ?? "step"], rest: "" };
+    const why = parts.why;
     notch(
-      parts.paused
-        ? { solo, n: 1, main: parts.yours ? parts.text.yourTurn : parts.text.paused, rest: "" }
-        : stuck
-          ? { solo, n: 1, main: parts.text.stuck, rest: "" }
-          : solo
-            ? { solo, n: 1, main: "", rest: "" }
-            : thinking
-              ? { solo, n: n + 1, main: parts.text.thinking, rest: "", tail: "dots" }
-              : (said(n + 1, parts.busy.has(key) ? parts.doing.get(key) : undefined) ?? {
-                  solo,
-                  n: n + 1,
-                  main: who,
-                  rest: agent,
-                }),
+      parts.paused && parts.yours
+        ? { ...yours, sub: [turn?.text, turn?.kind === "last-click" ? t.clickHint : ""].filter(Boolean).join(" · ") }
+        : parts.paused
+          ? { solo, n: 1, main: t.paused, rest: "" }
+          : stuck
+            ? {
+                solo,
+                n: 1,
+                main: t.stuck,
+                rest: "",
+                ...(why ? { sub: stuckWhy(why) } : {}),
+              }
+            : solo
+              ? { solo, n: 1, main: "", rest: "" }
+              : thinking
+                ? { solo, n: n + 1, main: parts.text.thinking, rest: "", tail: "dots" }
+                : (said(n + 1, parts.busy.has(key) ? parts.doing.get(key) : undefined) ?? {
+                    solo,
+                    n: n + 1,
+                    main: who,
+                    rest: agent,
+                  }),
     );
   };
 
@@ -1043,11 +1062,13 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       }
       case "stuck":
         parts.stuck = cmd.on;
+        parts.why = cmd.on ? cmd.why : undefined;
         dirty = true;
         break;
       case "paused":
         parts.paused = cmd.on;
         parts.yours = cmd.on && cmd.yours === true;
+        parts.step = parts.yours ? cmd.turn : undefined;
         dirty = true;
         break;
       case "others":

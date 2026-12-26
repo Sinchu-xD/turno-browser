@@ -274,9 +274,14 @@ export class BrowserDrawnCursor extends AgentCursor {
    * one, else an outline just inside the page's edges. Pages with no session yet get none, except
    * the step's own page.
    */
-  override async setPaused(pages: readonly Page[], on: boolean, cue?: HumanCue): Promise<void> {
+  override async setPaused(
+    pages: readonly Page[],
+    on: boolean,
+    cue?: HumanCue,
+    hold?: { text?: string },
+  ): Promise<void> {
     this.stepPage = on ? cue?.page : undefined;
-    await super.setPaused(pages, on, cue);
+    await super.setPaused(pages, on, cue, hold);
     for (const page of pages) {
       if (page.isClosed() || this.blocked?.(page) || this.own(page)) continue;
       const mine = cue?.page === page;

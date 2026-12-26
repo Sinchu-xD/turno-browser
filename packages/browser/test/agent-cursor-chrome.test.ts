@@ -8,6 +8,7 @@ import { addIdentity } from "../src/identities.js";
 import { CLIENT_META_KEY, SESSION_META_KEY } from "../src/session.js";
 import { writeIdentitySettings } from "../src/settings.js";
 import { chromeUnavailable, stopSandboxProcesses } from "./helpers/chrome.js";
+import { LOG_WORDS, NOTCH_WORDS } from "./helpers/notch-words.js";
 import { type Sandbox, sandbox } from "./helpers/sandbox.js";
 
 /**
@@ -254,9 +255,29 @@ describe.skipIf(reason !== undefined)(
         const res = await client.callTool({ name: "browser_click", arguments: { element: "Gone", target: "e9999" } });
         expect(res.isError).toBe(true);
       }
-      expect(await seen()).toEqual({ stuck: true, badge: "looks stuck" });
+      expect(await seen()).toEqual({
+        stuck: true,
+        badge: "Looks stuck · Gone: the same step failed 3 times in a row.",
+      });
       // That read was itself a call of the session that worked: the light is the agent's again.
       expect((await seen())?.stuck).toBe(false);
+    });
+
+    it("narrates each call on the notch as the host names it", async () => {
+      const web = await site();
+      onTestFinished(() => web.close());
+      const client = await start("narrate", ["--cursor", "on"]);
+      await call(client, "browser_navigate", { url: web.url });
+      const snapshot = await call(client, "browser_snapshot");
+      await evaluate(client, LOG_WORDS);
+      await call(client, "browser_click", { element: "Sign in", target: refOf(snapshot, "Sign in") });
+      await call(client, "browser_type", { element: "Your name", target: refOf(snapshot, "Your name"), text: "Ana" });
+      // Opening is said on the page being left: what it said stays in the tab's session storage.
+      await call(client, "browser_navigate", { url: `${web.url}?again` });
+      await evaluate(client, LOG_WORDS);
+      const said = await evaluate<string[]>(client, NOTCH_WORDS);
+      expect(said).toEqual(expect.arrayContaining(["Opening · 127.0.0.1", "Clicking · Sign in", "Typing · Your name"]));
+      expect(said.join("\n")).not.toContain("Ana");
     });
 
     it("strokes down to a click's target at presence visual, never in a batch's steps, and adds nothing at fast", async () => {
@@ -397,6 +418,10 @@ describe.skipIf(reason !== undefined)(
       const B: As = { session: "bbbbbbbb-2222-4222-8222-222222222222", agent: "codex-mcp-client" };
       const C: As = { session: "cccccccc-3333-4333-8333-333333333333", agent: "claude-code" };
       for (const as of [A, B, C]) await call(client, "browser_navigate", { url: web.url }, as);
+      // A shared tab's call is narrated too.
+      await evaluate(client, LOG_WORDS, B);
+      await call(client, "browser_navigate", { url: web.url }, B);
+      expect(await evaluate<string[]>(client, NOTCH_WORDS, B)).toContain("Opening · 127.0.0.1");
       // A waits in its tab while B looks at its own: B's notch counts A.
       const waiting = call(client, "browser_wait_for", { time: 3 }, A);
       await new Promise((r) => setTimeout(r, 600));
