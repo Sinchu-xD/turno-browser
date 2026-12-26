@@ -35,12 +35,26 @@ export interface OverlayBox {
 export interface OverlayText {
   /** No call runs, and one ended a moment ago. */
   thinking: string;
+  /** What a call does (`OverlayDoing`), and what a sign-in from the vault adds. */
+  opening: string;
+  reading: string;
+  clicking: string;
+  typing: string;
   /** The person has the browser (a live view pause). */
   paused: string;
   /** A step waits for the person. */
   yourTurn: string;
   /** The session's same call on the same target failed again and again (`live-timeline.ts`). */
   stuck: string;
+}
+
+/**
+ * What a call does, as the notch says it: opening a page (`object`: its host), reading it, or
+ * clicking or typing into an element (`object`: its name, as the agent described it).
+ */
+export interface OverlayDoing {
+  kind: "open" | "read" | "click" | "type";
+  object: string;
 }
 
 /** One instruction for the overlay. `key` names a cursor (one per agent session). */
@@ -58,7 +72,7 @@ export type OverlayCommand =
   | { op: "ripple"; key: string; x: number; y: number }
   | { op: "typing"; key: string; box: OverlayBox | null }
   /** `failed`: the call that ended failed (the Chrome-drawn cursor shows its box in red a moment). */
-  | { op: "busy"; key: string; on: boolean; failed?: boolean }
+  | { op: "busy"; key: string; on: boolean; failed?: boolean; doing?: OverlayDoing }
   /** How many other sessions have a call in flight on this browser, on any page: the notch's "+N". */
   | { op: "others"; n: number }
   /** The browser waits for the person: `yours` for a step that needs them, else they took the controls. */
@@ -157,6 +171,8 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     typing: Map<string, HTMLElement>;
     timers: Map<string, number>;
     busy: Set<string>;
+    /** What each session's call in flight does, when the notch can say it. */
+    doing: Map<string, OverlayDoing>;
     /** The sessions whose call ended a moment ago, until one starts or a while passes. */
     thinking: Set<string>;
     /** The other sessions at work on this browser's other pages (`others`). */
@@ -193,6 +209,13 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     .dots i{width:4px;height:4px;border-radius:50%;background:currentColor;animation:dot 1.2s ease-in-out infinite}
     .dots i:nth-child(2){animation-delay:.15s}
     .dots i:nth-child(3){animation-delay:.3s}
+    .bars{display:inline-flex;flex-direction:column;gap:2.5px;width:14px}
+    .bars i{height:2px;border-radius:2px;background:linear-gradient(90deg,var(--l1),var(--l2),var(--l3));transform-origin:left;animation:bar 1.1s ease-in-out infinite}
+    .bars i:nth-child(2){animation-delay:.14s}
+    .bars i:nth-child(3){animation-delay:.28s}
+    .caret{width:1.5px;height:12px;background:currentColor;animation:caret .8s steps(2) infinite}
+    .line{position:relative;width:46px;height:3px;border-radius:3px;background:rgba(255,255,255,.2);overflow:hidden}
+    .line::after{content:"";position:absolute;inset:0;width:40%;border-radius:3px;background:linear-gradient(90deg,var(--l1),var(--l2),var(--l3));animation:run 1.3s ease-in-out infinite}
     .low{top:auto;bottom:0;transform:translate(calc(-50% + var(--dx)),100%)}
     .low .nb{border-radius:15px 15px 0 0}
     .low .rim{top:0;bottom:auto}
@@ -226,13 +249,16 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     .typing i:nth-child(3){animation-delay:.3s}
     @keyframes rim{to{background-position:-200% 0}}
     @keyframes dot{0%,60%,100%{opacity:.25;transform:none}30%{opacity:1;transform:translateY(-2px)}}
+    @keyframes bar{0%,100%{transform:scaleX(.15);opacity:.4}50%{transform:scaleX(1);opacity:1}}
+    @keyframes caret{50%{opacity:0}}
+    @keyframes run{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
     @keyframes breathe{0%,100%{opacity:1}50%{opacity:.5}}
     @keyframes arrive{0%{opacity:0;filter:brightness(1.9)}35%{opacity:1;filter:brightness(1.7)}100%{filter:none}}
     @keyframes ripple{to{transform:scale(3.4);opacity:0}}
     @keyframes blink{0%,100%{opacity:.35}50%{opacity:1}}
     @media (prefers-reduced-motion: reduce){
       .halo,.notch,.nb,.cursor,.ring,.yours .halo,.stuck .halo,.thinking .halo{transition:none;animation:none}
-      .notch *,.typing i{animation:none!important}
+      .notch *,.line::after,.typing i{animation:none!important}
       .ripple{animation-duration:.01s}
     }`;
 
@@ -314,6 +340,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       typing: new Map(),
       timers: new Map(),
       busy: new Set(),
+      doing: new Map(),
       thinking: new Set(),
       others: 0,
       lastBusy: "",
@@ -323,7 +350,16 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       visible: true,
       reduced,
       // Every batch from the host starts with the words (`text`).
-      text: { thinking: "", paused: "", yourTurn: "", stuck: "" },
+      text: {
+        thinking: "",
+        opening: "",
+        reading: "",
+        clicking: "",
+        typing: "",
+        paused: "",
+        yourTurn: "",
+        stuck: "",
+      },
     };
   };
 
@@ -453,7 +489,13 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
    * Builds what the notch says, when that changed, and sizes it to fit. `lead`: the orb, or two
    * with another agent at work; `main` and `rest` its words; `tail` a sign after them.
    */
-  const notch = (v: { solo: boolean; n: number; main: string; rest: string; tail?: "dots" }) => {
+  const notch = (v: {
+    solo: boolean;
+    n: number;
+    main: string;
+    rest: string;
+    tail?: "dots" | "bars" | "caret" | "line";
+  }) => {
     const sig = JSON.stringify(v);
     parts.solo = v.solo;
     if (sig !== parts.drawn) {
@@ -467,7 +509,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       if (v.rest) row.append(el("em", "", v.rest));
       if (v.tail) {
         const g = el("span", v.tail);
-        g.append(el("i"), el("i"), el("i"));
+        if (v.tail === "dots" || v.tail === "bars") g.append(el("i"), el("i"), el("i"));
         row.append(g);
       }
       c.append(row);
@@ -481,6 +523,16 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     // Looked for again when its width changed by more than 40 px, or it became or stopped being the orb.
     if (Math.abs(parts.nw - parts.homeW) > 40 || parts.homeW < 0 || parts.solo !== parts.homeSolo) findHome();
     place();
+  };
+
+  /** What the notch says of a call in flight, when it can say what the call does. */
+  const said = (n: number, d: OverlayDoing | undefined) => {
+    const t = parts.text;
+    if (!d) return undefined;
+    if (d.kind === "open") return { solo: false, n, main: t.opening, rest: d.object, tail: "line" as const };
+    if (d.kind === "read") return { solo: false, n, main: t.reading, rest: "", tail: "bars" as const };
+    if (d.kind === "click") return { solo: false, n, main: t.clicking, rest: d.object };
+    return { solo: false, n, main: t.typing, rest: d.object, tail: "caret" as const };
   };
 
   const paintBadge = () => {
@@ -543,7 +595,12 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
             ? { solo, n: 1, main: "", rest: "" }
             : thinking
               ? { solo, n: n + 1, main: parts.text.thinking, rest: "", tail: "dots" }
-              : { solo, n: n + 1, main: who, rest: agent },
+              : (said(n + 1, parts.busy.has(key) ? parts.doing.get(key) : undefined) ?? {
+                  solo,
+                  n: n + 1,
+                  main: who,
+                  rest: agent,
+                }),
     );
   };
 
@@ -689,6 +746,8 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       case "busy": {
         if (cmd.on) {
           parts.busy.add(cmd.key);
+          if (cmd.doing) parts.doing.set(cmd.key, cmd.doing);
+          else parts.doing.delete(cmd.key);
           parts.thinking.delete(cmd.key);
           parts.lastBusy = cmd.key;
           for (const name of [`think:${cmd.key}`, `idle:${cmd.key}`]) {
@@ -704,6 +763,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
           // live view says (450 ms after a call, until 20 s pass with none).
           later(`think:${cmd.key}`, 450, () => {
             parts.busy.delete(cmd.key);
+            parts.doing.delete(cmd.key);
             parts.thinking.add(cmd.key);
             paintBadge();
           });

@@ -2,12 +2,13 @@ import type { Locator, Page } from "patchright-core";
 import {
   type OverlayBox,
   type OverlayCommand,
+  type OverlayDoing,
   type OverlayReport,
   type OverlayText,
   cursorOverlay,
 } from "./agent-cursor-overlay.js";
 import { HUMANIZED_TOOLS, overlay as override } from "./human-input.js";
-import type { HumanCue, MarkKind } from "./live-effects.js";
+import type { ActionKind, HumanCue, MarkKind } from "./live-effects.js";
 import type { CursorMode } from "./settings.js";
 import { type UiLocale, uiStrings } from "./ui-strings.js";
 import type { UpstreamTool } from "./upstream.js";
@@ -115,6 +116,27 @@ export function agentName(client: string): string {
   ];
   const pretty = known.find(([re]) => re.test(base))?.[1];
   return `${pretty ?? base}${suffix}`;
+}
+
+/** The host of an address as the notch shows it, without "www."; "" when it has none. */
+function hostOf(url: string | undefined): string {
+  return /^[a-z][a-z0-9+.-]*:\/\/([^/?#:@]+)/i.exec(url ?? "")?.[1]?.replace(/^www\./, "") ?? "";
+}
+
+/**
+ * What a call does, for the notch: from its tool, its kind (`live-effects.ts`) and what it works
+ * on as the live view's timeline names it (`target`: redacted, never a typed value). Opening says
+ * the host (the page's own for back, forward and reload), clicking and typing the element as the
+ * agent described it (a key pressed names no field). `undefined` for what the notch has no words for.
+ */
+export function doingOf(tool: string, kind: ActionKind, target: string, pageUrl?: string): OverlayDoing | undefined {
+  // A sign-in from the vault types values the notch does not name.
+  if (tool === "browser_login") return undefined;
+  if (kind === "navigate") return { kind: "open", object: hostOf(tool === "browser_navigate" ? target : pageUrl) };
+  if (kind === "read") return { kind: "read", object: "" };
+  if (kind === "click") return { kind: "click", object: target };
+  if (kind === "type") return { kind: "type", object: tool === "browser_press_key" ? "" : target };
+  return undefined;
 }
 
 /** The pill of a session's cursor: the client's name, and the identity when there is one. */
@@ -336,10 +358,10 @@ export class AgentCursor {
     if (page.isClosed() || this.options.blocked?.(page) || this.isQuiet(key)) return undefined;
     // The direct session's key is "" (`DIRECT_SESSION`): every key, that one too, is an actor.
     const a = this.actor(key);
-    const { thinking, paused, yourTurn, stuck } = this.text;
+    const { agent: _, ...text } = this.text;
     const { identity } = this.options;
     const prelude: OverlayCommand[] = [
-      { op: "text", text: { thinking, paused, yourTurn, stuck } },
+      { op: "text", text },
       { op: "actor", key, label: a.label, name: a.name, color: a.color, ...(identity ? { identity } : {}) },
       ...(this.options.palette ? [{ op: "light" as const, colors: this.options.palette }] : []),
     ];
@@ -392,7 +414,7 @@ export class AgentCursor {
    * A call of session `key` begins on this page: the light and the notch come on. `client` names the
    * session's own agent when the call said it.
    */
-  async begin(page: Page | undefined, key: string, client?: string): Promise<void> {
+  async begin(page: Page | undefined, key: string, client?: string, doing?: OverlayDoing): Promise<void> {
     this.actor(key, client);
     this.busy.add(key);
     // Read at every call, so a viewer that connects mid-session gets the cursor from the next call on.
@@ -404,7 +426,7 @@ export class AgentCursor {
     if (!page) return;
     this.owners.set(page, key);
     this.lastKey = key;
-    if (draws) await this.send(page, [{ op: "busy", key, on: true }], key);
+    if (draws) await this.send(page, [{ op: "busy", key, on: true, ...(doing ? { doing } : {}) }], key);
   }
 
   /** The call ended (on this page, which may be a new one): the agent thinks, then the light fades. */
