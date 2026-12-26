@@ -245,6 +245,9 @@ export interface UiStrings {
     reading: string;
     clicking: string;
     typing: string;
+    /** A sign-in from the vault, and what the notch says of it. */
+    signingIn: string;
+    neverSees: string;
     /** The person took the browser (a live view pause). */
     paused: string;
     /** A step waits for the person. */
@@ -516,6 +519,8 @@ export const UI_STRINGS: Record<UiLocale, UiStrings> = {
       reading: "Reading the page",
       clicking: "Clicking",
       typing: "Typing",
+      signingIn: "Signing in",
+      neverSees: "the agent never sees the password",
       paused: "you have the controls",
       yourTurn: "your turn",
       stuck: "looks stuck",
@@ -790,6 +795,8 @@ export const UI_STRINGS: Record<UiLocale, UiStrings> = {
       reading: "Leyendo la página",
       clicking: "Haciendo clic",
       typing: "Escribiendo",
+      signingIn: "Iniciando sesión",
+      neverSees: "el agente nunca ve la contraseña",
       paused: "tú tienes el control",
       yourTurn: "te toca",
       stuck: "parece atorado",

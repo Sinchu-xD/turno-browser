@@ -130,8 +130,7 @@ function hostOf(url: string | undefined): string {
  * agent described it (a key pressed names no field). `undefined` for what the notch has no words for.
  */
 export function doingOf(tool: string, kind: ActionKind, target: string, pageUrl?: string): OverlayDoing | undefined {
-  // A sign-in from the vault types values the notch does not name.
-  if (tool === "browser_login") return undefined;
+  if (tool === "browser_login") return { kind: "login", object: "" };
   if (kind === "navigate") return { kind: "open", object: hostOf(tool === "browser_navigate" ? target : pageUrl) };
   if (kind === "read") return { kind: "read", object: "" };
   if (kind === "click") return { kind: "click", object: target };
@@ -277,6 +276,8 @@ export class AgentCursor {
   private readonly quiet = new Set<string>();
   /** The sessions with a call in flight on this browser, whatever their page. */
   private readonly busy = new Set<string>();
+  /** The sessions inside a sign-in from the vault: each of its steps says so, until it ends. */
+  private readonly signingIn = new Set<string>();
   /** The pages the overlay has been on, so a call starting elsewhere updates their notch. */
   private readonly pages = new Set<Page>();
   /** The notch's words, and the name of an agent that sent none. */
@@ -426,11 +427,28 @@ export class AgentCursor {
     if (!page) return;
     this.owners.set(page, key);
     this.lastKey = key;
-    if (draws) await this.send(page, [{ op: "busy", key, on: true, ...(doing ? { doing } : {}) }], key);
+    const d = this.signingIn.has(key) ? { kind: "login" as const, object: "" } : doing;
+    if (draws) await this.send(page, [{ op: "busy", key, on: true, ...(d ? { doing: d } : {}) }], key);
+  }
+
+  /**
+   * A sign-in from the vault (`browser_login`) begins or ends for session `key`: while it runs, the
+   * notch says so on every step it takes, and the agent never gets the values it fills.
+   */
+  async signIn(page: Page | undefined, key: string, on: boolean, client?: string): Promise<void> {
+    if (on) {
+      this.signingIn.add(key);
+      await this.begin(page, key, client);
+    } else {
+      this.signingIn.delete(key);
+      await this.end(page, key);
+    }
   }
 
   /** The call ended (on this page, which may be a new one): the agent thinks, then the light fades. */
   async end(page: Page | undefined, key: string, failed = false): Promise<void> {
+    // A step of a sign-in: the sign-in goes on.
+    if (this.signingIn.has(key)) return;
     this.busy.delete(key);
     this.recount(page);
     if (!page) return;

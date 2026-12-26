@@ -154,7 +154,7 @@ describe.skipIf(reason)(`the notch with a real Chrome${reason ? ` (skipped: ${re
     await page.close();
   });
 
-  it("says what each call does: the host it opens, reading, the element it clicks, the field it types into", async () => {
+  it("says what each call does: the host it opens, reading, the element it clicks, the field it types into, a sign-in", async () => {
     const page = await browser.newPage({ viewport: { width: 800, height: 400 } });
     await page.setContent("<p>a page</p>");
     const cursor = new AgentCursor({ title: "claude-code", identity: "work", maxGlideMs: 0 });
@@ -178,6 +178,10 @@ describe.skipIf(reason)(`the notch with a real Chrome${reason ? ` (skipped: ${re
       marks: [1, 0, 0, 0, 0],
     });
     expect(await seen({ kind: "type", object: "Email" })).toEqual({ words: "Typing · Email", marks: [1, 0, 0, 0, 1] });
+    expect(await seen({ kind: "login", object: "" })).toEqual({
+      words: "Signing in · the agent never sees the password",
+      marks: [0, 1, 0, 0, 0],
+    });
     // A call the notch has no words for: the identity.
     expect((await seen()).words).toBe("work");
     await page.close();

@@ -1,12 +1,29 @@
+import type { Page } from "patchright-core";
 import { describe, expect, it } from "vitest";
-import { doingOf } from "../src/agent-cursor.js";
+import type { OverlayCommand } from "../src/agent-cursor-overlay.js";
+import { AgentCursor, doingOf } from "../src/agent-cursor.js";
 
 /**
- * What the notch is told without a browser: what each call does. `agent-cursor-notch-chrome.test.ts` shows it on real Chrome.
+ * What the notch is told without a browser: what each call does, and a sign-in from the vault
+ * that holds every step it takes. `agent-cursor-notch-chrome.test.ts` shows it on real Chrome.
  */
 
+/** A page that records the busy commands the cursor sends it. */
+function fakePage() {
+  const busy: Extract<OverlayCommand, { op: "busy" }>[] = [];
+  const page = {
+    isClosed: () => false,
+    url: () => "https://example.test/",
+    evaluate: async (_fn: unknown, commands: OverlayCommand[]) => {
+      for (const c of commands) if (c.op === "busy") busy.push(c);
+      return { reducedMotion: false, width: 800, height: 600, state: {} };
+    },
+  };
+  return { page: page as unknown as Page, busy };
+}
+
 describe("what the notch says a call does", () => {
-  it("opens the host, reads, and clicks and types into what the agent named", () => {
+  it("opens the host, reads, clicks and types into what the agent named, and signs in from the vault", () => {
     expect(doingOf("browser_navigate", "navigate", "https://www.example.org/a/b")).toEqual({
       kind: "open",
       object: "example.org",
@@ -21,7 +38,26 @@ describe("what the notch says a call does", () => {
     expect(doingOf("browser_type", "type", "Search field")).toEqual({ kind: "type", object: "Search field" });
     // A key names no field.
     expect(doingOf("browser_press_key", "type", "Enter")).toEqual({ kind: "type", object: "" });
-    expect(doingOf("browser_login", "type", "example.org")).toBeUndefined();
+    expect(doingOf("browser_login", "type", "example.org")).toEqual({ kind: "login", object: "" });
     expect(doingOf("browser_tabs", "tabs", "list")).toBeUndefined();
+  });
+
+  it("says signing in on every step of a sign-in, and lets the light go only when the sign-in ends", async () => {
+    const cursor = new AgentCursor({ title: "claude-code" });
+    const { page, busy } = fakePage();
+    await cursor.signIn(page, "s1", true);
+    // A step of the sign-in types into the password field: the notch still says signing in.
+    await cursor.begin(page, "s1", undefined, { kind: "type", object: "Password" });
+    await cursor.end(page, "s1");
+    expect(busy).toEqual([
+      { op: "busy", key: "s1", on: true, doing: { kind: "login", object: "" } },
+      { op: "busy", key: "s1", on: true, doing: { kind: "login", object: "" } },
+    ]);
+    await cursor.signIn(page, "s1", false);
+    await cursor.begin(page, "s1", undefined, { kind: "type", object: "Search" });
+    expect(busy.slice(2)).toEqual([
+      { op: "busy", key: "s1", on: false },
+      { op: "busy", key: "s1", on: true, doing: { kind: "type", object: "Search" } },
+    ]);
   });
 });

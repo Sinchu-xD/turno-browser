@@ -40,6 +40,8 @@ export interface OverlayText {
   reading: string;
   clicking: string;
   typing: string;
+  signingIn: string;
+  neverSees: string;
   /** The person has the browser (a live view pause). */
   paused: string;
   /** A step waits for the person. */
@@ -49,11 +51,12 @@ export interface OverlayText {
 }
 
 /**
- * What a call does, as the notch says it: opening a page (`object`: its host), reading it, or
- * clicking or typing into an element (`object`: its name, as the agent described it).
+ * What a call does, as the notch says it: opening a page (`object`: its host), reading it, clicking
+ * or typing into an element (`object`: its name, as the agent described it), or signing in from the
+ * vault, whose values the agent never gets.
  */
 export interface OverlayDoing {
-  kind: "open" | "read" | "click" | "type";
+  kind: "open" | "read" | "click" | "type" | "login";
   object: string;
 }
 
@@ -216,6 +219,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     .caret{width:1.5px;height:12px;background:currentColor;animation:caret .8s steps(2) infinite}
     .line{position:relative;width:46px;height:3px;border-radius:3px;background:rgba(255,255,255,.2);overflow:hidden}
     .line::after{content:"";position:absolute;inset:0;width:40%;border-radius:3px;background:linear-gradient(90deg,var(--l1),var(--l2),var(--l3));animation:run 1.3s ease-in-out infinite}
+    .lock{display:block;flex:none;width:14px;height:14px}
     .low{top:auto;bottom:0;transform:translate(calc(-50% + var(--dx)),100%)}
     .low .nb{border-radius:15px 15px 0 0}
     .low .rim{top:0;bottom:auto}
@@ -356,6 +360,8 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
         reading: "",
         clicking: "",
         typing: "",
+        signingIn: "",
+        neverSees: "",
         paused: "",
         yourTurn: "",
         stuck: "",
@@ -479,6 +485,24 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     if (text) e.textContent = text;
     return e;
   };
+  /** A padlock, drawn as an SVG in the notch's color. */
+  const lock = () => {
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("class", "lock");
+    svg.setAttribute("viewBox", "0 0 14 14");
+    const body = document.createElementNS(NS, "rect");
+    for (const [k, v] of Object.entries({ x: "2.5", y: "6", width: "9", height: "6.5", rx: "1.6" }))
+      body.setAttribute(k, v);
+    body.setAttribute("fill", "currentColor");
+    const bow = document.createElementNS(NS, "path");
+    bow.setAttribute("d", "M4.5 6V4.4a2.5 2.5 0 0 1 5 0V6");
+    bow.setAttribute("fill", "none");
+    bow.setAttribute("stroke", "currentColor");
+    bow.setAttribute("stroke-width", "1.5");
+    svg.append(body, bow);
+    return svg;
+  };
   const orbs = (n: number) => {
     if (n < 2) return el("span", "orb");
     const two = el("span", "two");
@@ -492,6 +516,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
   const notch = (v: {
     solo: boolean;
     n: number;
+    lock?: boolean;
     main: string;
     rest: string;
     tail?: "dots" | "bars" | "caret" | "line";
@@ -504,7 +529,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       parts.badge.classList.toggle("solo", v.solo);
       const c = el("div", "nc");
       const row = el("div", "nr");
-      row.append(orbs(v.n));
+      row.append(v.lock ? lock() : orbs(v.n));
       if (v.main) row.append(el("b", "", v.main));
       if (v.rest) row.append(el("em", "", v.rest));
       if (v.tail) {
@@ -529,6 +554,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
   const said = (n: number, d: OverlayDoing | undefined) => {
     const t = parts.text;
     if (!d) return undefined;
+    if (d.kind === "login") return { solo: false, n, lock: true, main: t.signingIn, rest: t.neverSees };
     if (d.kind === "open") return { solo: false, n, main: t.opening, rest: d.object, tail: "line" as const };
     if (d.kind === "read") return { solo: false, n, main: t.reading, rest: "", tail: "bars" as const };
     if (d.kind === "click") return { solo: false, n, main: t.clicking, rest: d.object };
