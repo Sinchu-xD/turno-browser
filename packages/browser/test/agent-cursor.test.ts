@@ -262,7 +262,7 @@ describe("AgentCursor", () => {
     expect(b.batches).toEqual([]);
     // A step that needs the person: it is their turn.
     await cursor.setPaused([a.page], true, { kind: "step", page: a.page });
-    expect(a.batches.at(-1)).toContainEqual({ op: "paused", on: true, yours: true });
+    expect(a.batches.at(-1)).toContainEqual({ op: "paused", on: true, yours: true, turn: { kind: "step", text: "" } });
     await cursor.setPaused([a.page], false);
     expect(a.batches.at(-1)).toContainEqual({ op: "paused", on: false, yours: false });
     const broken = { isClosed: () => false, evaluate: async () => Promise.reject(new Error("navigated")) };
@@ -392,7 +392,12 @@ describe("the light of presence balanced", () => {
     await cursor.setPaused([worked.page, idle.page], false);
     // A step that needs the person reaches its own page, even one the agent never worked in.
     await cursor.setPaused([worked.page, idle.page], true, { kind: "step", page: idle.page });
-    expect(idle.batches.flat()).toContainEqual({ op: "paused", on: true, yours: true });
+    expect(idle.batches.flat()).toContainEqual({
+      op: "paused",
+      on: true,
+      yours: true,
+      turn: { kind: "step", text: "" },
+    });
   });
 
   it("hides the layer for the shot of a session no one watches, but not on a page a dialog holds", async () => {

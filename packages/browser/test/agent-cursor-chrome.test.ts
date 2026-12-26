@@ -254,7 +254,7 @@ describe.skipIf(reason !== undefined)(
         const res = await client.callTool({ name: "browser_click", arguments: { element: "Gone", target: "e9999" } });
         expect(res.isError).toBe(true);
       }
-      expect(await seen()).toEqual({ stuck: true, badge: "looks stuck" });
+      expect(await seen()).toEqual({ stuck: true, badge: "Looks stuck · Gone: the same step failed 3 times in a row." });
       // That read was itself a call of the session that worked: the light is the agent's again.
       expect((await seen())?.stuck).toBe(false);
     });

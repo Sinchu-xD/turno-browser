@@ -248,12 +248,16 @@ export interface UiStrings {
     /** A sign-in from the vault, and what the notch says of it. */
     signingIn: string;
     neverSees: string;
-    /** The person took the browser (a live view pause). */
+    /** The person has the browser, and when the agent goes on: `{s}` seconds after their last input, or once handed back. */
     paused: string;
-    /** A step waits for the person. */
-    yourTurn: string;
-    /** The same call on the same target failed again and again. */
+    goesOn: string;
+    waits: string;
+    /** A step waits for the person, by its kind; after a last click, when the agent goes on. */
+    turns: { step: string; "last-click": string; passkey: string; captcha: string };
+    clickHint: string;
+    /** The same call on the same target failed again and again; `{n}`: how many times. */
     stuck: string;
+    stuckWhy: string;
   };
   /** The page a login opens without --url (`login.ts`). `{id}`: the identity; `{command}`: the login command. */
   welcome: {
@@ -521,9 +525,18 @@ export const UI_STRINGS: Record<UiLocale, UiStrings> = {
       typing: "Typing",
       signingIn: "Signing in",
       neverSees: "the agent never sees the password",
-      paused: "you have the controls",
-      yourTurn: "your turn",
-      stuck: "looks stuck",
+      paused: "You have the controls",
+      goesOn: "The agent goes on {s} s after your last input.",
+      waits: "The agent waits until you hand it back.",
+      turns: {
+        step: "Your turn",
+        "last-click": "The last click is yours",
+        passkey: "Use your passkey",
+        captcha: "A captcha for you",
+      },
+      clickHint: "the agent goes on once you have clicked.",
+      stuck: "Looks stuck",
+      stuckWhy: "the same step failed {n} times in a row.",
     },
     welcome: {
       title: "Sign in: {id}",
@@ -797,9 +810,18 @@ export const UI_STRINGS: Record<UiLocale, UiStrings> = {
       typing: "Escribiendo",
       signingIn: "Iniciando sesión",
       neverSees: "el agente nunca ve la contraseña",
-      paused: "tú tienes el control",
-      yourTurn: "te toca",
-      stuck: "parece atorado",
+      paused: "Tú tienes el control",
+      goesOn: "El agente sigue {s} s después de tu última acción.",
+      waits: "El agente espera a que se lo devuelvas.",
+      turns: {
+        step: "Te toca",
+        "last-click": "El último clic es tuyo",
+        passkey: "Usa tu passkey",
+        captcha: "Un captcha para ti",
+      },
+      clickHint: "el agente sigue en cuanto hagas clic.",
+      stuck: "Parece atorado",
+      stuckWhy: "el mismo paso falló {n} veces seguidas.",
     },
     welcome: {
       title: "Inicia sesión: {id}",

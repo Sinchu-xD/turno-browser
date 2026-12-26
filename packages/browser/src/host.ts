@@ -1687,7 +1687,12 @@ class SessionBackend extends EventEmitter implements ServerBackend {
           onPause: async (cue) => {
             tabs.beginPause();
             endIdle = idle?.begin();
-            await cursor?.setPaused(launched.context.pages(), true, cue);
+            // The step's words cleaned as the timeline cleans them, and the server's own rule for handing back.
+            const text = cue?.text ?? cue?.detail;
+            await cursor?.setPaused(launched.context.pages(), true, cue, {
+              ...(text ? { text: this.stepLines().clean(text, 140) } : {}),
+              ...(this.watch.gate.paused?.idleMs ? { idleMs: this.watch.gate.paused.idleMs } : {}),
+            });
             await recording?.pauseForUser();
           },
           onResume: () => {
@@ -2548,7 +2553,8 @@ class SessionBackend extends EventEmitter implements ServerBackend {
     const now = timeline.stuck;
     if (entry.kind === "call" && (!now || now.session === entry.session)) {
       const stuck = now ? key : undefined;
-      detach(this.current?.then((running) => running?.cursor?.setStuck(stuck)));
+      const why = now ? { target: now.target, count: now.count } : undefined;
+      detach(this.current?.then((running) => running?.cursor?.setStuck(stuck, why)));
     }
     return result;
   }

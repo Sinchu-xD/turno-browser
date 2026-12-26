@@ -127,7 +127,7 @@ describe.skipIf(reason)(`the notch with a real Chrome${reason ? ` (skipped: ${re
       const p = (window as unknown as Record<string, any>).__turnoAgentCursor;
       return { low: p.low, solo: p.solo, words: p.words };
     });
-    expect(wide).toEqual({ low: true, solo: false, words: "your turn" });
+    expect(wide).toEqual({ low: true, solo: false, words: "Your turn" });
     await cursor.setPaused([page], false);
     await page.close();
   });
@@ -184,6 +184,37 @@ describe.skipIf(reason)(`the notch with a real Chrome${reason ? ` (skipped: ${re
     });
     // A call the notch has no words for: the identity.
     expect((await seen()).words).toBe("work");
+    await page.close();
+  });
+
+  it("says the server's rule for handing back, what the step asks, and why a session looks stuck", async () => {
+    const page = await browser.newPage({ viewport: { width: 800, height: 400 } });
+    await page.setContent("<p>a page</p>");
+    const cursor = new AgentCursor({ title: "claude-code", identity: "work", maxGlideMs: 0 });
+    await cursor.begin(page, "s1");
+    const words = async () => (await cursor.send(page, [], "s1"))!.state.badge;
+    const ring = () =>
+      page.evaluate(() => {
+        const p = (window as unknown as Record<string, any>).__turnoAgentCursor;
+        return p.count ? Math.round(p.count.currentTime) : null;
+      });
+    // An automatic pause: the ring counts the 5 s down and starts over on the person's input.
+    await cursor.setPaused([page], true, undefined, { idleMs: 5_000 });
+    expect(await words()).toBe("You have the controls · The agent goes on 5 s after your last input.");
+    await expect.poll(ring).toBeGreaterThan(300);
+    await page.mouse.click(10, 300);
+    expect(await ring()).toBeLessThan(300);
+    await cursor.setPaused([page], false);
+    // Their own pause: no ring, and the agent waits for them.
+    await cursor.setPaused([page], true);
+    expect(await words()).toBe("You have the controls · The agent waits until you hand it back.");
+    expect(await ring()).toBeNull();
+    await cursor.setPaused([page], false);
+    await cursor.setPaused([page], true, { kind: "last-click", page }, { text: "Send the form" });
+    expect(await words()).toBe("The last click is yours · Send the form · the agent goes on once you have clicked.");
+    await cursor.setPaused([page], false);
+    await cursor.setStuck("s1", { target: "Search", count: 3 });
+    expect(await words()).toBe("Looks stuck · Search: the same step failed 3 times in a row.");
     await page.close();
   });
 });
