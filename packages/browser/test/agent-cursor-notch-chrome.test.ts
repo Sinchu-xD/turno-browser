@@ -1,13 +1,15 @@
 import { type Browser, type Page, chromium } from "patchright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { BrowserDrawnCursor } from "../src/agent-cursor-cdp.js";
 import { AgentCursor } from "../src/agent-cursor.js";
 import { chromeEnv } from "../src/settings.js";
 import { chromeUnavailable } from "./helpers/chrome.js";
 import { type Sandbox, sandbox } from "./helpers/sandbox.js";
 
 /**
- * The notch against a real Google Chrome (headless): what it says and where it hangs, and that
- * it adds nothing to the document but its one host.
+ * The notch against a real Google Chrome (headless): what it says, where along the edge it
+ * settles, how it keeps off the target and the page's controls, when it looks for its place again,
+ * and that it adds nothing to the document but its one host.
  */
 
 const reason = chromeUnavailable();
@@ -18,6 +20,22 @@ const signs = (page: Page) =>
     const p = (window as unknown as Record<string, any>).__turnoAgentCursor;
     return { orbs: p.badge.querySelectorAll(".orb").length, dots: p.badge.querySelectorAll(".dots i").length };
   });
+
+/** The boxes of the page's buttons, read in the page's own world. */
+const buttons = (page: Page) =>
+  page.evaluate(
+    "[...document.querySelectorAll('button')].map((b) => { const r = b.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; })",
+    undefined,
+    { isolatedContext: false },
+  ) as Promise<{ left: number; right: number; top: number; bottom: number }[]>;
+
+/** A row of buttons along the top, from `from` to `to` (CSS pixels). */
+const row = (from: number, to: number, top = 0) =>
+  Array.from(
+    { length: Math.floor((to - from) / 60) },
+    (_, i) =>
+      `<button style="position:absolute;left:${from + i * 60}px;top:${top}px;width:56px;height:40px;margin:0">b${i}</button>`,
+  ).join("");
 
 describe.skipIf(reason)(`the notch with a real Chrome${reason ? ` (skipped: ${reason})` : ""}`, () => {
   let home: Sandbox;
@@ -62,6 +80,80 @@ describe.skipIf(reason)(`the notch with a real Chrome${reason ? ` (skipped: ${re
     await cursor.end(page, "s1");
     await expect.poll(async () => (await cursor.send(page, [], "s1"))!.state.badge).toBe("Thinking");
     expect(await signs(page)).toEqual({ orbs: 1, dots: 3 });
+    await page.close();
+  });
+
+  it("hangs where it covers no control, as near the middle as it gets", async () => {
+    const page = await browser.newPage({ viewport: { width: 800, height: 400 } });
+    await page.setContent(`<body style="margin:0">${row(240, 560)}</body>`);
+    const cursor = new AgentCursor({ title: "claude-code", identity: "work", maxGlideMs: 0 });
+    await cursor.begin(page, "s1");
+    const { notch, badge } = (await cursor.send(page, []))!.state;
+    expect(badge).toBe("work");
+    expect(notch.low).toBe(false);
+    // Clear of every button, and at the free spot nearest the middle (the spots go out by 6 %).
+    for (const b of await buttons(page)) expect(notch.left + notch.width <= b.left || notch.left >= b.right).toBe(true);
+    expect(notch.left).toBeGreaterThanOrEqual(536);
+    expect(notch.left).toBeLessThan(536 + 48);
+    await page.close();
+  });
+
+  it("slides to the right of the target under it, or to the left where the right has no room", async () => {
+    const page = await browser.newPage({ viewport: { width: 800, height: 400 } });
+    await page.setContent("<p>a page</p>");
+    const cursor = new AgentCursor({ title: "claude-code", identity: "work", maxGlideMs: 0 });
+    await cursor.begin(page, "s1");
+    const at = (await cursor.send(page, []))!.state.notch;
+    await cursor.ring(page, { x: at.left, y: 4, width: 40, height: 20 });
+    const right = (await cursor.send(page, []))!.state.notch;
+    expect(right.left).toBeGreaterThanOrEqual(at.left + 40 + 16);
+    // A target that reaches the right edge: the notch goes to its left.
+    await cursor.ring(page, { x: 380, y: 4, width: 420, height: 20 });
+    const left = (await cursor.send(page, []))!.state.notch;
+    expect(left.left + left.width).toBeLessThanOrEqual(380 - 16);
+    await page.close();
+  });
+
+  it("where the whole top band is controls, a wide notch hangs from the bottom edge and the bare orb stays at the top", async () => {
+    const page = await browser.newPage({ viewport: { width: 800, height: 400 } });
+    await page.setContent(`<body style="margin:0">${row(0, 840)}</body>`);
+    const cursor = new BrowserDrawnCursor({ title: "claude-code", identity: "work", light: true });
+    await cursor.begin(page, "s1");
+    const orb = await page.evaluate(() => (window as unknown as Record<string, any>).__turnoAgentCursor.low);
+    expect(orb).toBe(false);
+    await cursor.setPaused([page], true, { kind: "step", page });
+    const wide = await page.evaluate(() => {
+      const p = (window as unknown as Record<string, any>).__turnoAgentCursor;
+      return { low: p.low, solo: p.solo, words: p.words };
+    });
+    expect(wide).toEqual({ low: true, solo: false, words: "your turn" });
+    await cursor.setPaused([page], false);
+    await page.close();
+  });
+
+  it("looks for its place again when a scroll ends and when the window is resized", async () => {
+    const page = await browser.newPage({ viewport: { width: 800, height: 400 } });
+    await page.setContent(`<body style="margin:0;height:3000px">${row(240, 560, 0)}</body>`);
+    const cursor = new AgentCursor({ title: "claude-code", identity: "work", maxGlideMs: 0 });
+    await cursor.begin(page, "s1");
+    const before = (await cursor.send(page, []))!.state.notch;
+    expect(before.left + before.width / 2).not.toBe(400);
+    // The buttons scroll away: once the scroll ends, the middle is free.
+    await page.evaluate(
+      "new Promise((r) => { addEventListener('scrollend', () => r(), { once: true }); scrollTo(0, 600); })",
+      undefined,
+      { isolatedContext: false },
+    );
+    const scrolled = (await cursor.send(page, []))!.state.notch;
+    expect(Math.abs(scrolled.left + scrolled.width / 2 - 400)).toBeLessThanOrEqual(1);
+    await page.setViewportSize({ width: 600, height: 400 });
+    await page.waitForFunction(() => innerWidth === 600);
+    // A resize is looked at once it settles.
+    const middle = async () => {
+      const n = (await cursor.send(page, []))!.state.notch;
+      return Math.abs(n.left + n.width / 2 - 300);
+    };
+    await expect.poll(middle).toBeLessThanOrEqual(1);
     await page.close();
   });
 });

@@ -21,8 +21,10 @@
  * before its target and lands on it (`stroke`); what comes after the target is never drawn.
  * It animates opacity and transform alone.
  *
- * The notch says whose turn it is: one element that hangs from the middle of the top edge and
- * changes shape with the state.
+ * The notch says whose turn it is: one element that hangs from the top edge and changes shape with
+ * the state. It sits where it covers the fewest things the page lets a person press, as near the
+ * middle as it gets, and slides beside the current target when that is under it. Where the whole
+ * top band is pressable, a notch wider than its orb hangs from the bottom edge instead.
  */
 
 /** A rectangle in viewport CSS pixels. */
@@ -98,8 +100,11 @@ export interface OverlayReport {
     thinking: boolean;
     /** What the notch says, its parts joined with " · "; "" for the bare orb. */
     badge: string;
-    /** Where the notch is (`left` and `width` in CSS pixels), and whether it is the bare orb. */
-    notch: { left: number; width: number; solo: boolean };
+    /**
+     * Where the notch is: `left` and `width` in CSS pixels where it settles (it slides there),
+     * `low` when it hangs from the bottom edge, `solo` when it is the bare orb.
+     */
+    notch: { left: number; width: number; low: boolean; solo: boolean };
     /** The edge light's colors now, and whether it turns. */
     light: string[];
     turning: boolean;
@@ -148,10 +153,20 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     /** What the notch was built for last: it is built again only when that changes. */
     drawn: string;
     identity: string;
-    /** Its size, and whether it is the bare orb. */
+    /** Its size, the offset from the middle it settles at (`home`, found at width `homeW`), its center. */
     nw: number;
     nh: number;
+    home: number;
+    homeW: number;
+    /** Whether the notch was the bare orb when its place was looked for. */
+    homeSolo: boolean;
+    cx: number;
+    low: boolean;
     solo: boolean;
+    /** The current target: the notch slides beside it. */
+    avoid?: OverlayBox;
+    /** The cursor whose ring marks `avoid`: the notch comes back as that ring goes. */
+    avoidBy?: string;
     layer: HTMLElement;
     cursors: Map<string, Cursor>;
     rings: Map<string, HTMLElement>;
@@ -193,7 +208,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     .shell{position:fixed;inset:0;pointer-events:none;font:600 12px/16px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;letter-spacing:.01em}
     .halo{position:fixed;inset:0;overflow:hidden;opacity:0;transition:opacity .35s ease;-webkit-mask-image:var(--band);mask-image:var(--band);--band:linear-gradient(to right,#000,transparent 16px),linear-gradient(to left,#000,transparent 16px),linear-gradient(to bottom,#000,transparent 16px),linear-gradient(to top,#000,transparent 16px)}
     .spin{position:absolute;left:50%;top:50%;width:150vmax;height:150vmax;margin:-75vmax 0 0 -75vmax;background:conic-gradient(var(--l1),var(--l2),var(--l3),var(--l1))}
-    .notch{--rim:var(--l1);position:fixed;top:0;left:50%;opacity:0;transform:translate(-50%,-100%);visibility:hidden;transition:transform .5s cubic-bezier(.3,.8,.2,1),opacity .3s ease,visibility 0s linear .3s;filter:drop-shadow(0 6px 14px color-mix(in srgb,var(--rim) 50%,transparent))}
+    .notch{--dx:0px;--rim:var(--l1);position:fixed;top:0;left:50%;opacity:0;transform:translate(calc(-50% + var(--dx)),-100%);visibility:hidden;transition:transform .5s cubic-bezier(.3,.8,.2,1),opacity .3s ease,visibility 0s linear .3s;filter:drop-shadow(0 6px 14px color-mix(in srgb,var(--rim) 50%,transparent))}
     .nb{position:relative;overflow:hidden;width:34px;height:30px;border-radius:0 0 15px 15px;background:#0b0b12;color:#fff;transition:width .5s cubic-bezier(.34,1.36,.44,1),height .5s cubic-bezier(.34,1.36,.44,1)}
     .nc{position:absolute;left:0;top:0;display:flex;flex-direction:column;gap:6px;width:max-content;padding:7px 12px 8px 9px}
     .solo .nc{padding:7px 9px}
@@ -210,7 +225,10 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     .dots i{width:4px;height:4px;border-radius:50%;background:currentColor;animation:dot 1.2s ease-in-out infinite}
     .dots i:nth-child(2){animation-delay:.15s}
     .dots i:nth-child(3){animation-delay:.3s}
-    .on .notch{opacity:1;transform:translate(-50%,0);visibility:inherit;transition-delay:0s}
+    .low{top:auto;bottom:0;transform:translate(calc(-50% + var(--dx)),100%)}
+    .low .nb{border-radius:15px 15px 0 0}
+    .low .rim{top:0;bottom:auto}
+    .on .notch{opacity:1;transform:translate(calc(-50% + var(--dx)),0);visibility:inherit;transition-delay:0s}
     .paused .notch{--rim:#F5B93A}
     .paused .nr b{color:#F5B93A}
     .paused .rim::before{background:#F5B93A;animation:none}
@@ -322,6 +340,11 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       identity: "",
       nw: 34,
       nh: 30,
+      home: 0,
+      homeW: -1,
+      homeSolo: false,
+      cx: 0,
+      low: false,
       solo: false,
       layer,
       cursors: new Map(),
@@ -368,7 +391,14 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
   const showRing = (key: string, r: HTMLElement) => {
     r.classList.remove("wait");
     r.classList.add("show");
-    later(`ring:${key}`, 1600, () => r.classList.remove("show"));
+    later(`ring:${key}`, 1600, () => {
+      r.classList.remove("show");
+      // The notch comes back to its place, unless another target has it beside that one since.
+      if (parts.avoid && parts.avoidBy === key) {
+        parts.avoid = undefined;
+        place();
+      }
+    });
   };
 
   const cursorFor = (key: string): Cursor => {
@@ -560,6 +590,63 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     requestIdleCallback(scan, { timeout: SLICE_EVERY });
   };
 
+  // What a person can press: the notch keeps off these where it can.
+  const PRESSABLE =
+    "a[href],button,input,textarea,select,summary,label,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=switch],[onclick],[contenteditable=''],[contenteditable=true]";
+  // The places tried along an edge, from the middle out.
+  const SPOTS = [0.5, 0.56, 0.44, 0.62, 0.38, 0.68, 0.32, 0.74, 0.26, 0.8, 0.2, 0.86, 0.14];
+  /**
+   * Where along one edge (`ys`: the rows it would cover) the notch covers the fewest pressable
+   * things, nearest the middle first; `at` is the offset of its center from the middle.
+   */
+  const spot = (ys: number[]) => {
+    const vw = window.innerWidth;
+    const half = Math.min(parts.nw, vw - 24) / 2;
+    let best = { at: 0, hits: Number.POSITIVE_INFINITY };
+    for (const f of SPOTS) {
+      const cx = Math.max(half + 12, Math.min(vw - half - 12, vw * f));
+      let hits = 0;
+      for (const k of [-1, -0.5, 0, 0.5, 1])
+        for (const y of ys) {
+          // The layer takes no pointer, so the hit test sees the page under it.
+          const e = document.elementFromPoint(Math.max(1, Math.min(vw - 1, cx + k * half)), y);
+          if (e?.closest(PRESSABLE)) hits++;
+        }
+      if (hits < best.hits) best = { at: Math.round(cx - vw / 2), hits };
+      if (hits === 0) break;
+    }
+    return best;
+  };
+  /** Whether the notch shows: its place is looked for only then. */
+  const shown = () => parts.shell.classList.contains("on");
+  /** Looks for the notch's place: along the top, or the bottom when a wide notch covers less there. */
+  const findHome = () => {
+    parts.homeW = parts.nw;
+    parts.homeSolo = parts.solo;
+    const h = parts.nh;
+    const top = spot([3, h / 2, h - 3]);
+    const vh = window.innerHeight;
+    const bottom = top.hits > 0 && !parts.solo ? spot([vh - 3, vh - h / 2, vh - h + 3]) : undefined;
+    parts.low = bottom !== undefined && bottom.hits < top.hits;
+    parts.home = (parts.low ? bottom : top)!.at;
+  };
+  /** Puts the notch at its place, or beside the current target when that is under it. */
+  const place = () => {
+    const vw = window.innerWidth;
+    const half = parts.nw / 2;
+    let cx = vw / 2 + parts.home;
+    const a = parts.avoid;
+    const edge = a && (parts.low ? a.y + a.height > window.innerHeight - parts.nh - 10 : a.y < parts.nh + 10);
+    if (a && edge && a.x < cx + half + 12 && a.x + a.width > cx - half - 12) {
+      const right = a.x + a.width + 16 + half;
+      const left = a.x - 16 - half;
+      if (right + half <= vw) cx = right;
+      else if (left - half >= 0) cx = left;
+    }
+    parts.cx = cx;
+    parts.badge.classList.toggle("low", parts.low);
+    parts.badge.style.setProperty("--dx", `${Math.round(cx - vw / 2)}px`);
+  };
   const el = (tag: string, cls = "", text = "") => {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -601,6 +688,11 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       parts.body.style.width = `${parts.nw}px`;
       parts.body.style.height = `${parts.nh}px`;
     }
+    // Looked for again when its width changed by more than 40 px, or it became or stopped being the
+    // orb; while hidden, only once it shows again.
+    if (!shown()) parts.homeW = -1;
+    else if (Math.abs(parts.nw - parts.homeW) > 40 || parts.homeW < 0 || parts.solo !== parts.homeSolo) findHome();
+    place();
   };
 
   const paintBadge = () => {
@@ -673,6 +765,20 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       parts.reduced = e.matches;
       if (w[GLOBAL] === parts) paintBadge();
     });
+    // The notch looks for its place again when the page's scroll ends and once a resize settles:
+    // what lies under the top edge may have changed. Hidden, it looks once it shows. Listeners of
+    // the layer's own world; an inner scroller's scrollend does not reach the window.
+    const again = () => {
+      if (w[GLOBAL] !== parts) return;
+      if (!shown()) {
+        parts.homeW = -1;
+        return;
+      }
+      findHome();
+      place();
+    };
+    window.addEventListener("resize", () => later("home", 150, again), { passive: true });
+    window.addEventListener("scrollend", again, { passive: true });
   }
 
   // The notch is painted once, after the whole batch: each command only marks it.
@@ -723,8 +829,16 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
         let ring = parts.rings.get(cmd.key);
         if (!cmd.box) {
           ring?.classList.remove("show");
+          if (parts.avoid) {
+            parts.avoid = undefined;
+            place();
+          }
           break;
         }
+        // The notch keeps off the current target.
+        parts.avoid = cmd.box;
+        parts.avoidBy = cmd.key;
+        place();
         if (!ring) {
           ring = document.createElement("div");
           ring.className = "ring";
@@ -869,7 +983,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       stuck: parts.stuck,
       thinking: parts.shell.classList.contains("thinking"),
       badge: parts.words,
-      notch: { left: Math.round((window.innerWidth - parts.nw) / 2), width: parts.nw, solo: parts.solo },
+      notch: { left: Math.round(parts.cx - parts.nw / 2), width: parts.nw, low: parts.low, solo: parts.solo },
       light: [1, 2, 3].map((i) => parts.halo.style.getPropertyValue(`--l${i}`)),
       turning: parts.turn?.playState === "running",
       lightOnly: parts.lightOnly,
