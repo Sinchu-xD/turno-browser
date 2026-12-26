@@ -42,6 +42,9 @@ import type { UpstreamTool } from "./upstream.js";
  * the next call on.
  */
 
+/** The longest a sign-in holds the notch's words when it never settles: a hung login lets the light go. */
+const SIGN_IN_HOLD_MS = 180_000;
+
 /** What the policy needs to know about the browser being launched. */
 export interface CursorContext {
   /** Chrome runs without a window. */
@@ -175,8 +178,7 @@ function hostOf(url: string | undefined): string {
  * pressed names no field). `undefined` for what the notch has no words for.
  */
 export function doingOf(tool: string, kind: ActionKind, target: string, pageUrl?: string): OverlayDoing | undefined {
-  // A sign-in from the vault types values the notch does not name.
-  if (tool === "browser_login") return undefined;
+  if (tool === "browser_login") return { kind: "login", object: "" };
   if (tool === "browser_navigate_back") return { kind: "back", object: "" };
   if (tool === "browser_navigate_forward") return { kind: "forward", object: "" };
   if (kind === "navigate") return { kind: "open", object: hostOf(tool === "browser_navigate" ? target : pageUrl) };
@@ -333,7 +335,9 @@ export class AgentCursor {
   private readonly steps = new Set<string>();
   /** The document of each page that a stroke ran on (its `doc`). */
   private readonly stroked = new WeakMap<Page, number>();
-  /** The pages the overlay has been on, so a call starting elsewhere updates their badge. */
+  /** The sessions inside a sign-in from the vault: each of its steps says so, until it ends. */
+  private readonly signingIn = new Map<string, { since: number; passkey: boolean }>();
+  /** The pages the overlay has been on, so a call starting elsewhere updates their notch. */
   private readonly pages = new Set<Page>();
   /** The notch's words, and the name of an agent that sent none. */
   private readonly text: OverlayText & { agent: string };
@@ -485,11 +489,42 @@ export class AgentCursor {
     if (!page) return;
     this.owners.set(page, key);
     this.lastKey = key;
-    if (draws) await this.send(page, [{ op: "busy", key, on: true, ...(doing ? { doing } : {}) }], key);
+    const sign = this.signing(key);
+    const d = sign ? { kind: "login" as const, object: sign.passkey ? "passkey" : "" } : doing;
+    if (draws) await this.send(page, [{ op: "busy", key, on: true, ...(d ? { doing: d } : {}) }], key);
+  }
+
+  /**
+   * A sign-in from the vault (`browser_login`) begins or ends for session `key`: while it runs, the
+   * notch says so on every step it takes, and the agent never gets the values it fills. `passkey`:
+   * it signs in with a passkey. A sign-in that never settles holds the light `SIGN_IN_HOLD_MS` at most.
+   */
+  async signIn(page: Page | undefined, key: string, on: boolean, client?: string, passkey = false): Promise<void> {
+    if (on) {
+      this.signingIn.set(key, { since: Date.now(), passkey });
+      await this.begin(page, key, client);
+    } else {
+      this.signingIn.delete(key);
+      await this.end(page, key);
+    }
+  }
+
+  /** The sign-in session `key` is in, unless it has held longer than `SIGN_IN_HOLD_MS`. */
+  private signing(key: string): { since: number; passkey: boolean } | undefined {
+    const s = this.signingIn.get(key);
+    if (s && Date.now() - s.since > SIGN_IN_HOLD_MS) this.signingIn.delete(key);
+    return this.signingIn.get(key);
+  }
+
+  /** Session `key` ended: what the cursor kept for it goes. */
+  forget(key: string): void {
+    this.signingIn.delete(key);
   }
 
   /** The call ended (on this page, which may be a new one): the agent thinks, then the light fades. */
   async end(page: Page | undefined, key: string, failed = false): Promise<void> {
+    // A step of a sign-in: the sign-in goes on.
+    if (this.signing(key)) return;
     this.busy.delete(key);
     this.recount(page);
     if (!page) return;

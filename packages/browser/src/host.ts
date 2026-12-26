@@ -3597,9 +3597,19 @@ class SessionBackend extends EventEmitter implements ServerBackend {
         const over = refuseEnded(name, args, true);
         if (over) return errorResult(over, json);
         if (SCRIPT_TOOLS.has(name)) this.scriptStarted();
-        const handled = await (pin && scriptView
-          ? onPinned(pin, scriptView.backend, () => tool.handle(context, parsed.params))
-          : tool.handle(context, parsed.params));
+        // A sign-in from the vault: the notch says so on each of its steps, until it ends.
+        const signer = name === "browser_login" ? (await this.current?.catch(() => undefined))?.cursor : undefined;
+        const signing = session ?? DIRECT_SESSION;
+        const passkey = (parsed.params as { method?: unknown }).method === "passkey";
+        await signer?.signIn(stock?.currentPage(), signing, true, this.clients.get(signing), passkey);
+        let handled: ToolResult;
+        try {
+          handled = await (pin && scriptView
+            ? onPinned(pin, scriptView.backend, () => tool.handle(context, parsed.params))
+            : tool.handle(context, parsed.params));
+        } finally {
+          detach(signer?.signIn(stock?.currentPage(), signing, false));
+        }
         result = (scriptView ? await this.withheldScript(name, scriptPage(), json) : undefined) ?? handled;
         // A script may have read or set a session cookie or storage item: its value joins the
         // redactor before the result leaves, as after a stock call.
@@ -4727,6 +4737,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
     if (!current) return;
     const running = await current.catch(() => undefined);
     if (!running) return;
+    running.cursor?.forget(session);
     for (const [pattern, rule] of rules ?? []) await running.launched.context.unroute(pattern, rule).catch(() => {});
     const media = launchMedia(this.host.config.browser?.contextOptions);
     // A page a dialog holds does not answer: each tab gets 1 s, and one it misses keeps what it had.
