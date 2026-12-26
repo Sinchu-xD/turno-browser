@@ -44,6 +44,9 @@ import type { UpstreamTool } from "./upstream.js";
  */
 
 /** What the policy needs to know about the browser being launched. */
+/** A run ends after this long with no call, as the live view reads it (`live-page.ts`). */
+const RUN_IDLE_MS = 20_000;
+
 export interface CursorContext {
   /** Chrome runs without a window. */
   headless: boolean;
@@ -277,6 +280,10 @@ export class AgentCursor {
   /** The session that looks stuck now, as the step timeline says (`live-timeline.ts`), and why. */
   private stuck: string | undefined;
   private why: { target: string; count: number } | undefined;
+  /** Each session's run: the calls that ended, since when, and the last; a pause of 20 s starts another, as in the live view. */
+  private readonly runs = new Map<string, { steps: number; since: number; last: number }>();
+  /** The sessions that record a flow, and the steps kept so far. */
+  private readonly recording = new Map<string, number>();
   /** The sessions whose call in flight began with no one watching: they draw nothing. */
   private readonly quiet = new Set<string>();
   /** The sessions with a call in flight on this browser, whatever their page. */
@@ -383,7 +390,10 @@ export class AgentCursor {
       },
       { op: "stuck", on: this.stuck === key, ...(this.stuck === key && this.why ? { why: this.why } : {}) },
       { op: "others", n: this.othersThan(key) },
+      { op: "rec", ...(this.recording.has(key) ? { steps: this.recording.get(key) } : {}) },
     );
+    const run = this.runs.get(key);
+    if (run?.steps) prelude.push({ op: "run", steps: run.steps, ms: run.last - run.since });
     try {
       if (onOwnPage(page, this.options.ownOrigin)) return undefined;
       const report = await page.evaluate(cursorOverlay, [...prelude, ...commands]);
@@ -429,6 +439,9 @@ export class AgentCursor {
   async begin(page: Page | undefined, key: string, client?: string, doing?: OverlayDoing): Promise<void> {
     this.actor(key, client);
     this.busy.add(key);
+    const now = Date.now();
+    const run = this.runs.get(key);
+    if (!run || now - run.last > RUN_IDLE_MS) this.runs.set(key, { steps: 0, since: now, last: now });
     // Read at every call, so a viewer that connects mid-session gets the cursor from the next call on.
     const draws = this.options.watched?.() !== false;
     if (draws) this.quiet.delete(key);
@@ -461,6 +474,11 @@ export class AgentCursor {
     // A step of a sign-in: the sign-in goes on.
     if (this.signingIn.has(key)) return;
     this.busy.delete(key);
+    const run = this.runs.get(key);
+    if (run) {
+      run.steps++;
+      run.last = Date.now();
+    }
     this.recount(page);
     if (!page) return;
     this.owners.set(page, key);
@@ -563,6 +581,15 @@ export class AgentCursor {
       return owner === was || owner === key;
     });
     await Promise.all(pages.map((page) => this.send(page, [], this.ownerOf(page))));
+  }
+
+  /** Session `key` records a flow with `steps` kept so far, or (`undefined`) does not. */
+  async setRecording(key: string, steps: number | undefined): Promise<void> {
+    if (this.recording.get(key) === steps) return;
+    if (steps === undefined) this.recording.delete(key);
+    else this.recording.set(key, steps);
+    const pages = [...this.pages].filter((page) => !page.isClosed() && this.ownerOf(page) === key);
+    await Promise.all(pages.map((page) => this.send(page, [], key)));
   }
 
   /** Runs `fn` with the page's overlay hidden: the model's screenshot shows the page alone. */

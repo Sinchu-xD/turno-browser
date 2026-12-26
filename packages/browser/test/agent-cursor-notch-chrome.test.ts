@@ -217,4 +217,26 @@ describe.skipIf(reason)(`the notch with a real Chrome${reason ? ` (skipped: ${re
     expect(await words()).toBe("Looks stuck · Search: the same step failed 3 times in a row.");
     await page.close();
   });
+
+  it("says a flow is being recorded with its steps, and once a run ends, its steps and seconds", {
+    timeout: 60_000,
+  }, async () => {
+    const page = await browser.newPage({ viewport: { width: 800, height: 400 } });
+    await page.setContent("<p>a page</p>");
+    const cursor = new AgentCursor({ title: "claude-code", identity: "work", maxGlideMs: 0 });
+    const words = async () => (await cursor.send(page, [], "s1"))!.state.badge;
+    await cursor.begin(page, "s1");
+    await cursor.setRecording("s1", 2);
+    expect(await words()).toBe("Recording a flow · 2 steps");
+    expect(
+      await page.evaluate(
+        () => (window as unknown as Record<string, any>).__turnoAgentCursor.badge.querySelectorAll(".rd").length,
+      ),
+    ).toBe(1);
+    await cursor.setRecording("s1", undefined);
+    await cursor.end(page, "s1");
+    // 20 s with no call: the run ended.
+    await expect.poll(words, { timeout: 25_000, interval: 1_000 }).toMatch(/^Done · 1 step · \d+ s$/);
+    await page.close();
+  });
 });

@@ -1,5 +1,5 @@
 import type { Page } from "patchright-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { OverlayCommand } from "../src/agent-cursor-overlay.js";
 import { AgentCursor, doingOf } from "../src/agent-cursor.js";
 
@@ -59,5 +59,39 @@ describe("what the notch says a call does", () => {
       { op: "busy", key: "s1", on: false },
       { op: "busy", key: "s1", on: true, doing: { kind: "type", object: "Search" } },
     ]);
+  });
+
+  it("counts the calls of a run and its seconds, starting over after 20 s with none, and the steps of a flow being recorded", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const sent: OverlayCommand[] = [];
+      const page = {
+        isClosed: () => false,
+        url: () => "https://example.test/",
+        evaluate: async (_fn: unknown, commands: OverlayCommand[]) => {
+          sent.push(...commands);
+          return { reducedMotion: false, width: 800, height: 600, state: {} };
+        },
+      } as unknown as Page;
+      const last = (op: OverlayCommand["op"]) => sent.filter((c) => c.op === op).at(-1);
+      const cursor = new AgentCursor({ title: "claude-code" });
+      await cursor.begin(page, "s1");
+      vi.advanceTimersByTime(3_000);
+      await cursor.end(page, "s1");
+      await cursor.begin(page, "s1");
+      vi.advanceTimersByTime(2_000);
+      await cursor.end(page, "s1");
+      await cursor.setRecording("s1", 2);
+      expect(last("run")).toEqual({ op: "run", steps: 2, ms: 5_000 });
+      expect(last("rec")).toEqual({ op: "rec", steps: 2 });
+      vi.advanceTimersByTime(21_000);
+      await cursor.begin(page, "s1");
+      await cursor.end(page, "s1");
+      await cursor.setRecording("s1", undefined);
+      expect(last("run")).toEqual({ op: "run", steps: 1, ms: 0 });
+      expect(last("rec")).toEqual({ op: "rec" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

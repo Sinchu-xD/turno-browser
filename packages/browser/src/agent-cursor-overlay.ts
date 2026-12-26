@@ -53,6 +53,12 @@ export interface OverlayText {
   /** The session's same call on the same target failed again and again (`live-timeline.ts`); `{n}`: how many times. */
   stuck: string;
   stuckWhy: string;
+  /** A flow being recorded; the run that ended (`{s}`: its seconds); `{n}` steps, or one. */
+  recording: string;
+  done: string;
+  seconds: string;
+  steps: string;
+  oneStep: string;
 }
 
 /** The step a pause is for (`HumanCue`): its kind and what it asks, redacted and clipped by the host. */
@@ -95,6 +101,10 @@ export type OverlayCommand =
   /** The batch's session looks stuck: red, still, pulsing slowly, until one of its calls works. */
   /** `why`: the call's target and how many times it failed in a row, as the timeline names them. */
   | { op: "stuck"; on: boolean; why?: { target: string; count: number } }
+  /** The session's run so far: the calls it made and how long since the first began. */
+  | { op: "run"; steps: number; ms: number }
+  /** The session records a flow (`steps` kept so far), or does not. */
+  | { op: "rec"; steps?: number }
   | { op: "visible"; on: boolean }
   | { op: "remove" };
 
@@ -202,6 +212,10 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     count?: Animation;
     stuck: boolean;
     why?: { target: string; count: number };
+    run?: { steps: number; ms: number };
+    /** The run ended a moment ago, and the notch says so until it rests. */
+    done: boolean;
+    rec?: number;
     visible: boolean;
     reduced: boolean;
     text: OverlayText;
@@ -244,7 +258,8 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     .low{top:auto;bottom:0;transform:translate(calc(-50% + var(--dx)),100%)}
     .low .nb{border-radius:15px 15px 0 0}
     .low .rim{top:0;bottom:auto}
-    .on .notch{opacity:1;transform:translate(calc(-50% + var(--dx)),0)}
+    .on .notch,.done .notch{opacity:1;transform:translate(calc(-50% + var(--dx)),0)}
+    .rd{display:block;flex:none;width:10px;height:10px;margin:3px;border-radius:50%;background:#FF4D4D;animation:caret 1.6s steps(2) infinite}
     .paused .notch{--rim:#F5B93A}
     .paused .nr b{color:#F5B93A}
     .paused .rim{background:#F5B93A;animation:none}
@@ -372,6 +387,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       paused: false,
       yours: false,
       stuck: false,
+      done: false,
       visible: true,
       reduced,
       // Every batch from the host starts with the words (`text`).
@@ -552,6 +568,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     /** A line under the words; `ring`: the countdown's length, in place of the orb. */
     sub?: string;
     ring?: number;
+    rec?: boolean;
   }) => {
     const sig = JSON.stringify(v);
     parts.solo = v.solo;
@@ -563,7 +580,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       const row = el("div", "nr");
       parts.count?.cancel();
       parts.count = undefined;
-      row.append(v.ring ? countdown(v.ring) : v.lock ? lock() : orbs(v.n));
+      row.append(v.ring ? countdown(v.ring) : v.rec ? el("span", "rd") : v.lock ? lock() : orbs(v.n));
       if (v.main) row.append(el("b", "", v.main));
       if (v.rest) row.append(el("em", "", v.rest));
       if (v.tail) {
@@ -612,6 +629,8 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     parts.shell.classList.toggle("yours", parts.paused && parts.yours);
     parts.shell.classList.toggle("stuck", stuck);
     parts.shell.classList.toggle("thinking", thinking);
+    const done = parts.done && !on && !parts.lightOnly && !!parts.run;
+    parts.shell.classList.toggle("done", done);
     // Whose light it is: a session at work, else one that thinks.
     const key = parts.busy.has(parts.lastBusy)
       ? parts.lastBusy
@@ -658,31 +677,52 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     const yours = { solo, n: 1, main: t.turns[turn?.kind ?? "step"], rest: "" };
     const idle = parts.idleMs;
     const why = parts.why;
+    const stepsOf = (k: number) => (k === 1 ? t.oneStep : t.steps.split("{n}").join(String(k)));
+    const run = parts.run;
     notch(
-      parts.paused && parts.yours
-        ? { ...yours, sub: [turn?.text, turn?.kind === "last-click" ? t.clickHint : ""].filter(Boolean).join(" · ") }
-        : parts.paused
-          ? idle
-            ? { solo, n: 1, main: t.paused, rest: "", ring: idle, sub: t.goesOn.split("{s}").join(String(idle / 1000)) }
-            : { solo, n: 1, main: t.paused, rest: "", sub: t.waits }
-          : stuck
+      done && run
+        ? {
+            solo,
+            n: 1,
+            main: t.done,
+            rest: `${stepsOf(run.steps)} · ${t.seconds.split("{s}").join(String(Math.round(run.ms / 1000)))}`,
+          }
+        : !solo && !parts.paused && !stuck && parts.rec !== undefined
+          ? { solo, n: 1, rec: true, main: t.recording, rest: stepsOf(parts.rec) }
+          : parts.paused && parts.yours
             ? {
-                solo,
-                n: 1,
-                main: t.stuck,
-                rest: "",
-                ...(why ? { sub: stuckWhy(why) } : {}),
+                ...yours,
+                sub: [turn?.text, turn?.kind === "last-click" ? t.clickHint : ""].filter(Boolean).join(" · "),
               }
-            : solo
-              ? { solo, n: 1, main: "", rest: "" }
-              : thinking
-                ? { solo, n: n + 1, main: parts.text.thinking, rest: "", tail: "dots" }
-                : (said(n + 1, parts.busy.has(key) ? parts.doing.get(key) : undefined) ?? {
+            : parts.paused
+              ? idle
+                ? {
                     solo,
-                    n: n + 1,
-                    main: who,
-                    rest: agent,
-                  }),
+                    n: 1,
+                    main: t.paused,
+                    rest: "",
+                    ring: idle,
+                    sub: t.goesOn.split("{s}").join(String(idle / 1000)),
+                  }
+                : { solo, n: 1, main: t.paused, rest: "", sub: t.waits }
+              : stuck
+                ? {
+                    solo,
+                    n: 1,
+                    main: t.stuck,
+                    rest: "",
+                    ...(why ? { sub: stuckWhy(why) } : {}),
+                  }
+                : solo
+                  ? { solo, n: 1, main: "", rest: "" }
+                  : thinking
+                    ? { solo, n: n + 1, main: parts.text.thinking, rest: "", tail: "dots" }
+                    : (said(n + 1, parts.busy.has(key) ? parts.doing.get(key) : undefined) ?? {
+                        solo,
+                        n: n + 1,
+                        main: who,
+                        rest: agent,
+                      }),
     );
   };
 
@@ -838,7 +878,8 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
           else parts.doing.delete(cmd.key);
           parts.thinking.delete(cmd.key);
           parts.lastBusy = cmd.key;
-          for (const name of [`think:${cmd.key}`, `idle:${cmd.key}`]) {
+          parts.done = false;
+          for (const name of [`think:${cmd.key}`, `idle:${cmd.key}`, "rest"]) {
             const t = parts.timers.get(name);
             if (t !== undefined) {
               clearTimeout(t);
@@ -858,11 +899,24 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
           later(`idle:${cmd.key}`, 20_000, () => {
             parts.busy.delete(cmd.key);
             parts.thinking.delete(cmd.key);
+            // The run ended: the notch says how many steps it took and how long, then rests.
+            parts.done = parts.busy.size === 0 && parts.thinking.size === 0;
             paintBadge();
+            later("rest", 6_000, () => {
+              parts.done = false;
+              paintBadge();
+            });
           });
         }
         break;
       }
+      case "run":
+        parts.run = { steps: cmd.steps, ms: cmd.ms };
+        break;
+      case "rec":
+        parts.rec = cmd.steps;
+        paintBadge();
+        break;
       case "stuck":
         parts.stuck = cmd.on;
         parts.why = cmd.on ? cmd.why : undefined;

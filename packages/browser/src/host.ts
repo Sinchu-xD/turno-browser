@@ -2556,6 +2556,11 @@ class SessionBackend extends EventEmitter implements ServerBackend {
       const why = now ? { target: now.target, count: now.count } : undefined;
       detach(this.current?.then((running) => running?.cursor?.setStuck(stuck, why)));
     }
+    // A flow being recorded: the notch counts the steps it keeps.
+    if (entry.kind === "call") {
+      const steps = this.recorderFor(session)?.recording?.steps;
+      detach(this.current?.then((running) => running?.cursor?.setRecording(key, steps)));
+    }
     return result;
   }
 
