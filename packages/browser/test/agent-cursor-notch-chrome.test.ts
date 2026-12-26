@@ -1,6 +1,7 @@
 import { type Browser, type Page, chromium } from "patchright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BrowserDrawnCursor } from "../src/agent-cursor-cdp.js";
+import type { OverlayDoing } from "../src/agent-cursor-overlay.js";
 import { AgentCursor } from "../src/agent-cursor.js";
 import { chromeEnv } from "../src/settings.js";
 import { chromeUnavailable } from "./helpers/chrome.js";
@@ -154,6 +155,36 @@ describe.skipIf(reason)(`the notch with a real Chrome${reason ? ` (skipped: ${re
       return Math.abs(n.left + n.width / 2 - 300);
     };
     await expect.poll(middle).toBeLessThanOrEqual(1);
+    await page.close();
+  });
+
+  it("says what each call does: the host it opens, reading, the element it clicks, the field it types into", async () => {
+    const page = await browser.newPage({ viewport: { width: 800, height: 400 } });
+    await page.setContent("<p>a page</p>");
+    const cursor = new AgentCursor({ title: "claude-code", identity: "work", maxGlideMs: 0 });
+    const seen = async (doing?: OverlayDoing) => {
+      await cursor.begin(page, "s1", undefined, false, doing);
+      const words = (await cursor.send(page, []))!.state.badge;
+      const marks = await page.evaluate(() => {
+        const p = (window as unknown as Record<string, any>).__turnoAgentCursor;
+        return [".orb", ".lock", ".line", ".bars i", ".caret"].map((s) => p.badge.querySelectorAll(s).length);
+      });
+      await cursor.end(page, "s1");
+      return { words, marks };
+    };
+    expect(await seen({ kind: "open", object: "example.org" })).toEqual({
+      words: "Opening · example.org",
+      marks: [1, 0, 1, 0, 0],
+    });
+    expect(await seen({ kind: "back", object: "" })).toEqual({ words: "Going back", marks: [1, 0, 1, 0, 0] });
+    expect(await seen({ kind: "read", object: "" })).toEqual({ words: "Reading the page", marks: [1, 0, 0, 3, 0] });
+    expect(await seen({ kind: "click", object: "Search" })).toEqual({
+      words: "Clicking · Search",
+      marks: [1, 0, 0, 0, 0],
+    });
+    expect(await seen({ kind: "type", object: "Email" })).toEqual({ words: "Typing · Email", marks: [1, 0, 0, 0, 1] });
+    // A call the notch has no words for: the identity.
+    expect((await seen()).words).toBe("work");
     await page.close();
   });
 });

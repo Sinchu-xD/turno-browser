@@ -240,6 +240,13 @@ export interface UiStrings {
     agent: string;
     /** No call runs, and one ended a moment ago. */
     thinking: string;
+    /** What a call does: the notch adds the host, the element or the field. */
+    opening: string;
+    back: string;
+    forward: string;
+    reading: string;
+    clicking: string;
+    typing: string;
     /** The person took the browser (a live view pause). */
     paused: string;
     /** A step waits for the person. */
@@ -507,6 +514,12 @@ export const UI_STRINGS: Record<UiLocale, UiStrings> = {
     cursor: {
       agent: "Agent",
       thinking: "Thinking",
+      opening: "Opening",
+      back: "Going back",
+      forward: "Going forward",
+      reading: "Reading the page",
+      clicking: "Clicking",
+      typing: "Typing",
       paused: "you have the controls",
       yourTurn: "your turn",
       stuck: "looks stuck",
@@ -777,6 +790,12 @@ export const UI_STRINGS: Record<UiLocale, UiStrings> = {
     cursor: {
       agent: "Agente",
       thinking: "Pensando",
+      opening: "Abriendo",
+      back: "Volviendo atrás",
+      forward: "Avanzando",
+      reading: "Leyendo la página",
+      clicking: "Haciendo clic",
+      typing: "Escribiendo",
       paused: "tú tienes el control",
       yourTurn: "te toca",
       stuck: "parece atorado",

@@ -61,6 +61,7 @@ import {
   agentName,
   cursorTools,
   detach,
+  doingOf,
   resolveCursor,
   strokeModeOf,
 } from "./agent-cursor.js";
@@ -104,6 +105,7 @@ import {
   viewRefusal,
 } from "./live.js";
 import { LiveServer } from "./live-server.js";
+import { actionKind } from "./live-effects.js";
 import { Timeline } from "./live-timeline.js";
 import { SidePanel } from "./side-panel.js";
 import { appWindowCommand } from "./cli/app-window.js";
@@ -2514,6 +2516,17 @@ class SessionBackend extends EventEmitter implements ServerBackend {
     return sealed;
   }
 
+  /** The live view's timeline, else one of this server's own. */
+  private stepLines(): Timeline {
+    if (!this.host.live && !this.ownSteps) this.ownSteps = new Timeline(this.host.redactor);
+    return this.host.live?.timeline ?? (this.ownSteps as Timeline);
+  }
+
+  /** What a call does, for the notch: its kind, and what it works on as the timeline names it. */
+  private doing(name: string, args: Record<string, unknown>, page: Page | undefined) {
+    return doingOf(name, actionKind(name, args), this.stepLines().targetOf(name, args), page?.url());
+  }
+
   /** A browser call's line in the live view's timeline, from its redacted result. */
   private noteStep(
     name: string,
@@ -2526,8 +2539,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
   ): ToolResult {
     if (!this.touchesBrowser(name)) return result;
     // The live view's timeline, else one of this server's own: it says when a session looks stuck.
-    if (!this.host.live && !this.ownSteps) this.ownSteps = new Timeline(this.host.redactor);
-    const timeline = this.host.live?.timeline ?? (this.ownSteps as Timeline);
+    const timeline = this.stepLines();
     const key = session ?? DIRECT_SESSION;
     const client = this.clients.get(key) ?? this.clientInfo?.clientName;
     const ms = performance.now() - started;
@@ -3750,7 +3762,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
             .catch(() => {});
         const page = acting();
         const key = session ?? DIRECT_SESSION;
-        await running.cursor?.begin(page, key, this.clients.get(key), options.step);
+        await running.cursor?.begin(page, key, this.clients.get(key), options.step, this.doing(name, args, page));
         const moved = pin ? pinRefusal(pin) : undefined;
         const refused =
           (pending?.refused ? errorResult(pending.refused, json) : undefined) ??
@@ -3909,7 +3921,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
                 ?.bringToFront()
                 .catch(() => {});
             const acted = acting();
-            await running.cursor?.begin(acted, key, this.clients.get(key), options.step);
+            await running.cursor?.begin(acted, key, this.clients.get(key), options.step, this.doing(name, args, acted));
             const moved = pin ? pinRefusal(pin) : undefined;
             const refused =
               (pending?.refused ? errorResult(pending.refused, json) : undefined) ??
