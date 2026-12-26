@@ -261,6 +261,12 @@ export interface UiStrings {
     /** The same call on the same target failed again and again; `{n}`: how many times. */
     stuck: string;
     stuckWhy: string;
+    /** A flow being recorded; the run that ended (`{s}`: its seconds); `{n}` steps, or one. */
+    recording: string;
+    done: string;
+    seconds: string;
+    steps: string;
+    oneStep: string;
   };
   /** The page a login opens without --url (`login.ts`). `{id}`: the identity; `{command}`: the login command. */
   welcome: {
@@ -543,6 +549,11 @@ export const UI_STRINGS: Record<UiLocale, UiStrings> = {
       clickHint: "the agent goes on once you have clicked.",
       stuck: "Looks stuck",
       stuckWhy: "the same step failed {n} times in a row.",
+      recording: "Recording a flow",
+      done: "Done",
+      seconds: "{s} s",
+      steps: "{n} steps",
+      oneStep: "1 step",
     },
     welcome: {
       title: "Sign in: {id}",
@@ -831,6 +842,11 @@ export const UI_STRINGS: Record<UiLocale, UiStrings> = {
       clickHint: "el agente sigue en cuanto hagas clic.",
       stuck: "Parece atorado",
       stuckWhy: "el mismo paso falló {n} veces seguidas.",
+      recording: "Grabando un flujo",
+      done: "Listo",
+      seconds: "{s} s",
+      steps: "{n} pasos",
+      oneStep: "1 paso",
     },
     welcome: {
       title: "Inicia sesión: {id}",

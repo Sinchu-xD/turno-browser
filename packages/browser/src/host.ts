@@ -1030,6 +1030,8 @@ class SessionBackend extends EventEmitter implements ServerBackend {
   private readonly silentFrames = new Map<Page, Set<string>>();
   /** Each client session's flow recorder: a recording belongs to the session that started it. */
   private readonly recorders = new Map<string, FlowRecorder>();
+  /** The ends of client sessions still under way (`endSession`), which that session's next call waits for. */
+  private readonly ending = new Map<string, Promise<void>>();
   /** Each session's request capture (`capture.ts`), raw until read. */
   private readonly captures = new Map<string, SessionCapture>();
   /** The request rules of browser_route_rewrite: by session, then by pattern. */
@@ -1847,6 +1849,11 @@ class SessionBackend extends EventEmitter implements ServerBackend {
     client?: string,
     progress?: Progress,
   ): Promise<ToolResult> {
+    // A session that ended may call again with the same id (`session.ts`): its call starts once
+    // the end is done, as the end drops the session's view of the tabs, a call's tabs with it.
+    const ending = session === undefined ? undefined : this.ending.get(session);
+    // A failed end is its caller's error, not the call's.
+    if (ending) await ending.catch(() => {});
     const json = !!(args._meta as { json?: boolean } | undefined)?.json;
     args = workspaceArgs(args);
     // A level in the call's `_meta.humanize` holds for everything the call does (`human-input.ts`).
@@ -2570,6 +2577,11 @@ class SessionBackend extends EventEmitter implements ServerBackend {
       const stuck = now ? key : undefined;
       const why = now ? { target: now.target, count: now.count } : undefined;
       detach(this.current?.then((running) => running?.cursor?.setStuck(stuck, why)));
+    }
+    // A flow being recorded: the notch counts the steps it keeps.
+    if (entry.kind === "call") {
+      const steps = this.recorderFor(session)?.recording?.steps;
+      detach(this.current?.then((running) => running?.cursor?.setRecording(key, steps)));
     }
     return result;
   }
@@ -3617,6 +3629,11 @@ class SessionBackend extends EventEmitter implements ServerBackend {
             : tool.handle(context, parsed.params));
         } finally {
           detach(signer?.signIn(stock?.currentPage(), signing, false));
+        }
+        // A flow starts or ends being recorded: the notch says so at once, not at the next step.
+        if (name === "browser_record") {
+          const steps = this.recorders.get(signing)?.recording?.steps;
+          detach(this.current?.then((running) => running?.cursor?.setRecording(signing, steps)));
         }
         result = (scriptView ? await this.withheldScript(name, scriptPage(), json) : undefined) ?? handled;
         // A script may have read or set a session cookie or storage item: its value joins the
@@ -4730,6 +4747,16 @@ class SessionBackend extends EventEmitter implements ServerBackend {
    * inherit what this one emulated.
    */
   async endSession(session: string, everyTab = false): Promise<void> {
+    const ended = this.ended(session, everyTab);
+    this.ending.set(session, ended);
+    try {
+      await ended;
+    } finally {
+      if (this.ending.get(session) === ended) this.ending.delete(session);
+    }
+  }
+
+  private async ended(session: string, everyTab: boolean): Promise<void> {
     // A flow the session was recording and never stopped is dropped with it.
     this.recorders.get(session)?.cancel();
     this.recorders.delete(session);

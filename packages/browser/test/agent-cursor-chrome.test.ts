@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { addIdentity } from "../src/identities.js";
-import { CLIENT_META_KEY, SESSION_META_KEY } from "../src/session.js";
+import { CLIENT_META_KEY, SESSION_ENDED_METHOD, SESSION_META_KEY } from "../src/session.js";
 import { writeIdentitySettings } from "../src/settings.js";
 import { chromeUnavailable, stopSandboxProcesses } from "./helpers/chrome.js";
 import { LOG_WORDS, NOTCH_WORDS } from "./helpers/notch-words.js";
@@ -263,7 +263,7 @@ describe.skipIf(reason !== undefined)(
       expect((await seen())?.stuck).toBe(false);
     });
 
-    it("narrates each call on the notch as the host names it", async () => {
+    it("narrates each call on the notch as the host names it, and a flow being recorded", async () => {
       const web = await site();
       onTestFinished(() => web.close());
       const client = await start("narrate", ["--cursor", "on"]);
@@ -278,6 +278,17 @@ describe.skipIf(reason !== undefined)(
       const said = await evaluate<string[]>(client, NOTCH_WORDS);
       expect(said).toEqual(expect.arrayContaining(["Opening · 127.0.0.1", "Clicking · Sign in", "Typing · Your name"]));
       expect(said.join("\n")).not.toContain("Ana");
+      // A flow being recorded says so from its start, before any step is kept, and stops saying it once it stops.
+      await call(client, "browser_record", { action: "start", name: "notch" });
+      await expect
+        .poll(async () =>
+          (await evaluate<string[]>(client, NOTCH_WORDS)).some((w) => w.endsWith("Recording a flow · 0 steps")),
+        )
+        .toBe(true);
+      await call(client, "browser_record", { action: "cancel" });
+      await expect
+        .poll(async () => (await evaluate<string[]>(client, NOTCH_WORDS)).at(-1))
+        .not.toContain("Recording a flow");
     });
 
     it("strokes down to a click's target at presence visual, never in a batch's steps, and adds nothing at fast", async () => {
@@ -406,6 +417,48 @@ describe.skipIf(reason !== undefined)(
       expect(arrow?.pillRight).toBeLessThanOrEqual(state!.width);
       expect(arrow?.pillLeft).toBeGreaterThanOrEqual(0);
       expect(arrow!.pillRight).toBeLessThan(arrow!.x + 6);
+    });
+
+    it("forgets on the notch the run of a session that ended", async () => {
+      const web = await site();
+      onTestFinished(() => web.close());
+      const client = await start("ended", ["--cursor", "on"]);
+      const A: As = { session: "aaaaaaaa-1111-4111-8111-111111111111", agent: "claude-code" };
+      await call(client, "browser_navigate", { url: web.url }, A);
+      // Each step count of the run the notch is told, with when, written into the page where a
+      // snapshot reads it: after the session ends, a script's result is withheld once its web
+      // storage is unread.
+      const LOG_RUN = `() => {
+        const p = window.__turnoAgentCursor;
+        const log = [];
+        const out = document.createElement("output");
+        document.body.append(out);
+        let run = p.run;
+        Object.defineProperty(p, "run", { configurable: true, get: () => run, set: (v) => {
+          run = v;
+          log.push([Date.now(), v ? v.steps : null]);
+          out.textContent = "run " + JSON.stringify(log);
+        } });
+        return true;
+      }`;
+      await evaluate(client, LOG_RUN, A);
+      await call(client, "browser_snapshot", {}, A);
+      // The session's end cancels its flow recorder first: once status says so, the end has begun,
+      // and A's next call waits for it to finish. Each status call waits for the end too, which
+      // gives each tab up to 1 s, so the poll allows for a slow one.
+      await call(client, "browser_record", { action: "start", name: "ended" }, A);
+      await client.notification({ method: SESSION_ENDED_METHOD, params: { session: A.session } } as never);
+      await expect
+        .poll(() => call(client, "browser_record", { action: "status" }, A), { timeout: 10_000 })
+        .toContain("No named flow is being recorded.");
+      const ended = Date.now();
+      // A comes back with the same id: its run starts over, at one step once its first call ends.
+      await call(client, "browser_snapshot", {}, A);
+      const snapshot = await call(client, "browser_snapshot", {}, A);
+      const told = JSON.parse(/run (\[\[.*?\]\])/.exec(snapshot)?.[1] ?? "[]") as [number, number | null][];
+      const after = told.filter(([at]) => at >= ended).map(([, steps]) => steps ?? 0);
+      expect(after.length).toBeGreaterThan(0);
+      expect(Math.min(...after)).toBe(1);
     });
 
     it("with shared tabs names each session's agent and counts the others at work on the notch", async () => {
