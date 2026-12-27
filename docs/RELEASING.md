@@ -1,9 +1,11 @@
 # Versions and releases
 
 turno follows semantic versioning per package (`turno-cli`, `turno-browser`, `turno-core`,
-`turno-fonts`), published to npm from CI with provenance, so every tarball links to the commit
-and the workflow run that built it. What users can check is in
-[SECURITY.md](../SECURITY.md#releases-and-how-to-verify-them).
+`turno-fonts`), published to npm from CI with provenance, so every tarball links to the workflow
+run that published it and the commit of the push that started that run. The tarball itself is
+packed from the version commit (the commit that set its version, which its `name@version` git
+tag points at): the same commit, or an older one when a later push's run released it. What users
+can check is in [SECURITY.md](../SECURITY.md#releases-and-how-to-verify-them).
 
 ## Version policy
 
@@ -67,26 +69,56 @@ to `main`, in four jobs:
    per-task table. If the extra tokens are in the tasks the change touched and nothing else
    moved, merge the version pull request anyway and say in it which change accounts for the
    difference. The next version is then measured against the new baseline on npm.
-2. **build** (after that pull request is merged): `pnpm check:static` (types, lint and the
-   repository checks; the test suites ran in `ci` on the same push), `pnpm pack:check`, then
-   `scripts/release-plan.mjs` packs every public package whose version is not on npm yet and
-   writes a CycloneDX SBOM per package. Before the tarballs go up as a workflow artifact,
-   `scripts/ci-green.mjs` waits, for up to 240 minutes, until the `ci` run of the push of the
-   same commit has passed in its current attempt, with its `ci passed` job, which needs every job
-   a push runs. A ci that failed fails this job at once: rerun ci's failed jobs, and once that
-   passes, use "Re-run failed jobs" on the release run. The one exception is a run whose only
-   failures are jobs GitHub gave no runner (it cancels a job it could not place after 15 minutes
-   to an hour when macOS runners run short): `ci-retry.yml` runs those jobs again, up to three
-   attempts in all, and this job keeps waiting, as long as each new attempt starts within 45
-   minutes of the one before. This job has no `id-token` and no secrets.
+2. **build** (after that pull request is merged): `scripts/release-commit.mjs` finds, for each
+   public package whose version is not on npm yet, the last commit that changed the `version`
+   field of its `package.json` (the version commit), and the job checks out that commit. So a
+   release run started by any later push packs the version commit's tree, never what was merged
+   after it, and other pull requests can merge while a release waits. When those packages had
+   their versions set by different commits, the job stops and names each package with its
+   commit: version them again in one version pull request. Then, on that tree,
+   `pnpm check:static` (types, lint and the repository checks; the test suites ran in `ci` on the
+   push of that commit), `pnpm pack:check`, and `scripts/release-plan.mjs` packs every public
+   package whose version is not on npm yet and writes a CycloneDX SBOM per package; the job
+   checks that these are the packages release-commit.mjs found. Before the tarballs go up as a
+   workflow artifact, `scripts/ci-green.mjs` waits, for up to 240 minutes, until the `ci` run of
+   the push of the version commit has passed in its current attempt, with its `ci passed` job,
+   which needs every job a push runs. Every squash merge is a push of its own, so the version
+   commit has its own `ci` run; a commit that reached main in one push with later commits (as a
+   merge queue group would push them) has none, and the job fails at once. A ci that failed fails
+   this job at once: rerun ci's failed jobs, and once that passes, use "Re-run failed jobs" on the
+   release run (a ci run older than 30 days can no longer be rerun: then the way out is a new
+   version pull request). The one exception is a run whose only failures are jobs GitHub gave no
+   runner (it cancels a job it could not place after 15 minutes to an hour when macOS runners run
+   short): `ci-retry.yml` runs those jobs again, up to three attempts in all, and this job keeps
+   waiting, as long as each new attempt starts within 45 minutes of the one before. This job has
+   no `id-token` and no secrets. It writes the version
+   commit, the packages and a link to that commit's `ci` run to the run's summary page.
+
+   When the version commit's own release run never builds (a newer push replaces it while it is
+   pending, and every push after it carries changesets, so their runs skip this job), nothing is
+   released and its versions wait. Re-run that commit's release run ("Re-run all jobs" on it,
+   within 30 days): on the version commit no changeset is pending, so it builds and releases it.
+   Otherwise the next version pull request must bump every package still waiting, or the build
+   stops with "different commits".
+
+   release-commit.mjs reads one path's history and does not follow a package folder that moved.
+   So when the version of a package not on npm was set before its folder moved (the commit that
+   moved it kept the name and version it had at the old path), the build stops and names that
+   commit. To get past it, change the package's version in a commit after the move (a version
+   pull request does). A commit that moves a folder and changes its version is that package's
+   version commit, and a new package added while another is removed is not a move.
 3. **publish**: in the protected `npm` environment, downloads the tarballs, attests them
    (`actions/attest-build-provenance`) and runs `npm publish <tarball> --provenance` for each,
    dependencies first: `release-plan.mjs` lists a package after the workspace packages it
    depends on, dev dependencies included (turno-core before turno-browser, and turno-browser
    before turno-cli, which drives it through its published API), and the job stops at
-   the first failure, so a dependent is never published without its dependency. It does not check out the repository, install anything or use a cache,
-   so no project or dependency code runs where the publish token lives.
-4. **tag**: creates the `name@version` git tags and GitHub releases, with the SBOM attached.
+   the first failure, so a dependent is never published without its dependency. It does not
+   check out the repository, install anything or use a cache, so no project or dependency code
+   runs where the publish token lives. The provenance and the build attestation are signed with
+   this run's token, so they name the push that started this run, not the version commit when a
+   later push released it.
+4. **tag**: creates the `name@version` git tags, on the version commit, and GitHub releases,
+   with the SBOM attached.
    Each release's notes are its package's `CHANGELOG.md` section for that version, under a
    link to that package's release page on its product's site (or to that product's list of
    releases when the package has no page for that version; turno-core and turno-fonts never do,
@@ -170,12 +202,14 @@ in a small pull request. Until then the page simply has no such block. A new aut
 line in the script's `LOGINS` first.
 
 The gate is the `npm` environment: the publish job waits until a required reviewer approves the
-deployment on GitHub. Approve it only once the `ci` run of the same commit on main is green (not
-cancelled) on every Node line and both systems, since pull requests run macOS on Node 24 only.
-The build job has already checked this by the API, and the publish job checks again that it is
-the same run and attempt, of this commit, and that it still passed; a ci rerun started while the
-approval waits fails that check, and the release run is then re-run once the rerun passes. The
-approval stays a person's check of that run. The trusted publishers allow `npm publish`, so an
+deployment on GitHub. Approve it only once the `ci` run of the version commit on main is green
+(not cancelled) on every Node line and both systems, since pull requests run macOS on Node 24
+only. That commit and a link to its `ci` run are on the release run's summary page; it is the
+run's own commit unless a later push released it. The build job has already checked this by the
+API, and the publish job checks again that it is the same run and attempt, of the version
+commit, and that it still passed; a ci rerun started while the approval waits fails that check,
+and the release run is then re-run once the rerun passes. The approval stays a person's check of
+that run. The trusted publishers allow `npm publish`, so an
 approved run publishes directly (with provenance). Unticking "Allow npm publish" on npmjs.com
 would make every version wait as a staged version for a second approval there, with 2FA.
 
