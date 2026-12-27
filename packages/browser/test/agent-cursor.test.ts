@@ -14,6 +14,7 @@ import {
   inView,
   ownPage,
   resolveCursor,
+  strokeMs,
 } from "../src/agent-cursor.js";
 import { extractTuning } from "../src/argv.js";
 import { CLIENT_META_KEY, clientFromMeta } from "../src/session.js";
@@ -585,6 +586,50 @@ describe("the cursor when no one watches", () => {
     expect(seen.clicks).toBe(1);
     // They were asked for, not skipped.
     await vi.waitFor(() => expect(drawn()).toContain(ring));
+  });
+});
+
+describe("the stroke that searches down to the target", () => {
+  const box = { x: 100, y: 100, width: 120, height: 40 };
+  const strokes = (ops: OverlayCommand[]) => ops.filter((c) => c.op === "stroke");
+
+  it("runs for the arrow's glide at visual, 260 ms at least, and never without a glide, for reduced motion or unset", () => {
+    expect(strokeMs("every", { glide: 300, reduced: false })).toBe(300);
+    expect(strokeMs("every", { glide: 140, reduced: false })).toBe(260);
+    expect(strokeMs("every", { glide: 0, reduced: false })).toBe(0);
+    expect(strokeMs("every", { glide: 300, reduced: true })).toBe(0);
+    expect(strokeMs(undefined, { glide: 300, reduced: false })).toBe(0);
+  });
+
+  it("at visual strokes inside the glide and shows the ring as it lands, with the same wait as without it", async () => {
+    const run = async (report: Partial<OverlayReport> = {}, stroke?: "every") => {
+      const waits: number[] = [];
+      const cursor = new AgentCursor({
+        title: "Codex",
+        sleep: async (ms) => void waits.push(ms),
+        ...(stroke ? { stroke } : {}),
+      });
+      const p = fakePage(report);
+      await cursor.begin(p.page, "s1");
+      await new CursorInput(cursor, false).wrapLocator(fakeLocator().locator, p.page).click();
+      return { waits, batches: p.batches, ops: p.batches.flat() };
+    };
+    const plain = await run();
+    const stroked = await run({}, "every");
+    expect(stroked.waits).toEqual(plain.waits);
+    expect(strokes(plain.ops)).toEqual([]);
+    const wait = stroked.waits[0]!;
+    expect(wait).toBeGreaterThan(0);
+    const ms = Math.max(260, wait);
+    expect(strokes(stroked.ops)).toEqual([{ op: "stroke", key: "s1", box, ms }]);
+    // It rides in the glide's batch, so it starts with the glide while the host waits.
+    const glide = stroked.batches.find((b) => strokes(b).length > 0);
+    expect(glide).toContainEqual({ op: "move", key: "s1", x: 160, y: 120, ms: wait });
+    expect(stroked.ops).toContainEqual({ op: "ring", key: "s1", box, kind: "click", after: ms + 200 });
+    // Reduced motion: no stroke, the ring at once.
+    const still = await run({ reducedMotion: true }, "every");
+    expect(strokes(still.ops)).toEqual([]);
+    expect(still.ops).toContainEqual({ op: "ring", key: "s1", box, kind: "click" });
   });
 });
 

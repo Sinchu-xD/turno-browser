@@ -1,5 +1,6 @@
 import { type Browser, type Page, chromium } from "patchright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { AgentCursor, CursorInput } from "../src/agent-cursor.js";
 import { type OverlayCommand, cursorOverlay } from "../src/agent-cursor-overlay.js";
 import { chromeEnv } from "../src/settings.js";
 import { chromeUnavailable } from "./helpers/chrome.js";
@@ -36,6 +37,26 @@ const BEFORE = [
 const GLOBAL = "window.__turnoAgentCursor";
 const TRACE = `${GLOBAL}.shell.querySelector(".trace")`;
 const TRACES = `${GLOBAL}.shell.querySelectorAll(".trace").length`;
+
+// An article of about 8,100 elements, as the trial's (a sidebar of links, sections of paragraphs
+// with links, lists and tables); no click on it goes anywhere.
+const WORDS = "the moon passes between the earth and the sun and casts its shadow on part of the planet".split(" ");
+const words = (n: number, s: number) => Array.from({ length: n }, (_, i) => WORDS[(i + s) % WORDS.length]).join(" ");
+const link = (s: number) => `<a href="#">${words(2, s)}</a>`;
+const para = (s: number) =>
+  `<p>${words(5, s)} ${link(s)} ${words(4, s + 3)} ${link(s + 1)} <i>${words(2, s)}</i> ${link(s + 2)} <b>${words(2, s)}</b> ${link(s + 3)}</p>`;
+const section = (n: number) =>
+  `<h2>${words(3, n)}</h2>${[0, 1, 2, 3].map((i) => para(n + i)).join("")}` +
+  (n % 3 ? "" : `<ul>${[0, 1, 2, 3].map((i) => `<li>${link(n + i)}</li>`).join("")}</ul>`) +
+  (n % 4
+    ? ""
+    : `<table>${[0, 1, 2, 3, 4, 5].map((r) => `<tr>${[0, 1, 2, 3].map((c) => `<td>${words(2, r + c)}</td>`).join("")}</tr>`).join("")}</table>`);
+const ARTICLE = `<style>body { margin: 0; font: 15px/1.6 sans-serif } aside { position: absolute; left: 0; width: 170px } main { margin-left: 190px; max-width: 880px }</style>
+<aside>${Array.from({ length: 40 }, (_, i) => `<ul>${[0, 1, 2, 3].map((j) => `<li>${link(i + j)}</li>`).join("")}</ul>`).join("")}</aside>
+<main><h1>Solar eclipse</h1>${Array.from({ length: 190 }, (_, n) => section(n)).join("")}</main>
+<script>document.addEventListener("click", (e) => e.preventDefault())</script>`;
+
+const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!;
 
 /** The overlay's stroke and ring, from the utility world where its state lives. */
 function overlay(page: Page) {
@@ -213,6 +234,61 @@ describe.skipIf(reason)(`the stroke with a real Chrome${reason ? ` (skipped: ${r
     expect(fill[0]).toBeLessThan(242);
     expect(fill[2]).toBeGreaterThan(250);
     await page.close();
+  });
+
+  it("at visual strokes from the glide on an article of about 8,100 elements, adding no wait to the click", async () => {
+    const run = async (stroke?: "every") => {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await page.setContent(ARTICLE);
+      await page.evaluate(() => window.scrollTo(0, 6000));
+      // Two links far apart in the lower half of the view, so each click glides and has blocks before it.
+      const targets = await page.evaluate(() => {
+        const inView = [...document.querySelectorAll("main a")].filter((a) => {
+          const r = a.getBoundingClientRect();
+          return r.top > 450 && r.bottom < 760;
+        });
+        for (const [i, a] of [inView[0]!, inView.at(-1)!].entries()) a.id = `t${i}`;
+        return document.getElementsByTagName("*").length;
+      });
+      const waits: number[] = [];
+      const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms, waits.push(ms)));
+      const cursor = new AgentCursor({ title: "claude-code", sleep, ...(stroke ? { stroke } : {}) });
+      const input = new CursorInput(cursor, false);
+      const times: number[] = [];
+      const finds: { inView: number; drawn: number; looked: number; findMs: number }[] = [];
+      for (let i = 0; i < 8; i++) {
+        await cursor.begin(page, "s1");
+        const t0 = performance.now();
+        await input.wrapLocator(page.locator(`#t${i % 2}`), page).click();
+        times.push(performance.now() - t0);
+        await cursor.end(page, "s1");
+        if (stroke) {
+          await expect.poll(async () => (await overlay(page)).stroke?.boxes).toBeDefined();
+          const { stroke: s } = await overlay(page);
+          const box = (await page.locator(`#t${i % 2}`).boundingBox())!;
+          expect(s.boxes.at(-1)).toEqual({ x: box.x, y: box.y });
+          finds.push(s);
+          await page.evaluate(() => {
+            (window as unknown as Record<string, any>).__turnoAgentCursor.stroke = undefined;
+          });
+        }
+      }
+      await page.close();
+      return { elements: targets, waits, times, finds };
+    };
+    const plain = await run();
+    const stroked = await run("every");
+    expect(stroked.elements).toBeGreaterThan(7600);
+    expect(stroked.elements).toBeLessThan(8600);
+    // The same glides, so the same waits: the stroke adds none (its search runs during the glide).
+    expect(stroked.waits).toEqual(plain.waits);
+    expect(stroked.waits.every((ms) => ms > 0)).toBe(true);
+    for (const f of stroked.finds) expect(f).toMatchObject({ drawn: 8 });
+    expect(Math.max(...stroked.finds.map((f) => f.looked))).toBeLessThanOrEqual(4000);
+    const find = stroked.finds.map((f) => f.findMs);
+    console.log(
+      `stroke on ${stroked.elements} elements: ${stroked.finds[0]!.inView} blocks in view, 8 stroked, ${Math.max(...stroked.finds.map((f) => f.looked))} looked at, find ${Math.min(...find).toFixed(1)} to ${Math.max(...find).toFixed(1)} ms (median ${median(find).toFixed(1)}); click median ${median(plain.times).toFixed(0)} ms plain, ${median(stroked.times).toFixed(0)} ms stroked`,
+    );
   });
 
   it("with reduced motion runs no stroke and shows the ring at once", async () => {
