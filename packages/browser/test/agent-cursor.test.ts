@@ -671,6 +671,26 @@ describe("the stroke that searches down to the target", () => {
     await vi.waitFor(() => expect(order).toEqual(["click", "stroke"]));
   });
 
+  it("at balanced the click waits on no timer for its stroke: with the clock frozen it ends, the stroke sent", async () => {
+    const real = setTimeout;
+    vi.useFakeTimers();
+    try {
+      const cursor = new BrowserDrawnCursor({ title: "Codex", light: true, stroke: "first" });
+      const p = fakeChromePage();
+      const click = new CursorInput(cursor, false).wrapLocator(fakeLocator().locator, p.page);
+      await cursor.begin(p.page, "s1");
+      // The clock never moves, so a click that waited the stroke's 320 ms, or any timer, never ends.
+      const ended = await Promise.race([
+        click.click().then(() => "ended"),
+        new Promise((r) => real(r, 2000, "still waiting")),
+      ]);
+      expect(ended).toBe("ended");
+      expect(strokes(p.batches.flat())).toEqual([{ op: "stroke", key: "s1", box, ms: FIRST_STROKE_MS, doc: 1 }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("at visual strokes after the input when the arrow followed humanize's path, and a failed action leaves the page's stroke", async () => {
     const cursor = new AgentCursor({ title: "Codex", sleep: async () => {}, stroke: "every" });
     const p = fakePage();

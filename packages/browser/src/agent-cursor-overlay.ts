@@ -373,15 +373,19 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
   // do. The stroke takes the last eight of those in reading order, runs over them and lands on
   // the target.
   // Only the elements near the target in the document are looked at (3,000 shown ones before it,
-  // 1,000 after, and 10,000 hidden ones or SVGs, each skipped with its subtree), so the cost does
-  // not grow with the page; and in idle time, in slices of at most 4 ms (checked before each
-  // element, hidden or not) that give way to input, so an action never waits for it. A search that
-  // outlasts the stroke draws nothing.
+  // 1,000 after, and 10,000 hidden ones or SVGs on both sides together, each skipped with its
+  // subtree), so the cost does not grow with the page; and in slices of at most 4 ms (checked
+  // before each element, hidden or not) that give way to input, in idle time when the page has
+  // some. A slice that the timeout forces (SLICE_EVERY) runs as a task, and a call to the page that
+  // arrives during it waits up to that slice, never the whole search. A search that outlasts the
+  // stroke draws nothing.
   const BLOCKS =
     "h1,h2,h3,h4,h5,h6,p,img,figure,input:not([type=hidden]),textarea,select,button,[role=button],[role=link],ul,ol,dl,li,table,tr,pre,blockquote,summary,label,a";
   type Block = { e: Element; x: number; y: number; w: number; h: number; row: number };
-  // A page that is never idle (busy, or on a busy machine) still gets a slice at least this often
-  // (ms), so a search of some 30 ms of work ends within a stroke of 260 ms.
+  // On a page that is never idle (busy, or on a busy machine) the search asks for a slice at least
+  // this often (ms): the timeout is the longest wait before the slice is queued, and it then waits
+  // behind the page's own tasks (10 to 12 slices in a stroke of 320 ms measured on a page that never
+  // idles, some 50 ms of them). So a search of some 20 ms of work still ends within the stroke.
   const SLICE_EVERY = 20;
   const inputPending = () =>
     (navigator as unknown as { scheduling?: { isInputPending?: () => boolean } }).scheduling?.isInputPending?.() ===
