@@ -278,7 +278,7 @@ export class BrowserDrawnCursor extends AgentCursor {
     pages: readonly Page[],
     on: boolean,
     cue?: HumanCue,
-    hold?: { text?: string },
+    hold?: { text?: string; idleMs?: number },
   ): Promise<void> {
     this.stepPage = on ? cue?.page : undefined;
     await super.setPaused(pages, on, cue, hold);

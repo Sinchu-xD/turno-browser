@@ -251,8 +251,10 @@ export interface UiStrings {
     signingIn: string;
     neverSees: string;
     neverSeesPasskey: string;
-    /** The person has the browser: their own pause, or their input while the agent worked. */
+    /** The person has the browser, and when the agent goes on: `{s}` seconds after their last input, or once handed back. */
     paused: string;
+    goesOn: string;
+    waits: string;
     /** A step waits for the person, by its kind; after a last click, when the agent goes on. */
     turns: { step: string; "last-click": string; passkey: string; captcha: string };
     clickHint: string;
@@ -530,6 +532,8 @@ export const UI_STRINGS: Record<UiLocale, UiStrings> = {
       neverSees: "the agent never sees the password",
       neverSeesPasskey: "the agent never sees the passkey",
       paused: "You have the controls",
+      goesOn: "The agent goes on {s} s after your last input.",
+      waits: "The agent waits until you hand it back.",
       turns: {
         step: "Your turn",
         "last-click": "The last click is yours",
@@ -816,6 +820,8 @@ export const UI_STRINGS: Record<UiLocale, UiStrings> = {
       neverSees: "el agente nunca ve la contraseña",
       neverSeesPasskey: "el agente nunca ve la passkey",
       paused: "Tú tienes el control",
+      goesOn: "El agente sigue {s} s después de tu última acción.",
+      waits: "El agente espera a que se lo devuelvas.",
       turns: {
         step: "Te toca",
         "last-click": "El último clic es tuyo",

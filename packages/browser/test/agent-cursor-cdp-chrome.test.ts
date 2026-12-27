@@ -121,7 +121,7 @@ describe.skipIf(reason)(`the browser-drawn cursor with a real Chrome${reason ? `
     // The person takes the controls: a faint sun, still, and the notch says so.
     await cursor.setPaused([page], true);
     expect(await read()).toEqual({
-      badge: "You have the controls",
+      badge: "You have the controls · The agent waits until you hand it back.",
       colors: Array(3).fill("#F5B93A"),
       shown: "0.45",
       turning: false,

@@ -51,6 +51,9 @@ export interface OverlayText {
   neverSeesPasskey: string;
   /** The person has the browser: their own pause, or their input while the agent worked. */
   paused: string;
+  /** The server's rule for handing it back: `{s}` seconds after their last input, or when they hand it back. */
+  goesOn: string;
+  waits: string;
   /** A step waits for the person, by its kind; after a last click, when the agent goes on. */
   turns: Record<OverlayTurn["kind"], string>;
   clickHint: string;
@@ -103,8 +106,8 @@ export type OverlayCommand =
   /** How many other sessions have a call in flight on this browser, on any page: the notch's "+N". */
   | { op: "others"; n: number }
   /** The browser waits for the person: `yours` for a step that needs them, else they took the controls. */
-  /** `turn`: the step it is for. */
-  | { op: "paused"; on: boolean; yours?: boolean; turn?: OverlayTurn }
+  /** `turn`: the step it is for; `idleMs`: it hands back that long after the person's last input. */
+  | { op: "paused"; on: boolean; yours?: boolean; turn?: OverlayTurn; idleMs?: number }
   /** The batch's session looks stuck: red, still, pulsing slowly, until one of its calls works. */
   /** `why`: the call's target and how many times it failed in a row, as the timeline names them. */
   | { op: "stuck"; on: boolean; why?: { target: string; count: number } }
@@ -214,6 +217,9 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     paused: boolean;
     yours: boolean;
     step?: OverlayTurn;
+    idleMs?: number;
+    /** The countdown of the ring while the person has the controls: it starts again on their input. */
+    count?: Animation;
     stuck: boolean;
     why?: { target: string; count: number };
     visible: boolean;
@@ -260,6 +266,9 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     .dots i{width:4px;height:4px;border-radius:50%;background:currentColor;animation:dot 1.2s ease-in-out infinite}
     .dots i:nth-child(2){animation-delay:.15s}
     .dots i:nth-child(3){animation-delay:.3s}
+    .count{display:block;flex:none;width:16px;height:16px;transform:rotate(-90deg);fill:none;stroke-width:2.4}
+    .count .bg{stroke:rgba(255,255,255,.2)}
+    .count .fg{stroke:#F5B93A;stroke-linecap:round;stroke-dasharray:38}
     .bars{display:inline-flex;flex-direction:column;gap:2.5px;width:14px}
     .bars i{height:2px;border-radius:2px;background:linear-gradient(90deg,var(--l1),var(--l2),var(--l3));transform-origin:left;animation:bar 1.1s ease-in-out infinite}
     .bars i:nth-child(2){animation-delay:.14s}
@@ -718,6 +727,25 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     svg.append(body, bow);
     return svg;
   };
+  /** The ring that empties over `ms`, the time the server waits after the person's last input. */
+  const countdown = (ms: number) => {
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("class", "count");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    for (const cls of ["bg", "fg"]) {
+      const c = document.createElementNS(NS, "circle");
+      for (const [k, v] of Object.entries({ class: cls, cx: "8", cy: "8", r: "6" })) c.setAttribute(k, v);
+      svg.append(c);
+    }
+    // With reduced motion it stays full.
+    if (!parts.reduced)
+      parts.count = svg.lastElementChild?.animate([{ strokeDashoffset: "0" }, { strokeDashoffset: "38" }], {
+        duration: ms,
+        fill: "forwards",
+      });
+    return svg;
+  };
   const orbs = (n: number) => {
     if (n < 2) return el("span", "orb");
     const two = el("span", "two");
@@ -735,8 +763,9 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     main: string;
     rest: string;
     tail?: "dots" | "bars" | "caret" | "line";
-    /** A line under the words. */
+    /** A line under the words; `ring`: the countdown's length, in place of the orb. */
     sub?: string;
+    ring?: number;
   }) => {
     const sig = JSON.stringify(v);
     parts.solo = v.solo;
@@ -746,7 +775,9 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       parts.badge.classList.toggle("solo", v.solo);
       const c = el("div", "nc");
       const row = el("div", "nr");
-      row.append(v.lock ? lock() : orbs(v.n));
+      parts.count?.cancel();
+      parts.count = undefined;
+      row.append(v.ring ? countdown(v.ring) : v.lock ? lock() : orbs(v.n));
       if (v.main) row.append(el("b", "", v.main));
       if (v.rest) row.append(el("em", "", v.rest));
       if (v.tail) {
@@ -850,12 +881,15 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     const t = parts.text;
     const turn = parts.step;
     const yours = { solo, n: 1, main: t.turns[turn?.kind ?? "step"], rest: "" };
+    const idle = parts.idleMs;
     const why = parts.why;
     notch(
       parts.paused && parts.yours
         ? { ...yours, sub: [turn?.text, turn?.kind === "last-click" ? t.clickHint : ""].filter(Boolean).join(" · ") }
         : parts.paused
-          ? { solo, n: 1, main: t.paused, rest: "" }
+          ? idle
+            ? { solo, n: 1, main: t.paused, rest: "", ring: idle, sub: t.goesOn.split("{s}").join(String(idle / 1000)) }
+            : { solo, n: 1, main: t.paused, rest: "", sub: t.waits }
           : stuck
             ? {
                 solo,
@@ -881,6 +915,8 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
   if (fresh) {
     window.matchMedia?.("(prefers-reduced-motion: reduce)").addEventListener?.("change", (e) => {
       parts.reduced = e.matches;
+      // The countdown stops full, as it is drawn with reduced motion.
+      if (e.matches) parts.count?.cancel();
       if (w[GLOBAL] === parts) paintBadge();
     });
     // The notch looks for its place again when the page's scroll ends and once a resize settles:
@@ -897,6 +933,12 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     };
     window.addEventListener("resize", () => later("home", 150, again), { passive: true });
     window.addEventListener("scrollend", again, { passive: true });
+    // The person's own input, as the server counts it (`page-activity.ts`): the ring starts over.
+    const input = (e: Event) => {
+      if (e.isTrusted && w[GLOBAL] === parts && parts.count) parts.count.currentTime = 0;
+    };
+    for (const type of ["pointerdown", "keydown", "wheel"])
+      window.addEventListener(type, input, { capture: true, passive: true });
   }
 
   // The notch is painted once, after the whole batch: each command only marks it.
@@ -1069,6 +1111,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
         parts.paused = cmd.on;
         parts.yours = cmd.on && cmd.yours === true;
         parts.step = parts.yours ? cmd.turn : undefined;
+        parts.idleMs = cmd.on && !parts.yours ? cmd.idleMs : undefined;
         dirty = true;
         break;
       case "others":

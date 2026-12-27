@@ -323,8 +323,9 @@ export class AgentCursor {
   private paused = false;
   /** The pause is a person step's: the light and the notch say it is their turn. */
   private yours = false;
-  /** The step the pause is for, its words cleaned by the host. */
+  /** The step the pause is for (its words cleaned by the host), and how long after the person's input it ends. */
   private turn: OverlayTurn | undefined;
+  private idleMs: number | undefined;
   /** The session that looks stuck now, as the step timeline says (`live-timeline.ts`), and why. */
   private stuck: string | undefined;
   private why: { target: string; count: number } | undefined;
@@ -437,6 +438,7 @@ export class AgentCursor {
         on: this.paused,
         yours: this.yours,
         ...(this.turn ? { turn: this.turn } : {}),
+        ...(this.idleMs ? { idleMs: this.idleMs } : {}),
       },
       { op: "stuck", on: this.stuck === key, ...(this.stuck === key && this.why ? { why: this.why } : {}) },
       { op: "others", n: this.othersThan(key) },
@@ -639,12 +641,19 @@ export class AgentCursor {
   /**
    * A pause: every page says the person has the browser. `cue` is the person step it is for, when
    * it is one: then it is their turn (the Chrome-drawn cursor also marks the step's target);
-   * without it they took the controls. `hold.text`: the step's words, cleaned.
+   * without it they took the controls. `hold.text`: the step's words, cleaned; `hold.idleMs`: the
+   * pause ends that long after the person's last input (an automatic pause, `live.ts`).
    */
-  async setPaused(pages: readonly Page[], on: boolean, cue?: HumanCue, hold: { text?: string } = {}): Promise<void> {
+  async setPaused(
+    pages: readonly Page[],
+    on: boolean,
+    cue?: HumanCue,
+    hold: { text?: string; idleMs?: number } = {},
+  ): Promise<void> {
     this.paused = on;
     this.yours = on && cue !== undefined;
     this.turn = this.yours && cue ? { kind: cue.kind, text: hold.text ?? "" } : undefined;
+    this.idleMs = on && !this.yours ? hold.idleMs : undefined;
     await Promise.all(pages.map((page) => this.send(page, [])));
   }
 

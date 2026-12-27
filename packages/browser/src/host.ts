@@ -1700,10 +1700,11 @@ class SessionBackend extends EventEmitter implements ServerBackend {
           onPause: async (cue) => {
             tabs.beginPause();
             endIdle = idle?.begin();
-            // The step's words, cleaned as the timeline cleans them.
+            // The step's words cleaned as the timeline cleans them, and the server's own rule for handing back.
             const text = cue?.text ?? cue?.detail;
             await cursor?.setPaused(launched.context.pages(), true, cue, {
               ...(text ? { text: this.stepLines().clean(text, 140) } : {}),
+              ...(this.watch.gate.paused?.idleMs ? { idleMs: this.watch.gate.paused.idleMs } : {}),
             });
             await recording?.pauseForUser();
           },
@@ -1713,6 +1714,8 @@ class SessionBackend extends EventEmitter implements ServerBackend {
             tabs.endPause();
             detach(cursor?.setPaused(launched.context.pages(), false));
           },
+          // The automatic pause became the person's: the notch says it waits for them, the ring goes.
+          onKeep: () => detach(cursor?.setPaused(launched.context.pages(), true)),
         });
       }
       // Chrome's virtual authenticator for the vault's passkeys: Camoufox and read mode have none.
