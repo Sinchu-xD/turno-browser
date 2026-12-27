@@ -259,6 +259,50 @@ describe.skipIf(reason !== undefined)(
       expect((await seen())?.stuck).toBe(false);
     });
 
+    it("strokes down to a click's target at presence visual, never in a batch's steps, and adds nothing at fast", async () => {
+      const web = await site();
+      onTestFinished(() => web.close());
+      const client = await start("stroke", ["--presence", "visual"]);
+      // A Windows runner can ask for reduced motion, which draws no stroke.
+      await call(client, "browser_emulate_media", { reducedMotion: "no-preference" });
+      await call(client, "browser_navigate", { url: web.url });
+      const strokes = () => evaluate<number | null>(client, "() => window.__turnoAgentCursor?.strokes ?? null");
+      await call(client, "browser_click", { element: "Sign in", target: "#go" });
+      expect(await strokes()).toBe(1);
+      const steps = [
+        { tool: "browser_click", arguments: { target: "#edge" } },
+        { tool: "browser_click", arguments: { target: "#go" } },
+      ];
+      await call(client, "browser_batch", { actions: steps });
+      expect(await strokes()).toBe(1);
+      await call(client, "browser_click", { element: "Help", target: "#edge" });
+      expect(await strokes()).toBe(2);
+      const fast = await start("still", ["--presence", "fast"]);
+      await call(fast, "browser_navigate", { url: web.url });
+      await call(fast, "browser_click", { element: "Sign in", target: "#go" });
+      expect(await evaluate<boolean>(fast, "() => '__turnoAgentCursor' in window")).toBe(false);
+    });
+
+    it("strokes no step of a batch with one session at a time too", async () => {
+      const web = await site();
+      onTestFinished(() => web.close());
+      addIdentity("lone", sb.env);
+      writeIdentitySettings("lone", { sharing: "session" }, sb.env);
+      const client = await start("lone", ["--presence", "visual"]);
+      await call(client, "browser_emulate_media", { reducedMotion: "no-preference" });
+      await call(client, "browser_navigate", { url: web.url });
+      const strokes = () => evaluate<number | null>(client, "() => window.__turnoAgentCursor?.strokes ?? null");
+      const steps = [
+        { tool: "browser_click", arguments: { target: "#edge" } },
+        { tool: "browser_click", arguments: { target: "#go" } },
+      ];
+      await call(client, "browser_batch", { actions: steps });
+      expect(await strokes()).toBe(0);
+      // Away from the batch's last target, so the arrow glides.
+      await call(client, "browser_click", { element: "Help", target: "#edge" });
+      expect(await strokes()).toBe(1);
+    });
+
     it("hides the overlay while the model's screenshot is taken, then shows it again", async () => {
       const web = await site();
       onTestFinished(() => web.close());

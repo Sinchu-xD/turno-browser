@@ -55,7 +55,15 @@ import {
   runHealthCheck,
   writeHealth,
 } from "./health.js";
-import { AgentCursor, CursorInput, agentName, cursorTools, detach, resolveCursor } from "./agent-cursor.js";
+import {
+  AgentCursor,
+  CursorInput,
+  agentName,
+  cursorTools,
+  detach,
+  resolveCursor,
+  strokeModeOf,
+} from "./agent-cursor.js";
 import { BrowserDrawnCursor } from "./agent-cursor-cdp.js";
 import {
   HumanInput,
@@ -1404,8 +1412,10 @@ class SessionBackend extends EventEmitter implements ServerBackend {
             ...(palette ? { palette: palette.colors } : {}),
             // Balanced: Chrome draws the marks, and the page gets the edge light alone.
             ...(tuning.presence === "balanced" ? { light: true } : {}),
-            // The stroke that searches down to the target, on every action at visual.
-            ...(tuning.presence === "visual" ? { stroke: "every" as const } : {}),
+            // The stroke that searches down to the target (`strokeModeOf`).
+            ...(tuning.presence === "visual" || tuning.presence === "balanced"
+              ? { stroke: strokeModeOf(tuning.presence) }
+              : {}),
             ...(liveServer ? { ownOrigin: (origin: string) => liveServer.ownsOrigin(origin) } : {}),
             blocked: (page) => this.dialogIn(page) !== undefined,
             ...(this.host.live ? { onMark: this.host.live.mark.bind(this.host.live) } : {}),
@@ -3740,7 +3750,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
             .catch(() => {});
         const page = acting();
         const key = session ?? DIRECT_SESSION;
-        await running.cursor?.begin(page, key, this.clients.get(key));
+        await running.cursor?.begin(page, key, this.clients.get(key), options.step);
         const moved = pin ? pinRefusal(pin) : undefined;
         const refused =
           (pending?.refused ? errorResult(pending.refused, json) : undefined) ??
@@ -3899,7 +3909,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
                 ?.bringToFront()
                 .catch(() => {});
             const acted = acting();
-            await running.cursor?.begin(acted, key, this.clients.get(key));
+            await running.cursor?.begin(acted, key, this.clients.get(key), options.step);
             const moved = pin ? pinRefusal(pin) : undefined;
             const refused =
               (pending?.refused ? errorResult(pending.refused, json) : undefined) ??

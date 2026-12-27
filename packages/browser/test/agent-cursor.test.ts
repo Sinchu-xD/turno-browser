@@ -6,6 +6,8 @@ import {
   AgentCursor,
   CURSOR_COLORS,
   CursorInput,
+  FIRST_STROKE_MS,
+  strokeModeOf,
   agentName,
   MAX_GLIDE_MS,
   centerOf,
@@ -17,6 +19,7 @@ import {
   strokeMs,
 } from "../src/agent-cursor.js";
 import { extractTuning } from "../src/argv.js";
+import { cursorModeOf } from "../src/presence.js";
 import { CLIENT_META_KEY, clientFromMeta } from "../src/session.js";
 import { readIdentitySettings, writeIdentitySettings } from "../src/settings.js";
 import { resolveTuning } from "../src/tuning.js";
@@ -283,6 +286,8 @@ function fakeChromePage(hang: readonly string[] = [], url = "https://example.tes
   const calls: string[] = [];
   const batches: OverlayCommand[][] = [];
   let sessions = 0;
+  // The document the page shows (a page load makes a new one), and whether its overlay answers a stroke.
+  const doc = { n: 1, answers: true };
   const cdp = {
     send: (method: string) => {
       calls.push(method);
@@ -296,8 +301,11 @@ function fakeChromePage(hang: readonly string[] = [], url = "https://example.tes
     // The overlay in the page, for the edge light of `light`.
     evaluate: async (_fn: unknown, commands: OverlayCommand[]) => {
       batches.push(commands);
-      return { reducedMotion: false, width: 1200, height: 800, state: {} };
+      if (!doc.answers && commands.some((c) => c.op === "stroke")) await new Promise(() => {});
+      return { reducedMotion: false, width: 1200, height: 800, state: { doc: doc.n } };
     },
+    mouse: { move: async () => {} },
+    keyboard: {},
     context: () => ({
       newCDPSession: async () => {
         sessions++;
@@ -305,7 +313,7 @@ function fakeChromePage(hang: readonly string[] = [], url = "https://example.tes
       },
     }),
   };
-  return { page: page as unknown as Page, calls, batches, sessions: () => sessions };
+  return { page: page as unknown as Page, calls, batches, doc, sessions: () => sessions };
 }
 
 /** A locator that counts how often it is measured and clicked. */
@@ -599,6 +607,68 @@ describe("the stroke that searches down to the target", () => {
     expect(strokeMs("every", { glide: 0, reduced: false })).toBe(0);
     expect(strokeMs("every", { glide: 300, reduced: true })).toBe(0);
     expect(strokeMs(undefined, { glide: 300, reduced: false })).toBe(0);
+  });
+
+  it("runs on a document's first action at balanced, and for no step of a batch or a replay at any level", () => {
+    expect([strokeModeOf("visual"), strokeModeOf("balanced")]).toEqual(["every", "first"]);
+    const at = { glide: 0, reduced: false, first: true };
+    expect(strokeMs("first", at)).toBe(FIRST_STROKE_MS);
+    expect(strokeMs("first", { ...at, first: false })).toBe(0);
+    expect(strokeMs("first", { ...at, reduced: true })).toBe(0);
+    expect(strokeMs("first", { ...at, step: true })).toBe(0);
+    expect(strokeMs("every", { ...at, glide: 300, step: true })).toBe(0);
+    // Fast has no cursor, so no stroke.
+    expect(resolveCursor(cursorModeOf("fast"), { headless: false, live: true, engine: "chrome" })).toBe(false);
+  });
+
+  it("at visual draws the ring alone for a step of a batch or a replay", async () => {
+    const cursor = new AgentCursor({ title: "Codex", sleep: async () => {}, stroke: "every" });
+    const p = fakePage();
+    await cursor.begin(p.page, "s1", undefined, true);
+    await new CursorInput(cursor, false).wrapLocator(fakeLocator().locator, p.page).click();
+    expect(strokes(p.batches.flat())).toEqual([]);
+    expect(p.batches.flat()).toContainEqual({ op: "ring", key: "s1", box, kind: "click" });
+  });
+
+  it("at balanced strokes a page load once, even before the page answers, in the page while Chrome draws the box, and after humanize's path", async () => {
+    const cursor = new BrowserDrawnCursor({ title: "Codex", light: true, stroke: "first" });
+    const p = fakeChromePage();
+    p.doc.answers = false;
+    const input = new CursorInput(cursor, true);
+    const click = input.wrapLocator(fakeLocator().locator, p.page);
+    const count = () => strokes(p.batches.flat()).length;
+    // Two actions of one call, the stroke's batch still unanswered: one stroke.
+    await cursor.begin(p.page, "s1");
+    await click.click();
+    await click.click();
+    await vi.waitFor(() => expect(count()).toBe(1));
+    // A page load, and an arrow that followed humanize's pointer path there: the stroke runs alone.
+    p.doc.n++;
+    await cursor.begin(p.page, "s1");
+    await input.wrapTab({ page: p.page }).page.mouse.move(150, 110);
+    await click.click();
+    await vi.waitFor(() => expect(count()).toBe(2));
+    // The box is Chrome's: the page gets the stroke and no ring.
+    await vi.waitFor(() => expect(p.calls).toContain("Overlay.highlightRect"));
+    expect(p.batches.flat().some((c) => c.op === "ring")).toBe(false);
+  });
+
+  it("strokes once the click's input is in when Chrome refuses its session and the arrow cannot glide", async () => {
+    const cursor = new BrowserDrawnCursor({ title: "Codex", light: true, stroke: "first" });
+    const p = fakeChromePage();
+    const order: string[] = [];
+    Object.assign(p.page, {
+      context: () => ({ newCDPSession: () => Promise.reject(new Error("refused")) }),
+      evaluate: async (_fn: unknown, commands: OverlayCommand[]) => {
+        if (strokes(commands).length) order.push("stroke");
+        return { reducedMotion: false, width: 1200, height: 800, state: { doc: 1 } };
+      },
+    });
+    const { locator } = fakeLocator();
+    const click = { ...locator, click: async () => void order.push("click") } as typeof locator;
+    await cursor.begin(p.page, "s1");
+    await new CursorInput(cursor, false).wrapLocator(click, p.page).click();
+    await vi.waitFor(() => expect(order).toEqual(["click", "stroke"]));
   });
 
   it("at visual strokes inside the glide and shows the ring as it lands, with the same wait as without it", async () => {

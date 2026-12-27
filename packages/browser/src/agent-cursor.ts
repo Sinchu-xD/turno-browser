@@ -74,10 +74,11 @@ export interface Point {
   y: number;
 }
 
-/** A stroke that searches down to `box` over `ms` (`agent-cursor-overlay.ts`). */
+/** A stroke that searches down to `box` over `ms` (`agent-cursor-overlay.ts`), in document `doc`. */
 export interface Seek {
   box: OverlayBox;
   ms: number;
+  doc?: number;
 }
 
 /** How long the arrow takes from `from` to `to`: a short base plus the distance, capped. */
@@ -89,8 +90,19 @@ export function glideMs(from: Point | undefined, to: Point, max: number = MAX_GL
   return Math.round(Math.min(max, 140 + d * 0.35));
 }
 
-/** When the stroke that searches down to the target runs (`presence`): on every action at `visual`. */
-export type StrokeMode = "every";
+/**
+ * When the stroke that searches down to the target runs (`presence`): on every action at
+ * `visual`, on the first action of each document at `balanced`.
+ */
+export type StrokeMode = "every" | "first";
+
+/** The stroke each level runs: every action at `visual`, each page load's first at `balanced`. */
+export function strokeModeOf(level: "visual" | "balanced"): StrokeMode {
+  return level === "visual" ? "every" : "first";
+}
+
+/** How long the first stroke of a document runs at `balanced`, just after the action's input. */
+export const FIRST_STROKE_MS = 320;
 
 /** The shortest a stroke runs, so that it reads as a line rather than a blink. */
 const STROKE_MIN_MS = 260;
@@ -99,10 +111,16 @@ const STROKE_MIN_MS = 260;
  * How long the stroke runs for one action, 0 for none. At `every` it starts with the arrow's
  * glide and lasts as long, at least `STROKE_MIN_MS`: the action waits only for the glide, as
  * before, and a short glide's stroke finishes while the action goes on. An arrow that does not
- * move gets no stroke. Reduced motion gets none: the box alone.
+ * move gets no stroke. At `first` it runs on a document's first action only. Reduced motion, and
+ * the steps of a batch, a replay or an act run, get none: the box alone.
  */
-export function strokeMs(mode: StrokeMode | undefined, a: { glide: number; reduced: boolean }): number {
-  return !mode || a.reduced || a.glide <= 0 ? 0 : Math.max(STROKE_MIN_MS, a.glide);
+export function strokeMs(
+  mode: StrokeMode | undefined,
+  a: { glide: number; reduced: boolean; step?: boolean; first?: boolean },
+): number {
+  if (!mode || a.reduced || a.step) return 0;
+  if (mode === "first") return a.first ? FIRST_STROKE_MS : 0;
+  return a.glide <= 0 ? 0 : Math.max(STROKE_MIN_MS, a.glide);
 }
 
 /** The center of a box. */
@@ -279,6 +297,13 @@ export class AgentCursor {
   private readonly quiet = new Set<string>();
   /** The sessions with a call in flight on this browser, whatever their page. */
   private readonly busy = new Set<string>();
+  /**
+   * The sessions whose call in flight is a step of a batch, a replay or an act run: no stroke. The
+   * batch's own call begins first, as no step, and its steps then add the key.
+   */
+  private readonly steps = new Set<string>();
+  /** The document of each page that a stroke ran on (its `doc`). */
+  private readonly stroked = new WeakMap<Page, number>();
   /** The pages the overlay has been on, so a call starting elsewhere updates their badge. */
   private readonly pages = new Set<Page>();
   /** The badge's words, and the name of an agent that sent none. */
@@ -413,11 +438,14 @@ export class AgentCursor {
 
   /**
    * A call of session `key` begins on this page: the light and badge come on. `client` names the
-   * session's own agent when the call said it.
+   * session's own agent when the call said it; `step`: the call is a step of a batch, a replay or
+   * an act run.
    */
-  async begin(page: Page | undefined, key: string, client?: string): Promise<void> {
+  async begin(page: Page | undefined, key: string, client?: string, step = false): Promise<void> {
     this.actor(key, client);
     this.busy.add(key);
+    if (step) this.steps.add(key);
+    else this.steps.delete(key);
     // Read at every call, so a viewer that connects mid-session gets the cursor from the next call on.
     const draws = this.options.watched?.() !== false;
     if (draws) this.quiet.delete(key);
@@ -446,25 +474,37 @@ export class AgentCursor {
     return this.reports.get(page)?.reducedMotion ? 0 : glideMs(this.pointOf(page), to, this.maxGlideMs);
   }
 
-  /** How long the stroke runs for an action on this page whose arrow glides `glide` ms (`strokeMs`). */
+  /**
+   * How long the stroke runs for an action on this page whose arrow glides `glide` ms (`strokeMs`),
+   * and the document is marked stroked as soon as one is due, so a second action of the same call
+   * does not stroke it again before the page has answered.
+   */
   strokeFor(page: Page, glide: number): number {
-    return strokeMs(this.options.stroke, { glide, reduced: this.reports.get(page)?.reducedMotion ?? false });
+    const report = this.reports.get(page);
+    const step = this.steps.has(this.ownerOf(page));
+    const doc = report?.state.doc ?? -1;
+    const first = this.stroked.get(page) !== doc;
+    const ms = strokeMs(this.options.stroke, { glide, reduced: report?.reducedMotion ?? false, step, first });
+    if (ms > 0) this.stroked.set(page, doc);
+    return ms;
   }
 
   /**
    * Glides the arrow to `to` and waits for it to arrive. With `seek`, the stroke searches down to
    * its box meanwhile: in the same batch, so the page looks for the blocks only once that batch
-   * has answered and the wait has begun.
+   * has answered and the wait has begun. False when it did not glide (and sent no stroke): no
+   * arrow, reduced motion, or no glide at all.
    */
-  async glideTo(page: Page, to: Point, seek?: Seek): Promise<void> {
-    if (!this.draws(page)) return;
+  async glideTo(page: Page, to: Point, seek?: Seek): Promise<boolean> {
+    if (!this.draws(page)) return false;
     const key = this.ownerOf(page);
     const ms = this.glideFor(page, to);
-    const stroke: OverlayCommand[] = seek ? [{ op: "stroke", key, ...seek }] : [];
+    const stroke: OverlayCommand[] = seek && ms > 0 ? [{ op: "stroke", key, ...seek }] : [];
     // Sent from the last place (the batch's prelude puts the arrow there), then remembered.
     await this.send(page, [{ op: "move", key, x: to.x, y: to.y, ms }, ...stroke], key);
     this.remember(page, key, to);
     if (ms > 0) await this.sleep(ms);
+    return ms > 0;
   }
 
   /** Moves the arrow along with a pointer path someone else plays (humanize): a short ease per step. */
@@ -489,6 +529,11 @@ export class AgentCursor {
   private marked(page: Page, key: string, mark: CursorMark, report: OverlayReport | undefined): void {
     if (!this.options.onMark) return;
     this.options.onMark(page, key, report?.scroll ? { ...mark, scroll: report.scroll } : mark);
+  }
+
+  /** The stroke alone, searching down to its box (`agent-cursor-overlay.ts`). */
+  async seek(page: Page, seek: Seek): Promise<void> {
+    if (this.draws(page)) await this.send(page, [{ op: "stroke", key: this.ownerOf(page), ...seek }]);
   }
 
   /**
@@ -649,6 +694,7 @@ export class CursorInput {
       return await run();
     }
     const followed = this.followed(page);
+    let late: Seek | undefined;
     let box = await this.boxOf(locator);
     const view = c.reportOf(page) ?? (await c.send(page, []));
     if (box && view && !inView(box, view)) box = null; // Playwright scrolls it in: mark it after
@@ -659,12 +705,18 @@ export class CursorInput {
       // ends); an arrow that followed humanize's path had its wait already.
       const ms = c.strokeFor(page, followed ? 0 : c.glideFor(page, center));
       detach(c.ring(page, box, kind, ms > 0 ? ms + 200 : 0));
-      if (!followed) await c.glideTo(page, center, ms > 0 ? { box, ms } : undefined);
+      // The document the stroke is for: a click that loads another page leaves it, and that page drops it.
+      const doc = c.reportOf(page)?.state.doc;
+      const seek = ms > 0 ? { box, ms, ...(doc ? { doc } : {}) } : undefined;
+      // With no glide to start with (no arrow, or one that followed humanize's path), the stroke
+      // goes once the action's input is in, so the action never waits on it.
+      if (followed || !(await c.glideTo(page, center, seek))) late = seek;
       if (kind === "type") detach(c.typing(page, box));
       if (kind === "click" && !followed) detach(c.ripple(page, centerOf(box)));
     }
     try {
       const result = await run();
+      if (late) detach(c.seek(page, late));
       if (kind === "drag" && to) {
         const end = await this.boxOf(to, 200);
         if (end) {

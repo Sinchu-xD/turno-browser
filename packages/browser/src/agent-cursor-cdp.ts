@@ -1,5 +1,5 @@
 import type { CDPSession, Page } from "patchright-core";
-import { AgentCursor, type AgentCursorOptions, type Point, detach, onOwnPage } from "./agent-cursor.js";
+import { AgentCursor, type AgentCursorOptions, type Point, type Seek, detach, onOwnPage } from "./agent-cursor.js";
 import type { OverlayBox, OverlayCommand, OverlayReport } from "./agent-cursor-overlay.js";
 import type { HumanCue } from "./live-effects.js";
 
@@ -93,8 +93,8 @@ interface Drawn {
   outline: boolean;
 }
 
-/** What the edge light of `presence: balanced` reads from a batch: whether a call runs, the pause, the shot. */
-const LIGHT_OPS: ReadonlySet<OverlayCommand["op"]> = new Set(["busy", "paused", "others", "visible", "remove"]);
+/** What the edge light of `presence: balanced` reads from a batch: whether a call runs, the pause, the shot, the stroke. */
+const LIGHT_OPS = new Set<OverlayCommand["op"]>(["busy", "paused", "others", "visible", "remove", "stroke"]);
 
 export class BrowserDrawnCursor extends AgentCursor {
   /** Each page's protocol session, or false when Chrome refused it (then the DOM cursor draws). */
@@ -183,6 +183,7 @@ export class BrowserDrawnCursor extends AgentCursor {
           lightOnly: false,
           cursors: [],
           typing: [],
+          doc: 0,
         },
       } as OverlayReport;
     } catch {
@@ -247,10 +248,12 @@ export class BrowserDrawnCursor extends AgentCursor {
     return (await this.session(page)) !== false;
   }
 
-  override async glideTo(page: Page, to: Point): Promise<void> {
-    if (!this.draws(page)) return;
-    if (await this.arrowless(page)) this.remember(page, this.ownerOf(page), to);
-    else await super.glideTo(page, to);
+  override async glideTo(page: Page, to: Point, seek?: Seek): Promise<boolean> {
+    if (!this.draws(page)) return false;
+    if (!(await this.arrowless(page))) return await super.glideTo(page, to, seek);
+    // No arrow, so no glide: the caller sends the stroke once the action's input is in.
+    this.remember(page, this.ownerOf(page), to);
+    return false;
   }
 
   override async track(page: Page, to: Point): Promise<void> {

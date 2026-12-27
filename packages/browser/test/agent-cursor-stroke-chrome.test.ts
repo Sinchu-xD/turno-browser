@@ -1,6 +1,7 @@
 import { type Browser, type Page, chromium } from "patchright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AgentCursor, CursorInput } from "../src/agent-cursor.js";
+import { BrowserDrawnCursor } from "../src/agent-cursor-cdp.js";
 import { type OverlayCommand, cursorOverlay } from "../src/agent-cursor-overlay.js";
 import { chromeEnv } from "../src/settings.js";
 import { chromeUnavailable } from "./helpers/chrome.js";
@@ -289,6 +290,77 @@ describe.skipIf(reason)(`the stroke with a real Chrome${reason ? ` (skipped: ${r
     console.log(
       `stroke on ${stroked.elements} elements: ${stroked.finds[0]!.inView} blocks in view, 8 stroked, ${Math.max(...stroked.finds.map((f) => f.looked))} looked at, find ${Math.min(...find).toFixed(1)} to ${Math.max(...find).toFixed(1)} ms (median ${median(find).toFixed(1)}); click median ${median(plain.times).toFixed(0)} ms plain, ${median(stroked.times).toFixed(0)} ms stroked`,
     );
+  });
+
+  it("at balanced strokes the first action after each page load alone, and neither click waits on its search (7,990 elements)", async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await page.route("http://article.test/**", (r) => r.fulfill({ contentType: "text/html", body: ARTICLE }));
+    const order = [
+      ["plain", new BrowserDrawnCursor({ title: "claude-code", light: true })],
+      ["stroked", new BrowserDrawnCursor({ title: "claude-code", light: true, stroke: "first" })],
+    ] as const;
+    const m = { plain: [[], []] as number[][], stroked: [[], []] as number[][] };
+    for (let i = 0; i < 10; i++) {
+      for (const [name, cursor] of i % 2 ? [...order].reverse() : order) {
+        await page.goto(`http://article.test/${i}${name}`);
+        await page.evaluate(() => {
+          window.scrollTo(0, 6000);
+          const a = [...document.querySelectorAll("main a")].find((a) => a.getBoundingClientRect().top > 450);
+          a!.id = "t0";
+        });
+        // A search of 8 ms a block: done in one task it would hold the page well over 50 ms.
+        await slow(page, 8);
+        const click = new CursorInput(cursor, false).wrapLocator(page.locator("#t0"), page);
+        await cursor.begin(page, "s1");
+        for (const times of m[name]) {
+          const t0 = performance.now();
+          await click.click();
+          times.push(performance.now() - t0);
+        }
+        await cursor.end(page, "s1");
+        if (name === "plain") continue;
+        // One stroke for the page load, of 320 ms, though it clicked twice; the box is Chrome's, not the page's.
+        await expect.poll(async () => (await overlay(page)).stroke).toBeDefined();
+        expect(await overlay(page)).toMatchObject({ strokes: 1, stroke: { ms: 320 }, ring: false });
+      }
+    }
+    await page.close();
+    const f = (xs: number[]) =>
+      `${median(xs).toFixed(1)} (${Math.min(...xs).toFixed(1)} to ${Math.max(...xs).toFixed(1)})`;
+    console.log(
+      `balanced, 8 ms a block: first click median ${f(m.plain[0]!)} ms plain, ${f(m.stroked[0]!)} ms stroked; second ${f(m.plain[1]!)} ms plain, ${f(m.stroked[1]!)} ms stroked`,
+    );
+    // The stroke goes once the first click's input is in, and its search runs in idle slices: the
+    // second click, whose calls to the page come while it searches, waits no longer either.
+    for (const k of [0, 1]) expect(median(m.stroked[k]!) - median(m.plain[k]!)).toBeLessThan(50);
+  }, 120_000);
+
+  it("at balanced a first click that loads another page strokes neither, and that page's own first action strokes once", async () => {
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    const linked = ROWS.replace(
+      /<button id="target"([^>]*)>Go<\/button>/,
+      `<a id="target" href="http://nav.test/b"$1>Go</a>`,
+    );
+    await page.route("http://nav.test/**", (r) =>
+      r.fulfill({ contentType: "text/html", body: r.request().url().endsWith("/b") ? ROWS : linked }),
+    );
+    await page.goto("http://nav.test/a");
+    const cursor = new BrowserDrawnCursor({ title: "claude-code", light: true, stroke: "first" });
+    const act = async () => {
+      await cursor.begin(page, "s1");
+      await new CursorInput(cursor, false).wrapLocator(page.locator("#target"), page).click();
+      await cursor.end(page, "s1");
+    };
+    await act();
+    expect(page.url()).toBe("http://nav.test/b");
+    // The stroke read on page A reaches page B's layer, which drops it.
+    await expect.poll(() => page.evaluate("'__turnoAgentCursor' in window")).toBe(true);
+    await new Promise((r) => setTimeout(r, 500));
+    expect((await overlay(page)).strokes).toBe(0);
+    await act();
+    await expect.poll(async () => (await overlay(page)).stroke?.drawn).toBe(8);
+    expect((await overlay(page)).strokes).toBe(1);
+    await page.close();
   });
 
   it("with reduced motion runs no stroke and shows the ring at once", async () => {

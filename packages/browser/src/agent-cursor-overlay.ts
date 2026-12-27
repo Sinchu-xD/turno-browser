@@ -56,8 +56,11 @@ export type OverlayCommand =
    * `after`: the ring waits for the stroke to land on it, at most this many ms.
    */
   | { op: "ring"; key: string; box: OverlayBox | null; kind?: "click" | "hover" | "type" | "drag"; after?: number }
-  /** The stroke that searches down to `box`, over `ms` (`strokeOver`). Reduced motion skips it. */
-  | { op: "stroke"; key: string; box: OverlayBox; ms: number }
+  /**
+   * The stroke that searches down to `box`, over `ms` (`strokeOver`). Reduced motion skips it, and
+   * so does a document other than `doc` (the page loaded another one since the box was read).
+   */
+  | { op: "stroke"; key: string; box: OverlayBox; ms: number; doc?: number }
   | { op: "ripple"; key: string; x: number; y: number }
   | { op: "typing"; key: string; box: OverlayBox | null }
   /** `failed`: the call that ended failed (the Chrome-drawn cursor shows its box in red a moment). */
@@ -99,6 +102,8 @@ export interface OverlayReport {
     cursors: { key: string; label: string; x: number; y: number; moves: number; pill: "right" | "left" }[];
     /** The sessions whose typing bubble shows. */
     typing: string[];
+    /** The document, by its time origin: a page load makes a new one. */
+    doc: number;
   };
 }
 
@@ -637,7 +642,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
         break;
       }
       case "stroke": {
-        if (parts.reduced || cmd.ms <= 0) break;
+        if (parts.reduced || cmd.ms <= 0 || (cmd.doc !== undefined && cmd.doc !== performance.timeOrigin)) break;
         parts.strokes++;
         const colors = parts.light ?? [colorOf(cmd.key), colorOf(cmd.key), colorOf(cmd.key)];
         strokeOver(cmd.key, cmd.box, cmd.ms, colors);
@@ -770,6 +775,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
         pill: c.el.classList.contains("fx") ? ("left" as const) : ("right" as const),
       })),
       typing: [...parts.typing.keys()],
+      doc: performance.timeOrigin,
     },
   };
 }
