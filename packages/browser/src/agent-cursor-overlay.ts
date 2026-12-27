@@ -374,6 +374,9 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
   const BLOCKS =
     "h1,h2,h3,h4,h5,h6,p,img,figure,input:not([type=hidden]),textarea,select,button,[role=button],[role=link],ul,ol,dl,li,table,tr,pre,blockquote,summary,label,a";
   type Block = { e: Element; x: number; y: number; w: number; h: number; row: number };
+  // A page that is never idle (busy, or on a busy machine) still gets a slice at least this often
+  // (ms), so a search of some 30 ms of work ends within a stroke of 260 ms.
+  const SLICE_EVERY = 20;
   const inputPending = () =>
     (navigator as unknown as { scheduling?: { isInputPending?: () => boolean } }).scheduling?.isInputPending?.() ===
     true;
@@ -444,7 +447,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       longest = Math.max(longest, performance.now() - start);
       // A line under 260 ms reads as a blink: one found late keeps that much.
       if (done) finish(Math.max(260, ms - (performance.now() - t0)));
-      else requestIdleCallback(scan, { timeout: 100 });
+      else requestIdleCallback(scan, { timeout: SLICE_EVERY });
     };
     const finish = (run: number) => {
       const all = new Set(found.map((b) => b.e));
@@ -509,7 +512,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       });
       later("trace", run + 80, () => trace.remove());
     };
-    requestIdleCallback(scan, { timeout: 100 });
+    requestIdleCallback(scan, { timeout: SLICE_EVERY });
   };
 
   const paintBadge = () => {

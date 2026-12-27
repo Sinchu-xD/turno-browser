@@ -300,6 +300,7 @@ describe.skipIf(reason)(`the stroke with a real Chrome${reason ? ` (skipped: ${r
       ["stroked", new BrowserDrawnCursor({ title: "claude-code", light: true, stroke: "first" })],
     ] as const;
     const m = { plain: [[], []] as number[][], stroked: [[], []] as number[][] };
+    const searches: { findMs: number; longest: number }[] = [];
     for (let i = 0; i < 10; i++) {
       for (const [name, cursor] of i % 2 ? [...order].reverse() : order) {
         await page.goto(`http://article.test/${i}${name}`);
@@ -322,17 +323,23 @@ describe.skipIf(reason)(`the stroke with a real Chrome${reason ? ` (skipped: ${r
         // One stroke for the page load, of 320 ms, though it clicked twice; the box is Chrome's, not the page's.
         await expect.poll(async () => (await overlay(page)).stroke).toBeDefined();
         expect(await overlay(page)).toMatchObject({ strokes: 1, stroke: { ms: 320 }, ring: false });
+        searches.push((await overlay(page)).stroke);
       }
     }
     await page.close();
     const f = (xs: number[]) =>
       `${median(xs).toFixed(1)} (${Math.min(...xs).toFixed(1)} to ${Math.max(...xs).toFixed(1)})`;
     console.log(
-      `balanced, 8 ms a block: first click median ${f(m.plain[0]!)} ms plain, ${f(m.stroked[0]!)} ms stroked; second ${f(m.plain[1]!)} ms plain, ${f(m.stroked[1]!)} ms stroked`,
+      `balanced, 8 ms a block: first click median ${f(m.plain[0]!)} ms plain, ${f(m.stroked[0]!)} ms stroked; second ${f(m.plain[1]!)} ms plain, ${f(m.stroked[1]!)} ms stroked; search ${f(searches.map((s) => s.findMs))} ms, longest slice ${Math.max(...searches.map((s) => s.longest)).toFixed(1)} ms`,
     );
-    // The stroke goes once the first click's input is in, and its search runs in idle slices: the
-    // second click, whose calls to the page come while it searches, waits no longer either.
-    for (const k of [0, 1]) expect(median(m.stroked[k]!) - median(m.plain[k]!)).toBeLessThan(50);
+    // Both bounds are against the search's own work in this run, so a slower or busier machine
+    // moves them together. The search is spread over slices: its usual longest slice is under half
+    // of it (a search in one task is all of it).
+    const work = median(searches.map((s) => s.findMs));
+    expect(median(searches.map((s) => s.longest))).toBeLessThan(work / 2);
+    // The stroke goes once the first click's input is in: the second click, whose calls to the page
+    // come while it searches, waits at most a slice per call, not the search (all of `work`).
+    for (const k of [0, 1]) expect(median(m.stroked[k]!) - median(m.plain[k]!)).toBeLessThan(work * 0.75);
   }, 120_000);
 
   it("at balanced a first click that loads another page strokes neither, and that page's own first action strokes once", async () => {
