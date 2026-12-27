@@ -350,10 +350,10 @@ function hasField(shown: string): boolean {
 }
 
 /**
- * What a person reads of a page's body at a window `width` pixels wide: no hidden element, no
- * link, and a script's tag without its code.
+ * A page's body as the text read sees it at any width: scripts without their code, no comments.
+ * `droppedAt` then finds what a person does not read at one width.
  */
-function shownOf(html: string, width: number): string {
+function readableMarkup(html: string): string {
   // A link's text names where it goes. A vendor's script is known by its src.
   const page = bodyOf(html) ?? html;
   const head = throughLast(page, /<\/script\s*>/gi);
@@ -363,49 +363,129 @@ function shownOf(html: string, width: number): string {
     code += `${head.slice(from, m.index)}<script${m[1]}>`;
     from = m.index + m[0].length;
   }
-  const whole = stripInvisible(code + page.slice(from));
+  return stripInvisible(code + page.slice(from));
+}
+
+/** The links of `whole` (from `readableMarkup`) and its elements hidden at `width`, which the text read leaves out. */
+function droppedAt(whole: string, width: number): Spans {
+  // A page repeats its attribute texts, so each is read once, until CACHE_LIMIT of them are kept or
+  // most are found only once. A long one is read each time: looking it up costs about as much.
+  const hidden = new Map<string, boolean>();
+  let found = 0;
+  return elementsWhere(whole, (tag, attrs) => {
+    if (tag === "a") return true;
+    if (!/hidden|style|class/i.test(attrs)) return false;
+    if (attrs.length > LONG_ATTRS || hidden.size >= CACHE_LIMIT || hidden.size > 2 * found + 256)
+      return isHidden(attrs, width);
+    let h = hidden.get(attrs);
+    if (h === undefined) {
+      h = isHidden(attrs, width);
+      hidden.set(attrs, h);
+    } else found++;
+    return h;
+  });
+}
+
+/** Elements as the start and end of each in turn. */
+type Spans = Int32Array;
+
+// Offsets an Int32Array holds in the heap, where V8 keeps typed arrays up to 64 bytes.
+const OFFSETS_IN_HEAP = 16;
+
+/**
+ * Offsets into a page, kept in an Int32Array that doubles when full. A page can have many elements,
+ * and a plain array that long leaves each copy it outgrows to the next full collection.
+ */
+class Offsets {
+  values = new Int32Array(OFFSETS_IN_HEAP);
+  length = 0;
+  push(value: number): void {
+    if (this.length === this.values.length) {
+      const grown = new Int32Array(this.length * 2);
+      grown.set(this.values);
+      this.values = grown;
+    }
+    this.values[this.length++] = value;
+  }
+  view(): Int32Array {
+    // A short array lives in the heap, and a view of it moves it out, which costs more than a copy.
+    return this.values.length > OFFSETS_IN_HEAP
+      ? this.values.subarray(0, this.length)
+      : this.values.slice(0, this.length);
+  }
+}
+
+/** `whole` with each of `elements` (in order, none inside another) replaced by a space. */
+function without(whole: string, elements: Spans): string {
   let shown = "";
-  from = 0;
-  for (const e of elementsWhere(whole, (tag, attrs) => tag === "a" || isHidden(attrs, width))) {
-    shown += `${whole.slice(from, e.from)} `;
-    from = e.to;
+  let from = 0;
+  for (let i = 0; i < elements.length; i += 2) {
+    shown += `${whole.slice(from, elements[i])} `;
+    from = elements[i + 1]!;
   }
   return shown + whole.slice(from);
+}
+
+/** The text of each of `elements` in `html`, joined by " . ". */
+function textsOf(html: string, elements: Spans): string {
+  const texts: string[] = [];
+  for (let i = 0; i < elements.length; i += 2) texts.push(textOf(html.slice(elements[i], elements[i + 1])));
+  return texts.join(" . ");
 }
 
 /** Elements with no end tag: dropping one drops the tag alone. */
 const VOID_TAGS = new Set(["area", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"]);
 
+// The pattern `endOf` reads each tag name's openings and end tags with, made once per name.
+const END_TAGS = new Map<string, RegExp>();
+
 /**
- * Where the element that opens just before `start` ends: after its matching end tag. `closed` is
- * `html` through its last `>`, read once by the caller for all its elements.
+ * Where the element that opens just before `start` ends: after its matching end tag, or -1 when a
+ * tag of its name is found past `stop` first. `closed` is `html` through its last `>`, read once by
+ * the caller for all its elements.
  */
-function endOf(html: string, closed: string, tag: string, start: number): number {
-  const re = new RegExp(`<(/?)${tag}\\b[^>]*>`, "gi");
+function endOf(html: string, closed: string, tag: string, start: number, stop = Number.POSITIVE_INFINITY): number {
+  let re = END_TAGS.get(tag);
+  if (!re) {
+    re = new RegExp(`<(/?)${tag}\\b[^>]*>`, "gi");
+    if (END_TAGS.size < 256) END_TAGS.set(tag, re);
+  }
   re.lastIndex = start;
   let depth = 1;
   for (let m = re.exec(closed); m; m = re.exec(closed)) {
+    if (m.index > stop) return -1;
     depth += m[1] ? -1 : 1;
     if (depth === 0) return m.index + m[0].length;
   }
   return html.length;
 }
 
-/** Each element `pick` chooses, whole (nested ones are inside their parent's). */
-function elementsWhere(html: string, pick: (tag: string, attrs: string) => boolean): { from: number; to: number }[] {
-  const out: { from: number; to: number }[] = [];
+/** A new pattern for opening tags each call: a literal costs less to make than a copy of one. */
+const openTag = (): RegExp => /<([a-z][\w-]*)\b([^>]*)>/gi;
+const OPEN_TAG = openTag();
+
+/** Each element `pick` chooses that starts from `from` to `stop`, whole (nested ones are inside their parent's). */
+function elementsWhere(
+  html: string,
+  pick: (tag: string, attrs: string) => boolean,
+  from = 0,
+  stop = html.length,
+): Spans {
+  const out = new Offsets();
   // A tag name may hold `_` (`<my_el>`); it stays a word, so `endOf` can put it in a pattern as is.
-  const open = /<([a-z][\w-]*)\b([^>]*)>/gi;
-  const closed = throughLastTag(html);
+  const open = openTag();
+  open.lastIndex = from;
+  const closed = throughLastTag(html.slice(0, stop));
   for (let m = open.exec(closed); m; m = open.exec(closed)) {
     const tag = m[1]!.toLowerCase();
     if (!pick(tag, m[2]!)) continue;
     const after = m.index + m[0].length;
     const to = VOID_TAGS.has(tag) || m[2]!.trim().endsWith("/") ? after : endOf(html, closed, tag, after);
-    out.push({ from: m.index, to });
+    out.push(m.index);
+    out.push(to);
     open.lastIndex = to;
   }
-  return out;
+  return out.view();
 }
 
 /**
@@ -485,6 +565,8 @@ function classRule(name: string, at: number): ClassRule | undefined {
   // Most of these are important where they are defined (hide, is-hidden, u-hidden, ng-hide); read
   // all as important, since a page's own rule beats a Tailwind utility that is not.
   if (HIDING_CLASSES.has(name)) return rule(0, "display", false, true);
+  // Every other rule below has a variant or the important mark, or names what it sets.
+  if (!/[:!]|hid|vis|^d-/.test(name)) return undefined;
   // Bootstrap 3: each of xs, sm, md and lg is a range of widths. visible-<size> hides outside its
   // range and shows inside it; hidden-<size> hides inside its range and comes later in the CSS, so
   // it wins a tie. visible-print shows only on paper and comes after both: it wins at every width.
@@ -554,25 +636,379 @@ function hidingClass(value: string, at: number): boolean {
  */
 const ANY_WIDTH = [320, 480, 576, 640, 768, 992, 1024, 1200, 1280, 1400, 1536, 1920];
 
-/** A class attribute's value, quoted or not. */
-const CLASS_ATTR = /\sclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi;
+// Bound the visibility comparisons and the number of full page reads. Past the class budget the
+// decision stays at the read width; past the width budget only the common widths are read.
+const MAX_CLASS_LISTS = 512;
+const MAX_WIDTHS = 32;
 
 /**
  * Whether the page has more than `limit` characters of visible text at some window width. `here`
- * is its length at `width`. A width is read again only when the page's classes hide a different
- * set of elements there than at every width read so far, so a page without breakpoint classes is
- * read once.
+ * is its length at `width`, where `dropped` are the elements it leaves out. A width is read again
+ * only when the page's classes hide a different set of elements there than at every width read so
+ * far, so a page without breakpoint classes is read once.
  */
-function longAtSomeWidth(html: string, width: number, here: number, limit: number): boolean {
+function longAtSomeWidth(page: string, width: number, here: number, limit: number, dropped: Spans): boolean {
   if (here > limit) return true;
-  const classes = [...new Set(Array.from(html.matchAll(CLASS_ATTR), (m) => m[1] ?? m[2] ?? m[3] ?? ""))];
+  // Most pages have no class that depends on the width, and read the same at every width.
+  if (!hasVisibilityKey(page)) return false;
+  // `page` is the markup the text read uses, so a tag counts here exactly when its text counts there.
+  const closed = throughLastTag(page);
+  // Each class list met, a link's too, counts toward the class budget once per key, and each edge
+  // of its custom and container ranges counts as two widths toward the width budget.
+  const counted = new Set<string>();
+  const widthsCounted = new Set(ANY_WIDTH);
+  const samples = new Set(ANY_WIDTH);
+  let edges = true;
+  // Keys of the lists that can hide, in the order found; for each class value and attribute text,
+  // what its tag is to the tag walk, cached up to CACHE_LIMIT entries each: its key's index, or
+  // NO_LIST, or HIDDEN_LIST when it hides its element at every width.
+  const keys = new Map<string, number>();
+  const ofValue = new Map<string, number>();
+  const ofAttrs = new Map<string, number>();
+  const listOf = (attrs: string): number => {
+    if (!/hidden|style|class/i.test(attrs)) return NO_LIST;
+    let list = ofAttrs.get(attrs);
+    if (list !== undefined) return list;
+    const a = attributesOf(attrs);
+    const value = a.get("class");
+    list = value ? ofValue.get(value) : NO_LIST;
+    if (list === undefined) {
+      const [any, key] = keysOf(value!);
+      if (any && !counted.has(any)) {
+        counted.add(any);
+        edges &&= addEdges(any, widthsCounted, samples);
+      }
+      list = key === undefined ? (hidingClass(value!, width) ? HIDDEN_LIST : NO_LIST) : keys.get(key);
+      if (list === undefined) {
+        list = keys.size;
+        keys.set(key!, list);
+      }
+      if (ofValue.size < CACHE_LIMIT) ofValue.set(value!, list);
+    }
+    if (hiddenByAttributes(a)) list = HIDDEN_LIST;
+    if (ofAttrs.size < CACHE_LIMIT) ofAttrs.set(attrs, list);
+    return list;
+  };
+  // One pass over every opening tag the walk can read, keeping where the ones with a key start
+  // (links left out), up to MAX_KEPT_TAGS.
+  const keyed = new Offsets();
+  const keyedLists = new Offsets();
+  const open = openTag();
+  for (let m = open.exec(closed); m; m = open.exec(closed)) {
+    // A tag with no class neither counts nor has a key.
+    if (!/class/i.test(m[2]!)) continue;
+    const list = listOf(m[2]!);
+    if (counted.size > MAX_CLASS_LISTS) return false;
+    if (list < 0 || keyed.length > MAX_KEPT_TAGS || m[1]!.toLowerCase() === "a") continue;
+    keyed.push(m.index);
+    keyedLists.push(list);
+  }
+  const starts = keyed.view();
+  const lists = keyedLists.view();
+  const kept = starts.length <= MAX_KEPT_TAGS;
+  const classes = [...keys.keys()];
   const hidesAt = (w: number) => classes.map((c) => (hidingClass(c, w) ? "1" : "0")).join("");
-  const read = new Set([hidesAt(width)]);
-  for (const w of ANY_WIDTH) {
-    const hides = hidesAt(w);
-    if (read.has(hides)) continue;
-    read.add(hides);
-    if (plain(textOf(shownOf(html, w))).length > limit) return true;
+  const atWidth = hidesAt(width);
+  const other = new Set<string>();
+  // Past either bound only the common widths are read.
+  for (const w of edges && kept ? samples : ANY_WIDTH) other.add(hidesAt(w));
+  other.delete(atWidth);
+  // A width's text read by walking the page, as `droppedAt` drops elements there.
+  const dropsAt = (hides: string) => (tag: string, attrs: string) => {
+    const list = tag === "a" ? LINK_LIST : listOf(attrs);
+    return list < NO_LIST || (list >= 0 && hides[list] === "1");
+  };
+  const walked = (hides: string): number => {
+    const drop = dropsAt(hides);
+    return plain(textOf(without(page, elementsWhere(page, drop)))).length;
+  };
+  // Whether the text read is between tags at `at`, with `dropped` left out: nothing before it, no
+  // `<` after the last `>` before it, or, where a dropped element ends with that `>`, the same at the element's start.
+  const between = (at: number): boolean => {
+    for (;;) {
+      if (at <= 0) return true;
+      const gt = closed.lastIndexOf(">", at - 1);
+      if (closed.lastIndexOf("<", at - 1) > gt) return false;
+      const e = around(dropped, gt);
+      if (e < 0) return true;
+      at = dropped[e]!;
+    }
+  };
+  const opening = new RegExp(OPEN_TAG.source, "iy");
+  // A width that drops only some of what `width` drops reads as `width` does, but for each element
+  // with a key that `width` drops at the top level and the width keeps: there it reads that
+  // element's own text, joined by a space. That holds for each such element in turn while it starts
+  // between tags and nothing the width drops inside it ends past it. So the width is long when
+  // those texts add up to more than `limit`, and short when `here` and each of them with its space
+  // add up to no more. Undefined when that is not known.
+  const readByKept = (hides: string): boolean | undefined => {
+    if (!kept || [...hides].some((h, l) => h === "1" && atWidth[l] !== "1")) return undefined;
+    let length = here;
+    let texts = 0;
+    for (let i = 0; i < starts.length && length <= limit; i++) {
+      const at = starts[i]!;
+      const d = around(dropped, at + 1);
+      if (hides[lists[i]!] === "1" || dropped[d] !== at) continue;
+      const to = dropped[d + 1]!;
+      opening.lastIndex = at;
+      const tag = opening.exec(closed)!;
+      const inner = elementsWhere(page, dropsAt(hides), tag.index + tag[0].length, to);
+      let text = "";
+      let from = at;
+      for (let j = 0; j < inner.length; j += 2) {
+        if (inner[j + 1]! > to) return undefined;
+        text += `${page.slice(from, inner[j])} `;
+        from = inner[j + 1]!;
+      }
+      if (!between(at)) return undefined;
+      const n = plain(textOf(text + page.slice(from, to))).length;
+      texts += n;
+      if (texts > limit) return true;
+      length += n + 1;
+    }
+    return length <= limit ? false : undefined;
+  };
+  const longAt = (hides: string): boolean => readByKept(hides) ?? walked(hides) > limit;
+  const walkEach = (): boolean => {
+    for (const hides of other) if (longAt(hides)) return true;
+    return false;
+  };
+  // Each part costs about as much as reading PART_COST characters, so one or two extra widths are walked.
+  const worth = other.size > 2 && starts.length * PART_COST < other.size * page.length;
+  const noneHides = !atWidth.includes("1");
+  if (!kept || !(noneHides || worth)) return walkEach();
+  // The elements dropped at every width (links, and tags hidden at every width), top level only, as
+  // a walk over the tags finds them: the ones `width` drops, and inside each tag with a key that it
+  // drops, the ones found there. One that ends past that tag leaves each width to the walk. When no
+  // class hides anything at `width`, these are the ones it drops.
+  const everyWidth = (tag: string, attrs: string) => (tag === "a" ? LINK_LIST : listOf(attrs)) < NO_LIST;
+  const found = new Offsets();
+  let clean = true;
+  for (let d = 0; !noneHides && d < dropped.length; d += 2) {
+    opening.lastIndex = dropped[d]!;
+    const tag = opening.exec(closed)!;
+    const to = dropped[d + 1]!;
+    const inner = everyWidth(tag[1]!.toLowerCase(), tag[2]!)
+      ? dropped.subarray(d, d + 2)
+      : elementsWhere(page, everyWidth, tag.index + tag[0].length, to);
+    for (let i = 0; i < inner.length; i++) found.push(inner[i]!);
+    for (let i = 1; i < inner.length; i += 2) clean &&= inner[i]! <= to;
+  }
+  const always = noneHides ? dropped : found.view();
+  // The tags with a key outside those, with their ends. Nested elements can each read the rest of
+  // the page for their end, so these reads stop after as many characters as the page has, and give
+  // -1 past it. A tag that ends inside an element dropped at every width that starts after it gives
+  // -1 too: it is read by walking the page at each width that drops it.
+  let budget = page.length;
+  const outside = [new Offsets(), new Offsets(), new Offsets()];
+  for (let i = 0; i < starts.length; i++) {
+    if (around(always, starts[i]!) >= 0) continue;
+    opening.lastIndex = starts[i]!;
+    const tag = opening.exec(closed)!;
+    const name = tag[1]!.toLowerCase();
+    const after = tag.index + tag[0].length;
+    let end = after;
+    if (!VOID_TAGS.has(name) && !tag[2]!.trim().endsWith("/")) {
+      end = budget > 0 ? endOf(page, closed, name, after, after + budget) : -1;
+      budget = end < 0 ? 0 : budget - (end - after);
+    }
+    if ((always[around(always, end)] ?? -1) > tag.index) end = -1;
+    outside[0]!.push(tag.index);
+    outside[1]!.push(end);
+    outside[2]!.push(lists[i]!);
+  }
+  const [keyStarts, ends, keyLists] = outside.map((k) => k.view()) as [Spans, Spans, Spans];
+  // When no class hides anything at `width`, each width drops what `width` does and more, and so
+  // shows no more text. That holds unless a tag with a key ends inside a dropped element that starts
+  // after it, where the walk would go on inside that one, or starts where the text read is inside a
+  // tag and no `>` that every width keeps comes after it, so dropping the tag ends that tag.
+  if (noneHides) {
+    const last = closed.length - 1;
+    let closes = around(dropped, last) < 0;
+    let inside = false;
+    let crosses = false;
+    for (let i = 0; i < ends.length; i++) {
+      if (ends[i]! > last) closes = false;
+      inside ||= !between(keyStarts[i]!);
+      crosses ||= ends[i]! < 0;
+    }
+    if (!crosses && (closes || !inside)) return false;
+    if (!worth) return walkEach();
+  }
+  // The page cut at the starts and ends of the tags with a key, with the elements dropped at every
+  // width left out: each width's text is these parts but the ones its dropped tags cover, joined by
+  // a space. Of each part, the length of its text in plain form, and whether that starts or ends
+  // with a space. A cut inside a tag (after a stray `<`) changes the text next to it, so then each
+  // width is walked.
+  const cut = new Offsets();
+  for (let i = 0; i < ends.length; i++) {
+    cut.push(keyStarts[i]!);
+    if (ends[i]! >= 0) cut.push(ends[i]!);
+  }
+  const cuts = cut.view().sort();
+  // The first part that ends at `at`: the parts between equal cuts have no text.
+  const partTo = (at: number): number => {
+    let lo = 0;
+    let hi = cuts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cuts[mid]! < at) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  // A part's length is -1 when it has no text; its space bits are 1 at its start and 2 at its end.
+  const lengths = new Int32Array(cuts.length + 1);
+  const spaces = new Uint8Array(cuts.length + 1);
+  for (let k = 0, j = 0, at = 0; clean && k <= cuts.length; k++) {
+    const cut = cuts[k] ?? page.length;
+    let part = "";
+    for (; j < always.length && always[j]! < cut; j += 2) {
+      part += `${page.slice(at, always[j])} `;
+      at = always[j + 1]!;
+    }
+    part += page.slice(at, cut);
+    at = cut;
+    if (part.lastIndexOf("<") > part.lastIndexOf(">") && k < cuts.length) clean = false;
+    const text = textOf(part);
+    const p = plain(text);
+    lengths[k] = text ? p.length : -1;
+    spaces[k] = (/^\s/.test(p) ? 1 : 0) | (/\s$/.test(p) ? 2 : 0);
+  }
+  // The length of a width's text from the parts, or -1 when a tag it drops is to be walked.
+  const fromParts = (hides: string): number => {
+    let length = -1;
+    let space = false;
+    let k = 0;
+    const take = (to: number) => {
+      for (; k <= to; k++) {
+        const n = lengths[k]!;
+        if (n < 0) continue;
+        const first = length < 0;
+        length = first ? n : length + n + 1 - (space ? 1 : 0) - (spaces[k]! & 1);
+        space = n ? (spaces[k]! & 2) > 0 : !first;
+      }
+    };
+    for (let i = 0, from = 0; i < keyStarts.length; i++) {
+      if (keyStarts[i]! < from || hides[keyLists[i]!] !== "1") continue;
+      if (ends[i]! < 0) return -1;
+      take(partTo(keyStarts[i]!));
+      k = partTo(ends[i]!) + 1;
+      from = ends[i]!;
+    }
+    take(cuts.length);
+    return Math.max(length, 0);
+  };
+  for (const hides of other) {
+    const length = clean ? fromParts(hides) : -1;
+    if (length < 0 ? longAt(hides) : length > limit) return true;
+  }
+  return false;
+}
+
+const NO_LIST = -1;
+const HIDDEN_LIST = -2;
+const LINK_LIST = -3;
+// Bounds on what one page read keeps: the caches of attribute texts and class values, and the tags
+// with a key kept as offsets. A saved real page had at most 12,946 opening tags; past the last bound
+// only the common widths are read, each by walking the page again.
+const CACHE_LIMIT = 10_000;
+// Past this many characters an attribute text is read again rather than looked up in a cache.
+const LONG_ATTRS = 1000;
+const MAX_KEPT_TAGS = 100_000;
+// About how many characters of a full page read cost as much as reading one part's text.
+const PART_COST = 200;
+
+/**
+ * Whether some class value in `page` has a key. Each `class=` after whitespace is read as
+ * `attributesOf` reads it in its tag, where a quoted value cannot run past the tag's `>`, so this
+ * finds every key of such a class that the tag walk reads, and maybe more. A page whose only keys
+ * are in classes written right after a quote or a `/` is read at one width; once some other key is
+ * found the tag walk reads those classes too. An unquoted value is read only while it can still be
+ * a class with a key, and a quoted one up to its quote, so each character is read at most three
+ * times, even with many `class=` in one value.
+ */
+function hasVisibilityKey(page: string): boolean {
+  // The value is read ahead without being consumed, so a `class=` inside another value is read too.
+  // An unquoted one is read once: the run is taken whole, and not shortened when what follows it fails.
+  const value = /\sclass\s*=\s*(?="([^">]*)"|'([^'>]*)'|(?=([\w@.:![\]-]+))\3(?![^\s>]))/gi;
+  const seen = new Set<string>();
+  for (let m = value.exec(page); m; m = value.exec(page)) {
+    const v = m[1] ?? m[2] ?? m[3]!;
+    if (seen.has(v)) continue;
+    if (keysOf(v)[1]) return true;
+    if (seen.size < CACHE_LIMIT) seen.add(v);
+  }
+  return false;
+}
+
+/** Where in `elements` (in order, none inside another) the one that `at` lies strictly inside starts, or -1. */
+function around(elements: Spans, at: number): number {
+  let lo = 0;
+  let hi = elements.length >> 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (elements[2 * mid + 1]! <= at) lo = mid + 1;
+    else hi = mid;
+  }
+  return elements[2 * lo]! < at ? 2 * lo : -1;
+}
+
+/**
+ * Counts in `counted` the edges of a key's custom and container ranges, each as its width rounded
+ * up and the one below it, and adds to `samples` the edge rounded up and width 1, for the range
+ * below them; false past the width budget. A max variant stops applying at the same edge where the
+ * corresponding min variant starts. Every range starts at an edge, a common width or 1, so the edge
+ * rounded up is the only sample a range needs.
+ */
+function addEdges(key: string, counted: Set<number>, samples: Set<number>): boolean {
+  for (const part of key.split(/[\s:]+/)) {
+    if (!part.startsWith("@") && !/^(min|max)-\[/.test(part)) continue;
+    const edge = variantWidth(part.replace(/^max-/, "min-"), 0);
+    if (edge === undefined || !Number.isFinite(edge) || edge < 1) continue;
+    samples.add(1);
+    samples.add(Math.ceil(edge));
+    counted.add(Math.ceil(edge));
+    if (edge > 1) counted.add(Math.ceil(edge) - 1);
+    if (counted.size > MAX_WIDTHS) return false;
+  }
+  return true;
+}
+
+/**
+ * The keys of a class list: toward the class budget, its classes that can set display or visibility
+ * at some width or depend on the width; and to read it, only the ones that can set display or
+ * visibility. Each is sorted and once each, and undefined when no class in it depends on the width.
+ * Lists with the same key hide the same elements at every width, so `px-4 md:flex` and `px-8
+ * md:flex` count once. A Bootstrap 3 `hidden-<size>` has no rule above its range, so it is named
+ * here; every other class with a rule at some width has one at Infinity.
+ */
+function keysOf(value: string): [string | undefined, string | undefined] {
+  const any = new Set<string>();
+  const shown = new Set<string>();
+  for (const name of value.split(/[\t\n\f\r ]+/)) {
+    if (!name) continue;
+    if (classRule(name, Number.POSITIVE_INFINITY) || /^hidden-(?:xs|sm|md|lg)$/.test(name)) shown.add(name);
+    if (shown.has(name) || dependsOnWidth(name)) any.add(name);
+  }
+  const key = (names: Set<string>) => {
+    const k = [...names].sort().join(" ");
+    return k && dependsOnWidth(k) ? k : undefined;
+  };
+  return [key(any), key(shown)];
+}
+
+/**
+ * Whether a class list holds a class whose effect can change with the window's width: a width
+ * variant (`md:`, `min-[701px]:`, `max-lg:`, `@md:`) or a sized Bootstrap display class. `hover:`,
+ * `focus:` or `dark:` never do, so a page full of them does not use up the class budget.
+ */
+function dependsOnWidth(value: string): boolean {
+  for (const name of value.split(/\s+/)) {
+    const variants = name.split(":").slice(0, -1);
+    if (variants.some((v) => variantWidth(v, 0) !== undefined)) return true;
+    const last = name.slice(name.lastIndexOf(":") + 1).replace(/^!/, "");
+    if (BOOTSTRAP_DISPLAY.exec(last)?.[1] || /^(?:visible|hidden)-(?:xs|sm|md|lg)\b/.test(last)) return true;
   }
   return false;
 }
@@ -580,10 +1016,14 @@ function longAtSomeWidth(html: string, width: number, here: number, limit: numbe
 /** An element a person does not see: `hidden`, `aria-hidden="true"`, a hiding class, or hidden by its style. */
 function isHidden(attrs: string, width: number): boolean {
   const a = attributesOf(attrs);
+  return hiddenByAttributes(a) || hidingClass(a.get("class") ?? "", width);
+}
+
+/** Hidden at every width by its attributes other than `class`. */
+function hiddenByAttributes(a: Map<string, string>): boolean {
   return (
     a.has("hidden") ||
     /^true/i.test(a.get("aria-hidden") ?? "") ||
-    hidingClass(a.get("class") ?? "", width) ||
     /display\s*:\s*none|visibility\s*:\s*hidden/i.test(a.get("style") ?? "")
   );
 }
@@ -780,21 +1220,25 @@ export function readChallenge(
   if (!(Number.isFinite(width) && width > 0))
     throw new RangeError(`width must be a positive finite number of CSS pixels, got ${width}`);
   const title = plain(titleOf(html));
-  const shown = shownOf(html, width);
+  const page = readableMarkup(html);
+  const dropped = droppedAt(page, width);
+  const shown = without(page, dropped);
   const body = plain(textOf(shown));
   const alerts = plain(
-    elementsWhere(shown, (_tag, attrs) => isAlert(attrs))
-      .map((e) => textOf(shown.slice(e.from, e.to)))
-      .join(" . "),
+    textsOf(
+      shown,
+      elementsWhere(shown, (_tag, attrs) => isAlert(attrs)),
+    ),
   );
   const heading = plain(
-    elementsWhere(shown, (tag) => tag === "h1")
-      .map((e) => textOf(shown.slice(e.from, e.to)))
-      .join(" . "),
+    textsOf(
+      shown,
+      elementsWhere(shown, (tag) => tag === "h1"),
+    ),
   );
   const form = passwordField(shown);
   // A page long at some width is long at every width: its classes may hide most of it here.
-  const short = !longAtSomeWidth(html, width, body.length, SHORT_PAGE);
+  const short = !longAtSomeWidth(page, width, body.length, SHORT_PAGE, dropped);
   const vendors = short
     ? BLOCK_VENDORS.filter((v) => v.markup && openingRuns(shown, v.markup).some((r) => v.pattern.test(r.first))).map(
         (v) => v.marker,

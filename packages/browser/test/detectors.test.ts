@@ -531,6 +531,14 @@ describe("formatBenchTable", () => {
 describe("attributes read by name", () => {
   const outage = (f: string) =>
     `<html><head><title>Shop</title></head><body><h1>Down for maintenance</h1><p>Back soon.</p>${f}</body></html>`;
+  // Empty tags that hide only below 300 px add three hide patterns, so a page's extra widths are read
+  // from parts; with one or two the widths are walked. Each page is read both ways.
+  const PAD = `<i class="max-[100px]:hidden"></i><i class="max-[200px]:hidden"></i><i class="max-[300px]:hidden"></i>`;
+  const bothWays = (page: string, width: number) => {
+    const kind = classifyChallenge(page, { width })?.kind;
+    expect(classifyChallenge(PAD + page, { width })?.kind, "read from parts").toBe(kind);
+    return kind;
+  };
 
   it("reads a word inside another attribute's value as that value", () => {
     expect(classifyChallenge(fixture("challenges/en-unavailable-search-title.html"))).toBeUndefined();
@@ -671,6 +679,352 @@ describe("attributes read by name", () => {
       expect(() => classifyChallenge(signin("alert"), { width }), String(width)).toThrow(RangeError);
   });
 
+  it("reads the class after a quoted attribute containing class-like text", () => {
+    const page = `<nav data-note="x class=" class="hidden md:block">${"x".repeat(1600)}</nav><p>Complete the captcha</p>`;
+    expect(classifyChallenge(page, { width: 375 })).toBeUndefined();
+  });
+
+  it("counts text shown only between two custom breakpoints", () => {
+    const page = `<nav class="hidden min-[701px]:block min-[720px]:hidden">${"x".repeat(1600)}</nav><p>Complete the captcha</p>`;
+    expect(classifyChallenge(page, { width: 375 })).toBeUndefined();
+  });
+
+  it("keeps the title block when the longer layout rules out a locked account in the body", () => {
+    const page = `<title>The requested URL was rejected</title><body>Account locked<nav class="hidden md:block">${"x".repeat(1600)}</nav></body>`;
+    expect(classifyChallenge(page, { width: 375 })?.kind).toBe("block");
+  });
+
+  it("reads the custom breakpoint edges up to the width budget, and only the common widths past it", () => {
+    const range = `<nav class="hidden min-[701px]:block min-[720px]:hidden">${"x".repeat(1600)}</nav><p>Complete the captcha</p>`;
+    const extra = (n: number) =>
+      Array.from({ length: n }, (_, i) => `<div class="max-[${801 + 2 * i}px]:hidden"></div>`).join("");
+    // 12 common widths, 4 from the range and 2 from each extra edge: 32 is still read, 34 is not.
+    expect(classifyChallenge(range + extra(8), { width: 375 })).toBeUndefined();
+    expect(classifyChallenge(range + extra(9), { width: 375 })?.kind).toBe("captcha");
+    // Past the budget the common widths are still read, as before the edges were added.
+    const common = `<p>Complete the captcha</p><nav class="hidden md:block">${"x".repeat(1600)}</nav>${extra(24)}`;
+    expect(classifyChallenge(common, { width: 375 })).toBeUndefined();
+  });
+
+  it("counts text shown only between two custom max breakpoints", () => {
+    // Shown from 701 to 719 only.
+    const page = `<nav class="hidden max-[701px]:hidden max-[720px]:block">${"x".repeat(1600)}</nav><p>Complete the captcha</p>`;
+    expect(classifyChallenge(page, { width: 375 })).toBeUndefined();
+  });
+
+  it("counts text shown only below the lowest custom breakpoint", () => {
+    const page = `<nav class="hidden max-[300px]:block">${"x".repeat(1600)}</nav><p>Complete the captcha</p>`;
+    expect(classifyChallenge(page, { width: 375 })).toBeUndefined();
+  });
+
+  it("counts text a Bootstrap 3 size class hides only on narrow windows", () => {
+    const page = `<nav class="hidden-xs">${"x".repeat(1600)}</nav><p>Complete the captcha</p>`;
+    expect(classifyChallenge(page, { width: 375 })).toBeUndefined();
+  });
+
+  it("does not spend the class budget on variants that never depend on the width", () => {
+    const extra = Array.from(
+      { length: 600 },
+      (_, i) => `<a class="item-${i} hover:underline focus:ring dark:text-white"></a>`,
+    ).join("");
+    const page = `<p>Complete the captcha</p><nav class="hidden md:block">${"x".repeat(1600)}</nav>${extra}`;
+    expect(classifyChallenge(page, { width: 375 })).toBeUndefined();
+  });
+
+  it("reads the class of a tag a comment splits, as the text read joins it", () => {
+    const page = `<p>Complete the captcha</p><div<!--x--> class="hidden md:block">${"x".repeat(1600)}</div>`;
+    expect(classifyChallenge(page, { width: 375 })).toBeUndefined();
+  });
+
+  it("does not hide tags from the class read behind a comment opener inside a script", () => {
+    const page = `<script>var s = "<!--";</script><p>Complete the captcha</p><nav class="hidden md:block">${"x".repeat(1600)}</nav><!-- end -->`;
+    expect(classifyChallenge(page, { width: 375 })).toBeUndefined();
+  });
+
+  it("counts class lists that hide the same elements once toward the class budget", () => {
+    const extra = Array.from({ length: 600 }, (_, i) => `<div class="px-${i} md:flex"></div>`).join("");
+    const page = `<p>Complete the captcha</p><nav class="hidden md:block">${"x".repeat(1600)}</nav>${extra}`;
+    expect(classifyChallenge(page, { width: 375 })).toBeUndefined();
+  });
+
+  it("spends the class budget on width variants of utilities, and on the classes of links", () => {
+    const nav = `<p>Complete the captcha</p><nav class="hidden md:block">${"x".repeat(1600)}</nav>`;
+    const units = [
+      (i: number) => `<div class="md:p-${i}"></div>`,
+      (i: number) => `<a class="min-[${2000 + i}px]:hidden"></a>`,
+    ];
+    for (const unit of units) {
+      const extra = (n: number) => Array.from({ length: n }, (_, i) => unit(i)).join("");
+      expect(classifyChallenge(nav + extra(511), { width: 375 })).toBeUndefined();
+      expect(classifyChallenge(nav + extra(512), { width: 375 })?.kind).toBe("captcha");
+    }
+  });
+
+  it("reads the common widths past the bound on tags with a class that can hide", () => {
+    const keyed = `<i class="lg:hidden"></i>`.repeat(100_001);
+    // The class that depends on the width comes after the bound.
+    const page = (nav: string) => `<p>Complete the captcha</p>${keyed}<nav class="hidden md:block">${nav}</nav>`;
+    // Past 10,000 attribute texts the cache is full, and each width is read without it.
+    const many = Array.from({ length: 10_001 }, (_, i) => `<i class="c${i}"></i>`).join("");
+    for (const more of ["", many]) {
+      expect(classifyChallenge(page("menu") + more, { width: 375 })?.kind).toBe("captcha");
+      expect(classifyChallenge(page("x".repeat(1600)) + more, { width: 375 })).toBeUndefined();
+    }
+  });
+
+  it("reads only the common widths past the bound on tags with a class that can hide", () => {
+    // Shown only from 1601 to 1699, which no common width is in.
+    const page = (count: number) =>
+      `<p>Complete the captcha</p>${`<i class="min-[1600px]:hidden"></i>`.repeat(count)}<nav class="hidden min-[1601px]:block min-[1700px]:hidden">${"x".repeat(1600)}</nav>`;
+    expect(classifyChallenge(page(5), { width: 375 })).toBeUndefined();
+    // With the nav, 100,000 tags with a class that can hide are still read in full.
+    expect(classifyChallenge(page(99_999), { width: 375 })).toBeUndefined();
+    expect(classifyChallenge(page(100_001), { width: 375 })?.kind).toBe("captcha");
+  });
+
+  it("finds a class that can hide in each way the value can be written", () => {
+    const long = "x".repeat(1600);
+    const phrase = "<p>Complete the captcha</p>";
+    // Other values before it, repeated, must not hide the one that can hide.
+    const before = `<i class="a b"></i><i CLASS='c'></i><i class=d></i>`.repeat(3);
+    for (const nav of [
+      `<nav class="hidden md:block">${long}</nav>`,
+      `<nav CLASS = 'hidden md:block'>${long}</nav>`,
+      `<nav class=hidden-xs>${long}</nav>`,
+      `<nav id=n class=hidden-xs>${long}</nav>`,
+      `<nav class=max-[400px]:hidden>${long}</nav>`,
+    ]) {
+      expect(classifyChallenge(phrase + before + nav, { width: 375 })).toBeUndefined();
+    }
+  });
+
+  it("counts text a size class hides only at the width the page was read at", () => {
+    const page = `<p>Complete the captcha</p><nav class="hidden-lg">${"x".repeat(1600)}</nav>`;
+    expect(classifyChallenge(page, { width: 1280 })).toBeUndefined();
+  });
+
+  it("does not count text hidden by an attribute at any width, in any case", () => {
+    const long = "x".repeat(1600);
+    for (const attr of ["HIDDEN", 'STYLE="DISPLAY: NONE"', `aria-hidden="TRUE"`]) {
+      // With the b, each width drops a tag the other keeps, so the other is read in full.
+      for (const more of ["", `<b class="max-md:hidden">n</b>`]) {
+        const page = `<p>Complete the captcha</p><i class="md:hidden">m</i>${more}<div ${attr} CLASS="md:block">${long}</div>`;
+        expect(classifyChallenge(page, { width: 375 })?.kind).toBe("captcha");
+        expect(classifyChallenge(page, { width: 1280 })?.kind).toBe("captcha");
+      }
+    }
+  });
+
+  it("reads past a tag with no end that has a class that can hide", () => {
+    const page = `<p>Complete the captcha</p><img class="md:hidden"><div class="hidden md:block">${"x".repeat(1600)}</div>`;
+    expect(bothWays(page, 375)).toBeUndefined();
+  });
+
+  it("reads each width in full where the text read is inside a tag", () => {
+    const long = "x".repeat(1600);
+    // The text read runs on from the stray `<` to the next `>`.
+    const page = (inner: string) =>
+      `<p>Complete the captcha</p><i class="md:hidden">m</i> 1 < 2 <div class="hidden max-[300px]:block">${inner}</div>`;
+    expect(bothWays(page(long), 375)).toBeUndefined();
+    expect(bothWays(page("m"), 375)).toBe("captcha");
+    // Here the stray `<` takes the text up to the `>` of a tag the read at 375 drops, or of the one after.
+    const eaten = `<p>Complete the captcha</p>a < ${long} <i class="hidden lg:block">m</i> <b>x</b><div hidden>${long}</div>`;
+    expect(bothWays(eaten, 375)).toBe("captcha");
+    expect(bothWays(eaten, 1280)).toBe("captcha");
+    // From 1024 the div is dropped, no `>` comes after the stray `<`, and the text after it is read.
+    for (const [link, after] of [
+      ["", ""],
+      [`<a href="/">x</a>`, ""],
+      ["", `<a href="/">x</a>`],
+    ]) {
+      const page = `<p>Complete the captcha</p>a < ${long} ${link}<div class="lg:hidden">m</div>${after}`;
+      expect(bothWays(page, 375)).toBeUndefined();
+      // A `>` that every width keeps ends the stray tag there.
+      expect(bothWays(`${page}<b>b</b>`, 375)).toBe("captcha");
+    }
+  });
+
+  it("counts text inside a link where a tag with a class that can hide ends", () => {
+    // Where the div is dropped, the link's start goes with it and its text is read.
+    const page = `<div class="lg:hidden">m<a href="/">x</div>${"y".repeat(1600)}</a>`;
+    for (const more of ["", `<i class="hidden md:block">m</i>`]) {
+      expect(bothWays(`<p>Complete the captcha</p>${more}${page}`, 375)).toBeUndefined();
+    }
+  });
+
+  it("does not count text a link drops where a tag with a class that can hide ends inside it", () => {
+    // The div is dropped only from 1024, and there the text after it is hidden too.
+    const page = `<p>Complete the captcha</p><i class="md:hidden">m</i><div class="lg:hidden">m<a href="/">x</div><span class="hidden">${"y".repeat(1600)}</span></a>`;
+    expect(bothWays(page, 375)).toBe("captcha");
+  });
+
+  it("does not count the text of a link inside a tag with a class that the read width drops", () => {
+    for (const inner of [
+      `<a href="/">${"x".repeat(1600)}</a>`,
+      `<a href="/"><i class="md:hidden">m</i>${"x".repeat(1600)}</a>`,
+    ]) {
+      const page = `<p>Complete the captcha</p><div class="lg:hidden">${inner}</div>`;
+      expect(bothWays(page, 1280)).toBe("captcha");
+      expect(bothWays(`<p>Complete the captcha</p>${inner}`, 1280)).toBe("captcha");
+    }
+  });
+
+  it("counts the text between links once when several tags with a class are dropped", () => {
+    const menu = `<div class="lg:hidden"><a href="/">x</a></div>`;
+    const text = "y".repeat(800);
+    for (const middle of [`${text}<a href="/">z</a>`, `<a href="/">z</a>${text}`]) {
+      const page = `<p>Complete the captcha</p>${menu}${middle}${menu}`;
+      expect(bothWays(page, 1280)).toBe("captcha");
+    }
+  });
+
+  it("counts text after a link that starts in a dropped tag and ends past it", () => {
+    // At 375 the link runs from inside the div into the span, and the text after it is read.
+    const page = `<p>Complete the captcha</p><div class="lg:hidden">m<a href="/">x</div><span hidden>q</a>${"x".repeat(1600)}</span>`;
+    expect(bothWays(page, 1280)).toBeUndefined();
+  });
+
+  it("counts the spaces between the texts a person reads at another width", () => {
+    // 1,501 characters at 375 for 1,474 x, 1,500 for 1,473.
+    const page = (n: number) =>
+      `<p>Complete the captcha</p><i class="hidden max-md:inline">q</i>${"x".repeat(n)}<b class="md:hidden">r</b> <b>s</b>`;
+    expect(bothWays(page(1474), 1280)).toBeUndefined();
+    expect(bothWays(page(1473), 1280)).toBe("captcha");
+  });
+
+  it("joins the parts of a page at the length limit as a full read does", () => {
+    const phrase = "<p>Complete the captcha</p>";
+    // Each is 1,500 characters at 375 and one more with one more w: an empty first part, a part
+    // that holds only a combining mark, and one that starts with a space after its mark.
+    for (const [page, n] of [
+      [(n: number) => `<div class="md:hidden"></div>${phrase}${"w".repeat(n)}`, 1479],
+      [(n: number) => `${phrase}${"w".repeat(n)}<i class="md:hidden">\u0301</i> <b>s</b>`, 1477],
+      [(n: number) => `${phrase}${"w".repeat(n)}<i class="md:hidden">\u0301 r</i>`, 1477],
+    ] as const) {
+      expect(bothWays(page(n), 1280)).toBe("captcha");
+      expect(bothWays(page(n + 1), 1280)).toBeUndefined();
+    }
+  });
+
+  it("drops a tag with a class inside one the read width drops at the widths that hide it", () => {
+    // The span shows only from 1024, where the div is hidden.
+    const page = `<p>Complete the captcha</p><div class="lg:hidden">m<span class="hidden lg:block">${"x".repeat(1600)}</span></div>`;
+    expect(bothWays(page, 1280)).toBe("captcha");
+  });
+
+  it("counts the text of a plain tag inside one the read width drops at the widths that show it", () => {
+    const page = `<p>Complete the captcha</p><div class="lg:hidden"><p>${"x".repeat(1600)}</p></div>`;
+    expect(bothWays(page, 1280)).toBeUndefined();
+  });
+
+  it("drops the text after a nested tag that hides at the same widths as its parent", () => {
+    const page = `<p>Complete the captcha</p><div class="hidden md:hidden">m<span class="hidden md:hidden">q</span>${"x".repeat(1600)}</div>`;
+    expect(bothWays(page, 1280)).toBe("captcha");
+  });
+
+  it("reads a width that keeps an element the read width drops from that element's text, up to the length limit", () => {
+    const shown = (inner: string) => `<div class="hidden min-[2000px]:block">${inner}</div>`;
+    // At 2000 the text is the phrase, a space and the x: 1,500 characters for 1,479 x.
+    const page = (n: number) => `<p>Complete the captcha</p>${shown("x".repeat(n))}`;
+    expect(bothWays(page(1479), 1280)).toBe("captcha");
+    expect(bothWays(page(1480), 1280)).toBeUndefined();
+    // With no other text the x alone are read, and the title counts only on a short page.
+    const outage = (n: number) => `<title>Service Unavailable</title><body>${shown("x".repeat(n))}</body>`;
+    expect(bothWays(outage(1500), 1280)).toBe("unavailable");
+    expect(bothWays(outage(1501), 1280)).toBeUndefined();
+    // Inside a link, or as the link itself, the element is dropped at every width.
+    expect(bothWays(`<p>Complete the captcha</p><a href="/">${shown("x".repeat(1600))}</a>`, 1280)).toBe("captcha");
+    const link = `<a href="/" class="hidden min-[2000px]:block">${"x".repeat(1600)}</a>`;
+    expect(bothWays(`<p>Complete the captcha</p>${link}`, 1280)).toBe("captcha");
+  });
+
+  it("reads in full a width that keeps an element the read width drops, where that element changes more than its own text", () => {
+    const shown = (inner: string) => `<div class="hidden min-[2000px]:block">${inner}</div>`;
+    const long = "x".repeat(1600);
+    const phrase = "<p>Complete the captcha</p>";
+    // At 2000 a stray < before the element ends at its tag, a link inside it ends past it, and a tag
+    // only 2000 drops ends before a hidden one that starts in it: each shows the x there.
+    expect(bothWays(`${phrase}a < ${shown("k")}${long}<b>b</b>`, 1280)).toBeUndefined();
+    expect(bothWays(`${phrase}${shown('k<a href="/">x')}<i hidden>q</a>${long}</i>`, 1280)).toBeUndefined();
+    const narrow = `<span class="min-[2000px]:hidden">s<i hidden>q</span>${long}</i>`;
+    expect(bothWays(`${phrase}${shown("k")}${narrow}`, 1280)).toBeUndefined();
+    // There a link inside the second element drops the phrase, so 1,490 x and a k are read.
+    const lost = `${shown("x".repeat(1490))}${shown('k<a href="/">x')}${phrase}</a>`;
+    expect(bothWays(lost, 1280)).toBe("captcha");
+  });
+
+  it("reads each width where a tag with a class ends inside a link, whatever comes after it", () => {
+    const page = `<p>Complete the captcha</p><div class="lg:hidden">m<a href="/">x</div>${"y".repeat(1600)}</a>`;
+    for (const after of ["<b>b</b>", `<i class="md:hidden">q</i><b>b</b>`]) {
+      expect(bothWays(page + after, 375)).toBeUndefined();
+    }
+  });
+
+  it("reads one width when the only classes that can hide are written right after a quote or a slash", () => {
+    const page = (gap: string) =>
+      `<p>Complete the captcha</p><div id="a"${gap}class="hidden md:block">${"x".repeat(1600)}</div>`;
+    expect(classifyChallenge(page(""), { width: 375 })?.kind).toBe("captcha");
+    expect(classifyChallenge(page("/"), { width: 375 })?.kind).toBe("captcha");
+    expect(classifyChallenge(page(" "), { width: 375 })?.kind).toBeUndefined();
+    // Once a class after whitespace has a key, the walk reads the other classes too.
+    expect(bothWays(`<i class="max-[400px]:hidden">y</i>${page("")}`, 375)).toBeUndefined();
+  });
+
+  it("finds an unquoted container class that can hide", () => {
+    const page = `<p>Complete the captcha</p><nav class=@md:hidden>${"x".repeat(1600)}</nav>`;
+    expect(bothWays(page, 1280)).toBeUndefined();
+  });
+
+  it("does not count the text of links at any width", () => {
+    const page = `<p>Complete the captcha</p><i class="hidden md:block">m</i><a href="/">${"x".repeat(1600)}</a>`;
+    expect(classifyChallenge(page, { width: 375 })?.kind).toBe("captcha");
+  });
+
+  it("reads each extra width as a full read of the page would", () => {
+    const long = "x".repeat(1600);
+    const phrase = "<p>Complete the captcha</p>";
+    const menu = `<nav class="hidden md:block">menu</nav>`;
+    // Each page is read with one extra width, and with a second menu, with two.
+    for (const [name, body, width, kind] of [
+      // Shown only from 700.5 to 702 px, so at 701 alone.
+      ["fractional edge", `<nav class="hidden min-[700.5px]:block min-[702px]:hidden">${long}</nav>`, 375, undefined],
+      ["hidden attribute", `<div hidden>${long}</div>${menu}`, 375, "captcha"],
+      ["hidden by style", `<div style="display:none">${long}</div>${menu}`, 375, "captcha"],
+      ["aria-hidden", `<div aria-hidden="true">${long}</div>${menu}`, 375, "captcha"],
+      ["link", `<a href="/next">${long}</a>${menu}`, 375, "captcha"],
+      ["hiding class with no width", `<div class="hide">${long}</div>${menu}`, 375, "captcha"],
+      ["link inside a hidden element", `<div hidden><a href="/next">x</a>${long}</div>${menu}`, 375, "captcha"],
+      ["self-closing tag", `<section class="md:hidden"/><nav class="hidden md:block">${long}</nav>`, 375, undefined],
+      [
+        "two class values with the same key",
+        `<p class="a hidden 2xl:hidden">x</p><div class="b hidden 2xl:hidden">${long}</div>${menu}`,
+        375,
+        "captcha",
+      ],
+      [
+        "a class value first seen on a hidden element",
+        `<p hidden class="md:hidden">x</p><div class="md:hidden">${long}</div>`,
+        1280,
+        undefined,
+      ],
+    ] as const)
+      for (const more of ["", `<nav class="hidden lg:block">m</nav>`])
+        expect(bothWays(phrase + body + more, width), `${name}${more && ", two widths"}`).toBe(kind);
+  });
+
+  it("reads every width at exactly the class budget", () => {
+    const extra = Array.from({ length: 511 }, (_, i) => `<div class="min-[${2000 + i}px]:hidden"></div>`).join("");
+    const page = `<p>Complete the captcha</p><nav class="hidden md:block">${"x".repeat(1600)}</nav>${extra}`;
+    expect(classifyChallenge(page, { width: 375 })).toBeUndefined();
+  });
+
+  it("uses only the read width past the class budget", () => {
+    const extra = Array.from({ length: 512 }, (_, i) => `<div class="min-[${2000 + i}px]:hidden"></div>`).join("");
+    const page = `<p>Complete the captcha</p><nav class="hidden md:block">${"x".repeat(1600)}</nav>${extra}`;
+    expect(classifyChallenge(page, { width: 375 })?.kind).toBe("captcha");
+    expect(classifyChallenge(page, { width: 1024 })).toBeUndefined();
+  });
+
   it("counts a page's length at the width that shows the most: contents hidden on a wide window keep an article long", () => {
     const toc = Array.from({ length: 60 }, (_, i) => `<li>Section ${i + 1}: configuring the client</li>`).join("");
     const docs = (cls: string) =>
@@ -691,7 +1045,7 @@ describe("attributes read by name", () => {
     expect(challenge(1200)).toBe("captcha");
     // A block page that repeats its help list for phones and desktops is as long as one copy.
     const help = Array.from(
-      { length: 10 },
+      { length: 16 },
       (_, k) =>
         `<li><button>Topic ${k + 1}</button><p>Answers about orders, returns and delivery for region ${k + 1}.</p></li>`,
     ).join("");
