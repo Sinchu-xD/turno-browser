@@ -33,7 +33,7 @@ import {
 import { AttachTabs, type Download, downloadsNote } from "./attach-tabs.js";
 import { captchaKeyOf, captchaSourceLabel, resolveCaptchaSource } from "./captcha.js";
 import { refuseWhileBackground } from "./background-state.js";
-import { heldLines } from "./batch.js";
+import { heldLines, textOf } from "./batch.js";
 import { coveredBeforeCall, resolveFailure } from "./diagnose.js";
 import { allFramesOf, originOf, pageOpener, reachesOpener, targetInfo } from "./page-origin.js";
 import {
@@ -142,7 +142,7 @@ import { NavigationGuard } from "./policy-guard.js";
 import { PaceGate } from "./pace-gate.js";
 import { PaceRoute, paceLines, tagSource, untag } from "./pace-route.js";
 import { FlowRecorder, type PendingStep } from "./recorder.js";
-import { DEFAULT_ACTION_TIMEOUT_MS, type Deadline, TargetReads } from "./target-read.js";
+import { DEFAULT_ACTION_TIMEOUT_MS, type Deadline, TargetReads, within } from "./target-read.js";
 import { writesSettled } from "./write-queue.js";
 import { DIALOG_NOTE, Recording, changesNothing, engineMoves, tracesTmpDir } from "./recordings.js";
 import { capOutputFolders } from "./output-cap.js";
@@ -219,6 +219,16 @@ import {
 import { DEFAULT_STEP_WAIT_MS, type OpenStep, StepTable } from "./step-wait.js";
 import { type SnapshotForm, compactResultText, compactSnapshot, snapshotForm } from "./snapshot-compact.js";
 import { SnapshotDeltas } from "./snapshot-delta.js";
+import {
+  NEAREST_HEADING,
+  NEAREST_MS,
+  missingTarget,
+  nearestBlock,
+  nearestOnPage,
+  nearestSetting,
+  SeenRefs,
+  wantedOf,
+} from "./nearest.js";
 import { CallClock, type CallPhase, currentClock, resultTokens, timed, withClock, withLastText } from "./timing.js";
 import { type Tuning, type TuningFlags, resolveTuning } from "./tuning.js";
 import { type Palette, paletteOf } from "./presence.js";
@@ -325,6 +335,8 @@ export interface HostOptions {
   memory?: PressureProbe;
   /** How page snapshots leave the server; default: `TURNO_BROWSER_SNAPSHOT`, else delta. */
   snapshot?: SnapshotForm;
+  /** `--nearest`: candidates under a "not found" error; default: `TURNO_BROWSER_NEAREST`, else off. */
+  nearest?: boolean;
 }
 
 export interface Host {
@@ -1048,6 +1060,8 @@ class SessionBackend extends EventEmitter implements ServerBackend {
   private readonly batchHints = new BatchHints();
   /** The last whole snapshot each client session was given, for the deltas after its actions. */
   private readonly deltas = new SnapshotDeltas();
+  /** The refs each session was shown, for the candidates under a not-found error (`nearest.ts`). */
+  private readonly seenRefs = new SeenRefs();
   /** When the sensitive fields of a page were last read (a snapshot reads them too). */
   private readonly fieldsRead = new WeakMap<Page, number>();
   /** The dialogs each page shows, oldest first, for the call watchdog's answer (`call-watchdog.ts`). */
@@ -1140,6 +1154,8 @@ class SessionBackend extends EventEmitter implements ServerBackend {
       pressure: () => Promise<PressureLevel>;
       /** How page snapshots leave the server (`snapshot-compact.ts`). */
       snapshotForm: SnapshotForm;
+      /** Candidates under a "not found" error (`nearest.ts`). */
+      nearest: boolean;
       /** The server's own `--caps`, when given: then it is the whole list. */
       caps?: readonly string[];
       /** What the environment offers natural language actions (`act-chain.ts`). */
@@ -1640,6 +1656,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
       governor.start();
       if (identity) {
         const stats = runtimeReport(identity.id, identity.env);
+        stats.options(this.host.nearest ? ["nearest"] : []);
         const tabs = governor;
         report = () => {
           const navigated = tabs.lastNavigation();
@@ -2454,11 +2471,16 @@ class SessionBackend extends EventEmitter implements ServerBackend {
     calls.getStore()?.limit?.scriptReturned();
     // Every page snapshot leaves compact; browser_read returns its part as it was asked for.
     if (this.host.snapshotForm !== "full" && name !== "browser_read") result = compactResult(result);
+    // A target that is not on the page: the elements nearest to it, read before the held page goes.
+    if (this.host.nearest && result.isError)
+      result = await timed("observe", () => this.withNearest(session, args, result));
     if (this.host.snapshotForm === "delta") {
       // A failed call may have changed the page all the same: the next action answers whole.
       if (result.isError) this.deltas.forget(session ?? DIRECT_SESSION);
       else result = this.withChanges(session, name, args, result);
     }
+    // Every ref the session is shown, a failed batch's snapshot and a list of nearest elements too.
+    if (this.host.nearest) this.seenRefs.saw(session ?? DIRECT_SESSION, textOf(result));
     if (this.touchesBrowser(name)) {
       // A person step is the person's time, not the agent's run.
       if (name === HUMAN_STEP_TOOL) this.runs.reset();
@@ -4671,6 +4693,43 @@ class SessionBackend extends EventEmitter implements ServerBackend {
   }
 
   /**
+   * An error that says a target is not on the page, with the elements of the page now nearest to
+   * what the target named (`nearest.ts`), within `NEAREST_MS`. Any other result, a target that
+   * names no text, or a page that does not answer in time comes back as it was.
+   */
+  private async withNearest(
+    session: string | undefined,
+    args: Record<string, unknown>,
+    result: ToolResult,
+  ): Promise<ToolResult> {
+    const until = Date.now() + NEAREST_MS;
+    const json = !!(args._meta as { json?: boolean } | undefined)?.json;
+    const first = result.content[0];
+    if (!first || first.type !== "text") return result;
+    let text = (first as { text: string }).text;
+    if (json) {
+      try {
+        const error = (JSON.parse(text) as { error?: unknown }).error;
+        if (typeof error === "string") text = error;
+      } catch {
+        /* not JSON after all: read the text */
+      }
+    }
+    const target = missingTarget(text);
+    if (!target) return result;
+    const key = session ?? DIRECT_SESSION;
+    const wanted = wantedOf(target, (ref) => this.seenRefs.get(key, ref));
+    if (!wanted) return result;
+    // The page too comes within the time: a browser still starting, or a tab another session
+    // holds, gives no list.
+    const page = await within(this.currentPageOf(key), until).catch(() => undefined);
+    if (!page || page === "late") return result;
+    const block = nearestBlock(await nearestOnPage(page, wanted, target, until));
+    if (!block) return result;
+    return withTrailer(result, NEAREST_HEADING, block, "nearest", json);
+  }
+
+  /**
    * An action that stayed on the page answers with what changed since the page the session's
    * model holds (`snapshot-delta.ts`); every result keeps that page up to date.
    */
@@ -4718,6 +4777,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
     this.rewrites.delete(session);
     for (const pattern of rules?.keys() ?? []) this.host.agentCode.routeRemoved(session, pattern);
     this.deltas.forget(session);
+    this.seenRefs.forget(session);
     this.batchHints.forget(session);
     const current = this.current;
     if (!current) return;
@@ -5473,6 +5533,7 @@ export function createHost(options: HostOptions): Host {
     engineFlags,
     pressure: options.memory ?? memoryPressureProbe(),
     snapshotForm: options.snapshot ?? snapshotForm(),
+    nearest: options.nearest ?? nearestSetting(undefined),
     ...(given ? { caps: given } : {}),
     ...(live ? { live } : {}),
     ...(options.identity ? { identity: options.identity } : {}),
@@ -5805,6 +5866,8 @@ export async function runHost(
     tuning?: TuningFlags;
     engineFlags?: EngineFlags;
     live?: LiveFlags;
+    /** `--nearest`, resolved with `TURNO_BROWSER_NEAREST` (`nearestSetting`). */
+    nearest?: boolean;
     /**
      * Serves the host instead of stdio or `--port` (`--background`). Such a server has no client
      * on stdin, so upstream's watchdog, which exits when stdin closes, is not installed.
@@ -5813,7 +5876,7 @@ export async function runHost(
   } = {},
 ): Promise<void> {
   const { utils, core, version } = upstream();
-  const { identity, tuning, engineFlags, live } = options;
+  const { identity, tuning, engineFlags, live, nearest } = options;
   const serveWith = options.serve;
   const Command = utils.program.constructor;
   const program = new Command().version(`Version ${version}`).name("Playwright MCP");
@@ -5834,6 +5897,7 @@ export async function runHost(
       ...(tuning ? { tuning } : {}),
       ...(engineFlags ? { engineFlags } : {}),
       ...(live ? { live } : {}),
+      ...(nearest !== undefined ? { nearest } : {}),
     });
     if (serveWith) await serveWith(host);
     else await serve(host);
