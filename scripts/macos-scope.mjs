@@ -4,7 +4,8 @@
  * runs, or nothing, and fails on a list it cannot read (the job then fails, and the check runs).
  * The `macos` label runs it whatever this says. CONTRIBUTING.md (macOS) says what goes in
  * MACOS_PATHS and what in MACOS_LEFT_OUT; each entry says why. Dependencies and the scripts that
- * only read macOS runs are not listed: the run on main checks every change on macOS.
+ * only read macOS runs are not listed: the nightly and the version pull request check every
+ * change on macOS.
  */
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -122,9 +123,9 @@ export const MACOS_LEFT_OUT = [
 ];
 
 /** Why the changed paths need macOS, or undefined when none does. */
-export function macosReason(changed, paths = MACOS_PATHS) {
+export function macosReason(changed) {
   for (const file of changed) {
-    const hit = paths.find(({ path }) => path === file);
+    const hit = MACOS_PATHS.find(({ path }) => path === file);
     if (hit) return `${file}: ${hit.why}`;
   }
   return undefined;
