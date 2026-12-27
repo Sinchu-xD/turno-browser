@@ -94,7 +94,7 @@ describe.skipIf(reason)(`the stroke with a real Chrome${reason ? ` (skipped: ${r
       };
     }, ms);
 
-  it("runs in reading order over the eight blocks nearest before the target, never one after it, and lands on it", async () => {
+  it("runs in reading order over the last eight blocks before the target, never one after it, and lands on it", async () => {
     const { page, box } = await rows();
     await send(page, [{ op: "stroke", key: "s1", box, ms: 2000 }]);
     await expect.poll(async () => (await overlay(page)).stroke?.drawn).toBe(8);
@@ -116,6 +116,41 @@ describe.skipIf(reason)(`the stroke with a real Chrome${reason ? ` (skipped: ${r
     await send(between.page, [{ op: "stroke", key: "s1", box: between.box, ms: 2000 }]);
     await expect.poll(async () => (await overlay(between.page)).stroke?.drawn).toBe(8);
     await Promise.all([page.close(), between.page.close()]);
+    // Hidden siblings are skipped one at a time, each against the slice's deadline: 30,000 stop it
+    // at 10,000 skipped, the block to the target's left found, and 5,000 (and the page's style)
+    // still let it reach the rows.
+    for (const [n, drawn] of [
+      [30000, 1],
+      [5000, 8],
+    ] as const) {
+      const siblings = await rows(rowsOf("<i hidden></i>".repeat(n)));
+      await send(siblings.page, [{ op: "stroke", key: "s1", box: siblings.box, ms: 4000 }]);
+      await expect.poll(async () => (await overlay(siblings.page)).stroke).toBeDefined();
+      const { stroke } = await overlay(siblings.page);
+      expect(stroke.longest).toBeLessThan(15);
+      expect(stroke).toMatchObject({ drawn, skipped: Math.min(n + 1, 10000) });
+      await siblings.page.close();
+    }
+  });
+
+  it("runs over the parts of a block that holds the target, the ones before it", async () => {
+    const item = (i: number) =>
+      `<li style="height: 40px"><a href="#"${i === 4 ? ` id="target"` : ""} style="display: block; width: 200px; height: 24px">item ${i}</a></li>`;
+    const { page, box } = await rows(
+      `${ROWS.slice(0, ROWS.indexOf("</style>"))} ul { position: absolute; top: 220px; left: 20px; width: 300px; margin: 0; padding: 0; list-style: none }</style>` +
+        [0, 1, 2, 3, 4]
+          .map((i) => `<blockquote class="b" style="top: ${10 + i * 40}px">row ${i}</blockquote>`)
+          .join("") +
+        `<ul>${[0, 1, 2, 3, 4, 5].map(item).join("")}</ul>`,
+    );
+    await send(page, [{ op: "stroke", key: "s1", box, ms: 2000 }]);
+    await expect.poll(async () => (await overlay(page)).stroke?.drawn).toBe(8);
+    expect((await overlay(page)).stroke.boxes).toEqual([
+      ...[1, 2, 3, 4].map((i) => ({ x: 20, y: 10 + i * 40 })),
+      ...[0, 1, 2, 3].map((i) => ({ x: 20, y: 220 + i * 40 })),
+      { x: box.x, y: box.y },
+    ]);
+    await page.close();
   });
 
   it("stops looking once it found 600 blocks", async () => {
@@ -198,7 +233,15 @@ describe.skipIf(reason)(`the stroke with a real Chrome${reason ? ` (skipped: ${r
     await expect.poll(async () => (await overlay(two.page)).stroke?.boxes.at(-1)).toEqual({ x: first.x, y: first.y });
     await new Promise((r) => setTimeout(r, 400));
     expect((await overlay(two.page)).stroke.boxes.at(-1)).toEqual({ x: first.x, y: first.y });
-    await Promise.all([page.close(), two.page.close()]);
+    // Each session orders its own: another session's stroke neither stops this search nor takes its line.
+    const both = await rows(top + "<b></b>".repeat(1500) + ROWS);
+    await slow(both.page, 5);
+    await send(both.page, [
+      { op: "stroke", key: "s1", box: both.box, ms: 2000 },
+      { op: "stroke", key: "s2", box: first, ms: 2000 },
+    ]);
+    await expect.poll(() => both.page.evaluate(TRACES)).toBe(2);
+    await Promise.all([page.close(), two.page.close(), both.page.close()]);
   });
 
   it("paints its line of light over the blocks", async () => {
@@ -206,7 +249,7 @@ describe.skipIf(reason)(`the stroke with a real Chrome${reason ? ` (skipped: ${r
     await send(page, [{ op: "stroke", key: "s1", box, ms: 4000 }]);
     await expect.poll(async () => (await overlay(page)).stroke?.drawn).toBe(8);
     // The layer's own timer takes the drawing away, so removing the layer clears it.
-    expect(await page.evaluate(`${GLOBAL}.timers.has("trace")`)).toBe(true);
+    expect(await page.evaluate(`${GLOBAL}.timers.has("trace:s1")`)).toBe(true);
     // Every block's line held where it shows most, then row 5's strip read back.
     const held = await page.evaluate(`${TRACE}.getAnimations({ subtree: true }).map((a) => {
       const t = a.effect.getComputedTiming();

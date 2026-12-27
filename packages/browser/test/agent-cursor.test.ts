@@ -671,6 +671,36 @@ describe("the stroke that searches down to the target", () => {
     await vi.waitFor(() => expect(order).toEqual(["click", "stroke"]));
   });
 
+  it("at visual strokes after the input when the arrow followed humanize's path, and a failed action leaves the page's stroke", async () => {
+    const cursor = new AgentCursor({ title: "Codex", sleep: async () => {}, stroke: "every" });
+    const p = fakePage();
+    Object.assign(p.page, { mouse: { move: async () => {} }, keyboard: {} });
+    const input = new CursorInput(cursor, true);
+    await cursor.begin(p.page, "s1");
+    await input.wrapTab({ page: p.page }).page.mouse.move(150, 110);
+    await input.wrapLocator(fakeLocator().locator, p.page).click();
+    await vi.waitFor(() =>
+      expect(strokes(p.batches.flat())).toEqual([{ op: "stroke", key: "s1", box, ms: FIRST_STROKE_MS }]),
+    );
+    // At balanced a first click that fails strokes nothing, and the next click has the page's stroke.
+    const chrome = new BrowserDrawnCursor({ title: "Codex", light: true, stroke: "first" });
+    const q = fakeChromePage();
+    const { locator } = fakeLocator();
+    let fail = true;
+    const click = {
+      ...locator,
+      click: async () => {
+        if (fail) throw new Error("detached");
+      },
+    } as typeof locator;
+    await chrome.begin(q.page, "s1");
+    const wrapped = new CursorInput(chrome, false).wrapLocator(click, q.page);
+    await expect(wrapped.click()).rejects.toThrow("detached");
+    fail = false;
+    await wrapped.click();
+    await vi.waitFor(() => expect(strokes(q.batches.flat()).length).toBe(1));
+  });
+
   it("at visual strokes inside the glide and shows the ring as it lands, with the same wait as without it", async () => {
     const run = async (report: Partial<OverlayReport> = {}, stroke?: "every") => {
       const waits: number[] = [];

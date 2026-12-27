@@ -154,6 +154,8 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     reduced: boolean;
     text: OverlayText;
     strokes: number;
+    /** Each session's latest stroke (its number in `strokes`): a newer one of the same session supersedes it. */
+    latest: Map<string, number>;
     /**
      * The last stroke: the blocks in view, those it runs over before the target, the time spent
      * finding them and its longest slice. None drawn when the search outlasted the stroke.
@@ -162,6 +164,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       inView: number;
       drawn: number;
       looked: number;
+      skipped: number;
       findMs: number;
       longest: number;
       ms: number;
@@ -293,6 +296,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       visible: true,
       reduced,
       strokes: 0,
+      latest: new Map(),
       // Every batch from the host starts with the words (`text`).
       text: { working: "", workingAs: "", paused: "", yourTurn: "", stuck: "" },
     };
@@ -365,12 +369,14 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
   // the part of its box inside the viewport less 4 px at each edge. Reading order: top to bottom
   // by rows (a block within 12 px of the top of a row's first block is in that row), left to
   // right within a row. Before the target: it ends above the target's top, or it starts above the
-  // target's middle and ends left of it. The stroke takes the eight of those nearest the target,
-  // runs over them in reading order and lands on the target.
+  // target's middle and ends left of it. A block that holds the target does not count, its parts
+  // do. The stroke takes the last eight of those in reading order, runs over them and lands on
+  // the target.
   // Only the elements near the target in the document are looked at (3,000 shown ones before it,
-  // 1,000 after; a hidden subtree or an SVG is skipped whole), so the cost does not grow with the
-  // page; and in idle time, in slices of at most 4 ms (checked before each element) that give way
-  // to input, so an action never waits for it. A search that outlasts the stroke draws nothing.
+  // 1,000 after, and 10,000 hidden ones or SVGs, each skipped with its subtree), so the cost does
+  // not grow with the page; and in idle time, in slices of at most 4 ms (checked before each
+  // element, hidden or not) that give way to input, so an action never waits for it. A search that
+  // outlasts the stroke draws nothing.
   const BLOCKS =
     "h1,h2,h3,h4,h5,h6,p,img,figure,input:not([type=hidden]),textarea,select,button,[role=button],[role=link],ul,ol,dl,li,table,tr,pre,blockquote,summary,label,a";
   type Block = { e: Element; x: number; y: number; w: number; h: number; row: number };
@@ -382,7 +388,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
     true;
   const strokeOver = (key: string, to: OverlayBox, ms: number, colors: readonly string[]) => {
     const t0 = performance.now();
-    const seq = parts.strokes; // a newer stroke supersedes this one
+    const seq = parts.strokes; // a newer stroke of the same session supersedes this one
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const found: Block[] = [];
@@ -404,34 +410,70 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       const h = Math.min(r.bottom, vh - 4) - y;
       if (w >= 18 && h >= 10 && w * h <= vw * vh * 0.5) found.push({ e, x, y, w, h, row: 0 });
     };
-    // Skips a subtree with no box (`display: contents` has none but shows its children) or an SVG.
-    const acceptNode = (e: Element) =>
-      e instanceof SVGElement || (!e.checkVisibility() && getComputedStyle(e).display !== "contents")
-        ? NodeFilter.FILTER_REJECT
-        : NodeFilter.FILTER_ACCEPT;
-    function* nearby(): Generator<Element> {
-      const anchor = document.elementFromPoint(to.x + to.width / 2, to.y + to.height / 2);
-      if (!anchor) return;
-      yield anchor; // the target itself is a block in view too
-      for (const [dir, n] of [
-        ["previousNode", 3000],
-        ["nextNode", 1000],
-      ] as const) {
-        const walker = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_ELEMENT, { acceptNode });
-        walker.currentNode = anchor;
-        for (let i = 0, e = walker[dir](); i < n && e && found.length <= 600; i++, e = walker[dir]())
-          yield e as Element;
+    // A subtree with no box (`display: contents` has none but shows its children) or an SVG is
+    // skipped whole: the walk yields its root, not shown, and goes on past it.
+    const shows = (e: Element) =>
+      !(e instanceof SVGElement) && (e.checkVisibility() || getComputedStyle(e).display === "contents");
+    let at: Element | null = null;
+    function* nearby(): Generator<[Element, boolean]> {
+      at = document.elementFromPoint(to.x + to.width / 2, to.y + to.height / 2);
+      if (!at) return;
+      yield [at, true]; // the target itself is a block in view too
+      let [shown, hidden] = [0, 0];
+      const room = (most: number) => shown < most && hidden < 10000 && found.length <= 600;
+      const step = (e: Element): [Element, boolean] => {
+        const ok = shows(e);
+        if (ok) shown++;
+        else hidden++;
+        return [e, ok];
+      };
+      // Before it: each earlier sibling, then its subtree from the end, then the parent, unless the
+      // walk came down into that parent.
+      let e = at;
+      let depth = 0;
+      while (room(3000)) {
+        const s = e.previousElementSibling;
+        if (!s) {
+          if (!e.parentElement) break;
+          e = e.parentElement;
+          if (depth > 0) depth--;
+          else yield step(e);
+          continue;
+        }
+        e = s;
+        let it = step(e);
+        yield it;
+        while (it[1] && e.lastElementChild && room(3000)) {
+          e = e.lastElementChild;
+          depth++;
+          it = step(e);
+          yield it;
+        }
+      }
+      // After it, in document order.
+      shown = 0;
+      e = at;
+      let into = true;
+      while (room(1000)) {
+        let n = into ? e.firstElementChild : null;
+        for (let u: Element | null = e; !n && u; u = u.parentElement) n = u.nextElementSibling;
+        if (!n) break;
+        e = n;
+        const it = step(e);
+        into = it[1];
+        yield it;
       }
     }
     const near = nearby();
     let work = 0;
     let looked = 0;
+    let skipped = 0;
     let longest = 0;
     const scan = (d: IdleDeadline) => {
-      if (w[GLOBAL] !== parts || parts.strokes !== seq) return; // removed or superseded meanwhile
+      if (w[GLOBAL] !== parts || parts.latest.get(key) !== seq) return; // removed or superseded meanwhile
       const start = performance.now();
       if (start - t0 > ms) {
-        parts.stroke = { inView: 0, drawn: 0, looked, findMs: work, longest, ms, boxes: [] };
+        parts.stroke = { inView: 0, drawn: 0, looked, skipped, findMs: work, longest, ms, boxes: [] };
         return;
       }
       const end = start + (d.didTimeout ? 4 : Math.min(4, d.timeRemaining()));
@@ -440,8 +482,10 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
         const n = near.next();
         done = !!n.done;
         if (done) break;
-        look(n.value);
-        looked++;
+        if (n.value[1]) {
+          look(n.value[0]);
+          looked++;
+        } else skipped++;
       }
       work += performance.now() - start;
       longest = Math.max(longest, performance.now() - start);
@@ -450,8 +494,10 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       else requestIdleCallback(scan, { timeout: SLICE_EVERY });
     };
     const finish = (run: number) => {
-      const all = new Set(found.map((b) => b.e));
-      let blocks = found.filter((b) => {
+      // A block that holds the target is not before it, and its parts are.
+      const kept = found.filter((b) => b.e === at || !b.e.contains(at));
+      const all = new Set(kept.map((b) => b.e));
+      let blocks = kept.filter((b) => {
         for (let up = b.e.parentElement; up; up = up.parentElement) if (all.has(up)) return false;
         return true;
       });
@@ -468,10 +514,12 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       const before = blocks.filter((b) => b.y + b.h <= to.y + 2 || (b.y < mid && b.x + b.w <= to.x + 2)).slice(-8);
       const list = [...before, { x: to.x, y: to.y, w: to.width, h: to.height }];
       const boxes = list.map(({ x, y }) => ({ x, y }));
-      parts.stroke = { inView: blocks.length, drawn: before.length, looked, findMs: work, longest, ms, boxes };
-      parts.shell.querySelector(".trace")?.remove();
+      parts.stroke = { inView: blocks.length, drawn: before.length, looked, skipped, findMs: work, longest, ms, boxes };
+      // Each session's line replaces its own still drawn, not another session's.
+      for (const t of parts.shell.querySelectorAll<HTMLElement>(".trace")) if (t.dataset.key === key) t.remove();
       const trace = document.createElement("div");
       trace.className = "trace";
+      trace.dataset.key = key;
       const sweep = `linear-gradient(90deg,transparent,${colors.join(",")},transparent)`;
       // Each block's line lasts `one`; the next starts `step` later, so the last ends with `run`.
       const one = Math.min(240, run * 0.6);
@@ -510,7 +558,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
         const r = parts.rings.get(key);
         if (r?.classList.contains("wait")) showRing(key, r);
       });
-      later("trace", run + 80, () => trace.remove());
+      later(`trace:${key}`, run + 80, () => trace.remove());
     };
     requestIdleCallback(scan, { timeout: SLICE_EVERY });
   };
@@ -647,6 +695,7 @@ export function cursorOverlay(commands: OverlayCommand[]): OverlayReport {
       case "stroke": {
         if (parts.reduced || cmd.ms <= 0 || (cmd.doc !== undefined && cmd.doc !== performance.timeOrigin)) break;
         parts.strokes++;
+        parts.latest.set(cmd.key, parts.strokes);
         const colors = parts.light ?? [colorOf(cmd.key), colorOf(cmd.key), colorOf(cmd.key)];
         strokeOver(cmd.key, cmd.box, cmd.ms, colors);
         break;

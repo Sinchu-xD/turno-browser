@@ -101,7 +101,10 @@ export function strokeModeOf(level: "visual" | "balanced"): StrokeMode {
   return level === "visual" ? "every" : "first";
 }
 
-/** How long the first stroke of a document runs at `balanced`, just after the action's input. */
+/**
+ * How long a stroke that goes just after the action's input runs: a document's first at
+ * `balanced`, and at `visual` one whose arrow followed humanize's path instead of gliding.
+ */
 export const FIRST_STROKE_MS = 320;
 
 /** The shortest a stroke runs, so that it reads as a line rather than a blink. */
@@ -110,16 +113,18 @@ const STROKE_MIN_MS = 260;
 /**
  * How long the stroke runs for one action, 0 for none. At `every` it starts with the arrow's
  * glide and lasts as long, at least `STROKE_MIN_MS`: the action waits only for the glide, as
- * before, and a short glide's stroke finishes while the action goes on. An arrow that does not
- * move gets no stroke. At `first` it runs on a document's first action only. Reduced motion, and
- * the steps of a batch, a replay or an act run, get none: the box alone.
+ * before, and a short glide's stroke finishes while the action goes on. An arrow already on the
+ * target gets no stroke; one that `followed` humanize's path there gets `FIRST_STROKE_MS`. At
+ * `first` it runs on a document's first action only. Reduced motion, and the steps of a batch, a
+ * replay or an act run, get none: the box alone.
  */
 export function strokeMs(
   mode: StrokeMode | undefined,
-  a: { glide: number; reduced: boolean; step?: boolean; first?: boolean },
+  a: { glide: number; reduced: boolean; step?: boolean; first?: boolean; followed?: boolean },
 ): number {
   if (!mode || a.reduced || a.step) return 0;
   if (mode === "first") return a.first ? FIRST_STROKE_MS : 0;
+  if (a.followed) return FIRST_STROKE_MS;
   return a.glide <= 0 ? 0 : Math.max(STROKE_MIN_MS, a.glide);
 }
 
@@ -477,16 +482,22 @@ export class AgentCursor {
   /**
    * How long the stroke runs for an action on this page whose arrow glides `glide` ms (`strokeMs`),
    * and the document is marked stroked as soon as one is due, so a second action of the same call
-   * does not stroke it again before the page has answered.
+   * does not stroke it again before the page has answered (`unstroke` takes the mark back).
    */
-  strokeFor(page: Page, glide: number): number {
+  strokeFor(page: Page, glide: number, followed = false): number {
     const report = this.reports.get(page);
     const step = this.steps.has(this.ownerOf(page));
     const doc = report?.state.doc ?? -1;
     const first = this.stroked.get(page) !== doc;
-    const ms = strokeMs(this.options.stroke, { glide, reduced: report?.reducedMotion ?? false, step, first });
+    const reduced = report?.reducedMotion ?? false;
+    const ms = strokeMs(this.options.stroke, { glide, reduced, step, first, followed });
     if (ms > 0) this.stroked.set(page, doc);
     return ms;
+  }
+
+  /** Takes back the mark of `strokeFor` when the action failed before its stroke went. */
+  unstroke(page: Page): void {
+    this.stroked.delete(page);
   }
 
   /**
@@ -703,7 +714,7 @@ export class CursorInput {
       const center = centerOf(box);
       // The stroke starts with the glide, and the ring shows as it lands (at most 200 ms after it
       // ends); an arrow that followed humanize's path had its wait already.
-      const ms = c.strokeFor(page, followed ? 0 : c.glideFor(page, center));
+      const ms = c.strokeFor(page, followed ? 0 : c.glideFor(page, center), followed);
       detach(c.ring(page, box, kind, ms > 0 ? ms + 200 : 0));
       // The document the stroke is for: a click that loads another page leaves it, and that page drops it.
       const doc = c.reportOf(page)?.state.doc;
@@ -715,7 +726,11 @@ export class CursorInput {
       if (kind === "click" && !followed) detach(c.ripple(page, centerOf(box)));
     }
     try {
-      const result = await run();
+      // A failed action leaves the page's stroke to the next one.
+      const result = await run().catch((e: unknown) => {
+        if (late) c.unstroke(page);
+        throw e;
+      });
       if (late) detach(c.seek(page, late));
       if (kind === "drag" && to) {
         const end = await this.boxOf(to, 200);
