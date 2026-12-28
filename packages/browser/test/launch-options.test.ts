@@ -273,6 +273,65 @@ describe("with the agent's browser opted out", () => {
     expect(stderr.mock.calls.filter(([t]) => String(t).includes("could not be read"))).toEqual([]);
   });
 
+  it.each([
+    { command: "npx", prefix: ["-y", "turno-browser-mcp"] },
+    { command: "npx", prefix: ["--yes", "turno-browser-mcp@latest"] },
+    { command: "npx", prefix: ["--yes", "--package", "turno-browser-mcp@latest", "turno-browser-mcp"] },
+    { command: "npx", prefix: ["--yes", "--package=turno-browser", "turno-browser-mcp"] },
+    { command: "pnpm", prefix: ["dlx", "turno-browser-mcp"] },
+    { command: "bunx", prefix: ["turno-browser-mcp"] },
+    { command: "/opt/tools/turno-browser-mcp", prefix: [] },
+    { command: "/opt/tools/turno-browser", prefix: ["mcp"] },
+  ])("reads the server options for $command $prefix", async ({ command, prefix }) => {
+    addIdentity("work", sb.env);
+    register({
+      "browser-work": {
+        command,
+        args: [...prefix, "--identity", "work", "--nearest=on", "--config", optOut()],
+      },
+    });
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    expect(await identityLaunches("work")).toEqual([false, false, false, false]);
+    expect(stderr.mock.calls.filter(([t]) => String(t).includes("could not be read"))).toEqual([]);
+  });
+
+  it("reads an explicit off flag after the package runner's options", async () => {
+    addIdentity("work", sb.env);
+    register({
+      "browser-work": {
+        command: "npx",
+        args: ["--yes", "turno-browser-mcp", "--identity", "work", "--no-sandbox"],
+      },
+    });
+    expect(await identityLaunches("work")).toEqual([false, false, false, false]);
+  });
+
+  it("registrations with the server's own on/off options keep the default", async () => {
+    addIdentity("work", sb.env);
+    addIdentity("eq", sb.env);
+    register({
+      "browser-work": { args: ["--identity", "work", "--nearest", "on"] },
+      "browser-eq": { args: ["--identity", "eq", "--nearest=off", "--headless"] },
+    });
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    expect(await identityLaunches("work")).toEqual([true, true, true, true]);
+    expect(await identityLaunches("eq")).toEqual([true, true, true, true]);
+    expect(stderr.mock.calls.filter(([t]) => String(t).includes("could not be read"))).toEqual([]);
+  });
+
+  it("drops each driver patch's setting from a registration's flags, in both spellings", async () => {
+    const { playwrightFlags } = await import("../src/argv.js");
+    const { DRIVER_PATCH_SETTINGS } = await import("../src/driver-patches/settings.js");
+    for (const setting of DRIVER_PATCH_SETTINGS) {
+      expect(playwrightFlags(["--identity", "work", setting, "on", "--headless"])).toEqual([
+        "--headless",
+        "--browser",
+        "chrome",
+      ]);
+      expect(playwrightFlags([`${setting}=off`, "--headless"])).toEqual(["--headless", "--browser", "chrome"]);
+    }
+  });
+
   it("a bridge to the background server counts only through what that server ran with", async () => {
     addIdentity("work", sb.env);
     register({ "browser-work": { args: ["--connect", "work", "--headless"] } });
@@ -304,16 +363,31 @@ describe("with the agent's browser opted out in mcp.toml", () => {
     expect(await identityLaunches("other")).toEqual([true, true, true, true]);
   });
 
-  it("a host whose reader throws keeps the previous options, said once per command, and stops no launch", async () => {
+  it("a package runner in mcp.toml preserves the server's choices", async () => {
+    const { useServedIdentities } = await import("../src/chrome-launch.js");
+    addIdentity("work", sb.env);
+    useServedIdentities(() => [
+      {
+        ...served("work", []),
+        command: "npx",
+        args: ["--yes", "turno-browser-mcp", "--identity", "work", "--config", optOut()],
+      },
+    ]);
+    expect(await identityLaunches("work")).toEqual([false, false, false, false]);
+  });
+
+  it("a host whose reader throws keeps the default options, said once per command, and stops no launch", async () => {
     const { useServedIdentities } = await import("../src/chrome-launch.js");
     addIdentity("work", sb.env);
     useServedIdentities(() => {
       throw new Error("mcp.toml: mk9c2e1 is not valid");
     });
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    expect(await identityLaunches("work")).toEqual([false, false, false, false]);
+    expect(await identityLaunches("work")).toEqual([true, true, true, true]);
     const printed = stderr.mock.calls.map(([t]) => String(t));
     expect(printed.filter((t) => t.includes("could not be read"))).toHaveLength(4);
+    expect(printed.join("")).toContain("the host's servers (mcp.toml)");
+    expect(printed.join("")).toContain("Chrome starts with its default launch options");
     expect(printed.join("")).not.toContain("mk9c2e1");
   });
 
@@ -368,15 +442,31 @@ describe("a config the agent's browser cannot resolve", () => {
     "an init script that is gone": () => agentConfig({ browser: { initScript: [join(sb.home, "gone.js")] } }),
     "a profile in isolated mode": () => agentConfig({ browser: { isolated: true, userDataDir: sb.home } }),
   };
-  it.each(Object.entries(broken))("(%s) keeps the previous options, and says so once on stderr", async (_, file) => {
+  it.each(Object.entries(broken))("(%s) keeps the default options, and says so once on stderr", async (_, file) => {
     addIdentity("work", sb.env);
     Object.assign(sb.env, { PLAYWRIGHT_MCP_CONFIG: file() });
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     await expect(loginIdentity("work", { env: sb.env })).rejects.toThrow("launch captured");
-    expect(last()?.chromiumSandbox).toBe(false);
+    expect(last()?.chromiumSandbox).toBe(true);
     const lines = stderr.mock.calls.map(([text]) => String(text)).filter((t) => t.includes("could not be read"));
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain(sb.env.PLAYWRIGHT_MCP_CONFIG);
+    expect(lines[0]).toContain("Chrome starts with its default launch options");
+  });
+
+  it.each([
+    ["cut short", '{"chromiumSandbox":fal'],
+    ["with the value on", '{"chromiumSandbox":true}\n'],
+  ])("a last background server's options file %s keeps the default options", async (name, text) => {
+    addIdentity("work", sb.env);
+    const file = backgroundOptionsPath("work", sb.env);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    await expect(loginIdentity("work", { env: sb.env })).rejects.toThrow("launch captured");
+    expect(last()?.chromiumSandbox).toBe(true);
+    const lines = stderr.mock.calls.map(([t]) => String(t)).filter((t) => t.includes("could not be read"));
+    expect(lines).toHaveLength(name === "cut short" ? 1 : 0);
   });
 
   it("never repeats the config's text: a value the parser quotes stays out of stderr and doctor", async () => {
@@ -398,7 +488,7 @@ describe("a config the agent's browser cannot resolve", () => {
     expect(`${printed}${doctorText}`).not.toContain(MARKER);
   });
 
-  it("an agent's config file that cannot be read keeps the previous options, said once per command without its text", async () => {
+  it("an agent's config file that cannot be read keeps the default options, said once per command without its text", async () => {
     const MARKER = "mk51d0e";
     addIdentity("work", sb.env);
     const file = sb.write(
@@ -407,19 +497,43 @@ describe("a config the agent's browser cannot resolve", () => {
     );
     expect(() => JSON.parse(readFileSync(file, "utf8"))).toThrow(MARKER);
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    expect(await identityLaunches("work")).toEqual([false, false, false, false]);
+    expect(await identityLaunches("work")).toEqual([true, true, true, true]);
     const lines = stderr.mock.calls.map(([t]) => String(t)).filter((t) => t.includes("could not be read"));
     expect(lines).toHaveLength(4);
     for (const line of lines) expect(line).toContain(`${file}: it cannot be read`);
     expect(stderr.mock.calls.map(([t]) => String(t)).join("")).not.toContain(MARKER);
   });
 
-  it("in a registration's arguments, too", async () => {
+  it("an unknown registration option keeps the defaults", async () => {
     addIdentity("work", sb.env);
     register({ "browser-work": { args: ["--identity", "work", "--no-such-option"] } });
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    expect(await identityLaunches("work")).toEqual([true, true, true, true]);
+    const lines = stderr.mock.calls.map(([t]) => String(t)).filter((t) => t.includes("could not be read"));
+    expect(lines).toHaveLength(4);
+    for (const line of lines) expect(line).toContain(join(sb.home, ".cursor", "mcp.json"));
+    await runDoctor({ env: sb.env, ...DOCTOR });
+    expect(last()?.chromiumSandbox).toBe(true);
+  });
+
+  it("still reads an explicit choice from a readable source", async () => {
+    const { useServedIdentities } = await import("../src/chrome-launch.js");
+    addIdentity("work", sb.env);
+    const file = sb.write(".cursor/mcp.json", "{ not JSON");
+    useServedIdentities(() => [
+      {
+        name: "browser-work",
+        identity: "work",
+        exclusive: false,
+        scope: "shared",
+        args: ["--identity", "work", "--config", optOut()],
+      },
+    ]);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     expect(await identityLaunches("work")).toEqual([false, false, false, false]);
-    expect(stderr.mock.calls.some(([t]) => String(t).includes(join(sb.home, ".cursor", "mcp.json")))).toBe(true);
+    const lines = stderr.mock.calls.map(([t]) => String(t)).filter((t) => t.includes("could not be read"));
+    expect(lines).toHaveLength(4);
+    for (const line of lines) expect(line).toContain(file);
   });
 
   it("doctor reports as a config problem, not a failed launch", async () => {
@@ -429,10 +543,12 @@ describe("a config the agent's browser cannot resolve", () => {
     expect(checks.find((c) => c.text.includes("could not be read"))).toMatchObject({
       area: "chrome",
       level: "warn",
-      text: expect.stringContaining(join(sb.home, "gone.json")),
+      text: expect.stringContaining(
+        `${join(sb.home, "gone.json")}: a file it names is not there. Chrome starts with its default launch options`,
+      ),
     });
     expect(stderr.mock.calls.some(([t]) => String(t).includes("could not be read"))).toBe(false);
-    expect(last()?.chromiumSandbox).toBe(false);
+    expect(last()?.chromiumSandbox).toBe(true);
   });
 });
 

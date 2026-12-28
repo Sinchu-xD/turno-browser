@@ -3,8 +3,8 @@
  * the agent's browser (`withIdentityBrowser`).
  */
 import type { Browser, BrowserContext, BrowserType } from "patchright-core";
-import { existsSync } from "node:fs";
-import { browserEntries, entryIdentity } from "./agent-mcp.js";
+import { existsSync, readFileSync } from "node:fs";
+import { browserEntries, browserEntryArgs, entryIdentity } from "./agent-mcp.js";
 import { playwrightFlags } from "./argv.js";
 import { backgroundOptionsPath } from "./background-state.js";
 import type { ServedIdentity } from "./doctor.js";
@@ -59,47 +59,53 @@ function parseFlags(flags: string[]): Record<string, unknown> {
   return program.parse(flags, { from: "user" }).opts();
 }
 
+/** True when the last background server's options file says the value is off; one it cannot read says so and counts as absent. */
+function backgroundTurnsOff(file: string, report: (p: AgentOptionsProblem) => void): boolean {
+  if (!existsSync(file)) return false;
+  try {
+    return (JSON.parse(readFileSync(file, "utf8")) as { chromiumSandbox?: unknown }).chromiumSandbox === false;
+  } catch {
+    report({ source: file, message: "it cannot be read" });
+    return false;
+  }
+}
+
 /**
  * True where the agent's browser starts with the value off: Linux as root, where Chrome requires
  * it, or a config of the identity's agent that resolves it off (the caller's environment, each
  * registration in the agents' config files with its own arguments and environment, and the last
- * background server). A config that does not resolve keeps the options these commands had before.
+ * background server). A source that cannot be read leaves the default in place unless another source turns it off.
  */
 async function agentTurnsOff(at: LaunchFor): Promise<boolean> {
   if ((at.platform ?? process.platform) === "linux" && process.getuid?.() === 0) return true;
   const sources = [{ source: at.env.PLAYWRIGHT_MCP_CONFIG || "the environment", args: [] as string[], env: at.env }];
   const report = at.onProblem ?? ((p) => process.stderr.write(`${names().browser}: ${problemLine(p)}\n`));
   if (at.id !== undefined) {
-    if (existsSync(backgroundOptionsPath(at.id, at.env))) return true;
+    if (backgroundTurnsOff(backgroundOptionsPath(at.id, at.env), report)) return true;
     const { entries, errors } = browserEntries(at.env);
     // An agent's config file that cannot be read may hold the identity's registration.
-    if (errors[0]) {
-      report({ source: errors[0].file, message: "it cannot be read" });
-      return true;
-    }
+    if (errors[0]) report({ source: errors[0].file, message: "it cannot be read" });
     for (const e of entries.filter((entry) => entryIdentity(entry) === at.id))
-      sources.push({ source: e.file, args: e.args ?? [], env: { ...at.env, ...e.env } });
-    let blocks: readonly ServedIdentity[];
+      sources.push({ source: e.file, args: browserEntryArgs(e), env: { ...at.env, ...e.env } });
+    let blocks: readonly ServedIdentity[] = [];
     try {
       blocks = served?.(at.env) ?? [];
     } catch {
-      // A host whose reader throws cannot stop a launch: the previous options, said once.
       report({ source: "the host's servers (mcp.toml)", message: "they cannot be read" });
-      return true;
     }
     for (const s of blocks.filter((server) => server.identity === at.id))
-      sources.push({ source: `[server.${s.name}]`, args: [...(s.args ?? [])], env: { ...at.env, ...s.env } });
+      sources.push({
+        source: `[server.${s.name}]`,
+        args: browserEntryArgs({ ...(s.command ? { command: s.command } : {}), args: [...(s.args ?? [])] }),
+        env: { ...at.env, ...s.env },
+      });
   }
   for (const { source, args, env } of sources) {
     try {
-      // The server's flags, past `npx -y turno-browser-mcp` or `turno-browser mcp`.
-      const first = args.findIndex((a) => a.startsWith("--"));
-      const flags = first < 0 ? [] : args.slice(first);
-      const config = await upstream().tools.resolveCLIConfigForMCP(parseFlags(playwrightFlags(flags)), env);
+      const config = await upstream().tools.resolveCLIConfigForMCP(parseFlags(playwrightFlags(args)), env);
       if (config.browser.launchOptions.chromiumSandbox === false) return true;
     } catch (err) {
       report({ source, message: problemOf(err) });
-      return true;
     }
   }
   return false;
@@ -107,7 +113,7 @@ async function agentTurnsOff(at: LaunchFor): Promise<boolean> {
 
 /** What a command says about a config the agent's browser cannot resolve. */
 function problemLine(p: AgentOptionsProblem): string {
-  return `the agent's browser options could not be read from ${p.source}: ${p.message}; Chrome starts with turno's previous launch options`;
+  return `the agent's browser options could not be read from ${p.source}: ${p.message}. Chrome starts with its default launch options`;
 }
 
 /**
