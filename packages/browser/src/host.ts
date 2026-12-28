@@ -240,12 +240,17 @@ import {
   VaultRedaction,
   type VaultSite,
   originAllowed,
+  indexStamp,
+  readCredential,
+  vaultList,
+  rpIdCovers,
   vaultHasSites,
   vaultHostsWithoutTotp,
   vaultTotpHosts,
 } from "./vault.js";
 import { VaultAuthenticators } from "./virtual-authenticator.js";
-import { recordedLoginMethod } from "./login-passkey.js";
+import { VaultClickWatches } from "./vault-click-watch.js";
+import { allowedFor, passkeyUnavailable, recordedLoginMethod } from "./login-passkey.js";
 import { NOT_SUBMITTED } from "./login-tool.js";
 import {
   type BrowserBackendInstance,
@@ -1158,6 +1163,15 @@ class SessionBackend extends EventEmitter implements ServerBackend {
    * The opener is kept because Chrome may stop reporting it once the opener closes.
    */
   private readonly created = new Map<string, { opener: string; at: number; closed?: boolean }>();
+  private readonly vaultClickNotes = new Map<string, { page: Page; origins: Set<string>; clear(): void }>();
+  private readonly vaultClickProbes = new VaultClickWatches<{
+    page: Page;
+    rps: Map<string, Set<string>>;
+    origins: Set<string>;
+    probe: PasskeyProbe;
+    dispose(): Promise<void>;
+  }>();
+  private vaultClickCache?: { stamp: string; sites: { site: VaultSite; rps: string[] }[] };
   /** Pages of a Chromium browser, whose protocol says whether a popup still reaches its opener. */
   private readonly chromiumPages = new WeakSet<Page>();
   /** Called each time a page opens a dialog (the call watchdog listens while a call runs). */
@@ -2688,6 +2702,17 @@ class SessionBackend extends EventEmitter implements ServerBackend {
       // not allow) still says how the passkey prompt went.
       const notes = (await this.current?.catch(() => undefined))?.passkeys?.takeNotes() ?? [];
       result = withPasskeyNotes(result, notes, json);
+      const clickNote = this.vaultClickNotes.get(session ?? DIRECT_SESSION);
+      if (clickNote) clickNote.clear();
+      const notePage = clickNote ? await this.currentPageOf(session ?? DIRECT_SESSION) : undefined;
+      if (clickNote && notePage === clickNote.page && clickNote.origins.has(originOf(notePage.url()) ?? ""))
+        result = withTrailer(
+          result,
+          "Hint",
+          "this page asks for a passkey: call browser_login with method passkey",
+          "hint",
+          json,
+        );
       const framesNote = this.takeSilentFramesNote(await this.currentPageOf(session ?? DIRECT_SESSION));
       if (framesNote) result = withTrailer(result, "Frames", framesNote, "frames", json);
       if (this.exitNote) {
@@ -3328,10 +3353,21 @@ class SessionBackend extends EventEmitter implements ServerBackend {
         this.pending();
         if (typeof armed === "string") return errorResult(armed, json);
         const disarm = armed;
+        if (name === "browser_login") {
+          const page = await this.currentPageOf(key);
+          await Promise.all(
+            this.vaultClickProbes
+              .values()
+              .filter((p) => p.page === page)
+              .map((p) => p.probe.disableCancellation(p.page)),
+          );
+        }
+        const clickWatch = name === "browser_click" ? await this.watchVaultClick(key) : undefined;
         let result: ToolResult;
         try {
           result = await this.callAny(name, args, signal, session, sample, progress);
         } finally {
+          clickWatch?.close();
           disarm?.();
         }
         this.pending("the checks turno runs on the page after the call");
@@ -3436,6 +3472,98 @@ class SessionBackend extends EventEmitter implements ServerBackend {
    * leaves the page (the next document starts unwrapped). Returns what ends the action, or
    * undefined when nothing was wrapped.
    */
+  private async watchVaultClick(key: string): Promise<{ close(): void } | undefined> {
+    const identity = this.host.identity;
+    const page = await this.currentPageOf(key);
+    const running = await this.current?.catch(() => undefined);
+    if (
+      !identity ||
+      !page ||
+      this.dialogIn(page) ||
+      passkeyUnavailable(running?.authenticators, this.host.policy, running?.launched.engine)
+    )
+      return undefined;
+    const stamp = indexStamp(identity.id, identity.env);
+    if (this.vaultClickCache?.stamp !== stamp) {
+      const options = { env: identity.env, ...(this.host.vaultStore ? { store: this.host.vaultStore } : {}) };
+      const sites: { site: VaultSite; rps: string[] }[] = [];
+      for (const site of (await vaultList(identity.id, options)).sites) {
+        if (!site.stored || !site.passkeys) continue;
+        const credential = await readCredential(identity.id, site.site, options);
+        sites.push({ site, rps: (credential.passkeys ?? []).filter((p) => !p.revoked).map((p) => p.rpId) });
+      }
+      this.vaultClickCache = { stamp, sites };
+    }
+    const rps = new Map<string, Set<string>>();
+    const origins = new Set<string>();
+    for (const { site, rps: siteRps } of this.vaultClickCache.sites) {
+      if (!allowedFor(site, this.host.policy)(page.url())) continue;
+      for (const frame of page.frames()) {
+        if (!allowedFor(site, this.host.policy)(frame.url())) continue;
+        const host = new URL(frame.url()).hostname;
+        for (const rpId of siteRps) {
+          if (!rpIdCovers(rpId, host)) continue;
+          const frameRps = rps.get(new URL(frame.url()).origin) ?? new Set<string>();
+          frameRps.add(rpId);
+          rps.set(new URL(frame.url()).origin, frameRps);
+          for (const origin of site.origins) origins.add(origin);
+        }
+      }
+    }
+    if (!rps.size) return undefined;
+    const entry = await this.vaultClickProbes.replace(page, key, stamp, () => {
+      const current = { page, rps, origins, probe: undefined as unknown as PasskeyProbe, dispose: async () => {} };
+      current.probe = createPasskeyProbe(
+        (report) => {
+          if (report.op === "get" && report.phase === "start" && report.cancelledByVaultClick)
+            this.noteVaultClick(key, page, current.origins);
+        },
+        3000,
+        undefined,
+        (frame) => {
+          try {
+            return [...(current.rps.get(new URL(frame.url()).origin) ?? [])];
+          } catch {
+            return [];
+          }
+        },
+        true,
+      );
+      current.dispose = async () => {
+        await current.probe.disableCancellation(page);
+        await current.probe.dispose(page);
+      };
+      return current;
+    });
+    entry.rps = rps;
+    entry.origins = origins;
+    const disarm = await entry.probe.arm(page, (frame) => {
+      try {
+        return rps.has(new URL(frame.url()).origin);
+      } catch {
+        return false;
+      }
+    });
+    return { close: disarm };
+  }
+
+  private noteVaultClick(key: string, page: Page, origins: Set<string>): void {
+    this.vaultClickNotes.get(key)?.clear();
+    const allowed = new Set(origins);
+    const clear = () => {
+      page.off("framenavigated", navigated);
+      page.off("close", clear);
+      if (this.vaultClickNotes.get(key)?.clear === clear) this.vaultClickNotes.delete(key);
+    };
+    const navigated = (frame: Frame) => {
+      if (frame === page.mainFrame() && !allowed.has(originOf(page.url()) ?? "")) clear();
+    };
+    if (!allowed.has(originOf(page.url()) ?? "")) return;
+    this.vaultClickNotes.set(key, { page, origins: allowed, clear });
+    page.on("framenavigated", navigated);
+    page.once("close", clear);
+  }
+
   private async armPasskeys(name: string, key: string): Promise<(() => void) | string | undefined> {
     if (this.readsOnly(name) || NO_PASSKEY_ARM.has(name)) return undefined;
     // Each wait is named in the call's pending part: a call the watchdog answers says which one held it.

@@ -61,6 +61,7 @@ export interface PasskeyReport {
   phase: "start" | "settle";
   /** The call passed a `publicKey` member (a WebAuthn request, not a password or federated one). */
   publicKey?: boolean;
+  cancelledByVaultClick?: boolean;
   /** The call's `mediation` value, when it is a string. */
   mediation?: string;
   /** On settle: the promise resolved. */
@@ -118,6 +119,7 @@ export function parseReport(raw: unknown): PasskeyReport | undefined {
   if (r.phase !== "start" && r.phase !== "settle") return undefined;
   const out: PasskeyReport = { id: r.id, op: r.op, phase: r.phase };
   if (r.publicKey === true) out.publicKey = true;
+  if (r.cancelledByVaultClick === true) out.cancelledByVaultClick = true;
   if (typeof r.mediation === "string") out.mediation = r.mediation.slice(0, 32);
   if (typeof r.ok === "boolean") out.ok = r.ok;
   if (typeof r.error === "string") out.error = r.error.slice(0, 64);
@@ -128,6 +130,7 @@ export function parseReport(raw: unknown): PasskeyReport | undefined {
 interface ProbeState {
   pending: Set<string>;
   armed: boolean;
+  cancelEnabled: boolean;
   /** Resolves with the reports not taken yet, once there is one or the wrapper is taken off. */
   next(): Promise<{ events: unknown[]; pending: number; armed: boolean }>;
   arm(): void;
@@ -139,7 +142,15 @@ interface ProbeState {
  * Runs in the main world through a handle, so it is self-contained (sent as source) and adds no
  * global: the methods themselves lead to the state, under a symbol only the host knows.
  */
-function armProbe({ mark, alg }: { mark: string; alg?: number }): ProbeState | undefined {
+function armProbe({
+  mark,
+  alg,
+  cancelRps,
+}: {
+  mark: string;
+  alg?: number;
+  cancelRps?: string[];
+}): ProbeState | undefined {
   const proto = (globalThis as unknown as { CredentialsContainer?: { prototype: Record<string, unknown> } })
     .CredentialsContainer?.prototype;
   if (!proto) return undefined;
@@ -162,6 +173,7 @@ function armProbe({ mark, alg }: { mark: string; alg?: number }): ProbeState | u
   const state: ProbeState = {
     pending: new Set<string>(),
     armed: false,
+    cancelEnabled: true,
     next: () =>
       new Promise((resolve) => {
         const done = () => resolve({ events: events.splice(0), pending: state.pending.size, armed: state.armed });
@@ -169,6 +181,7 @@ function armProbe({ mark, alg }: { mark: string; alg?: number }): ProbeState | u
         else wake = done;
       }),
     arm() {
+      state.cancelEnabled = true;
       for (const op of ops) if (wrapped[op] && proto[op] === originals[op]) proto[op] = wrapped[op];
       state.armed = true;
     },
@@ -212,13 +225,25 @@ function armProbe({ mark, alg }: { mark: string; alg?: number }): ProbeState | u
             call = [{ ...asked, publicKey: { ...asked.publicKey, pubKeyCredParams: kept } }, ...args.slice(1)];
           }
         }
-        const result = Reflect.apply(target, self, call) as Promise<unknown>;
+        const request = call[0] as { publicKey?: { rpId?: unknown } } | undefined;
+        const rpId = typeof request?.publicKey?.rpId === "string" ? request.publicKey.rpId : location.hostname;
+        const cancel = state.cancelEnabled && op === "get" && !!request?.publicKey && cancelRps?.includes(rpId);
+        const result = cancel
+          ? Promise.reject(new DOMException("The request was cancelled", "NotAllowedError"))
+          : (Reflect.apply(target, self, call) as Promise<unknown>);
         const options = call[0] as { publicKey?: unknown; mediation?: unknown } | null | undefined;
         if (!options || typeof options !== "object" || !result || typeof result.then !== "function") return result;
         const id = `${Date.now().toString(36)}${(++seq).toString(36)}${Math.random().toString(36).slice(2, 8)}`;
         const mediation = typeof options.mediation === "string" ? options.mediation : undefined;
         state.pending.add(id);
-        report({ id, op, phase: "start", publicKey: !!options.publicKey, ...(mediation ? { mediation } : {}) });
+        report({
+          id,
+          op,
+          phase: "start",
+          publicKey: !!options.publicKey,
+          ...(cancel ? { cancelledByVaultClick: true } : {}),
+          ...(mediation ? { mediation } : {}),
+        });
         // The page gets the promise this returns, so a rejection it leaves unhandled stays unhandled.
         return result.then(
           (value) => {
@@ -272,6 +297,9 @@ export interface PasskeyProbe {
     only?: (frame: Frame) => boolean,
     o?: { ms?: number; onStep?: (step: ArmStep) => void },
   ): Promise<() => void>;
+  /** Stops cancelling requests in this page without removing its wrapper. */
+  disableCancellation(page: Page): Promise<void>;
+  dispose(page: Page): Promise<void>;
   /** Whether a request is still pending in what a frame shows now. */
   pending: PasskeyPending;
 }
@@ -349,6 +377,8 @@ export function createPasskeyProbe(
   onReport: (report: PasskeyReport, page: Page, frame: Frame) => void,
   graceMs = PASSKEY_GRACE_MS,
   onlyAlgorithm?: number,
+  cancelRps?: (frame: Frame) => string[],
+  managedClose = false,
 ): PasskeyProbe {
   // A name no page can guess.
   const mark = `f${randomBytes(16).toString("hex")}`;
@@ -404,7 +434,11 @@ export function createPasskeyProbe(
       return;
     step("wrap");
     // The main world (false): the page's own methods.
-    const arg = { mark, ...(onlyAlgorithm !== undefined ? { alg: onlyAlgorithm } : {}) };
+    const arg = {
+      mark,
+      ...(onlyAlgorithm !== undefined ? { alg: onlyAlgorithm } : {}),
+      ...(cancelRps ? { cancelRps: cancelRps(frame) } : {}),
+    };
     const handle = (await frame.evaluateHandle(armProbe, arg, { isolatedContext: false }).catch(() => undefined)) as
       | JSHandle<ProbeState | undefined>
       | undefined;
@@ -484,7 +518,7 @@ export function createPasskeyProbe(
       if (!entry) {
         entry = { actions: 0 };
         pages.set(page, entry);
-        page.once("close", () => pages.delete(page));
+        if (!managedClose) page.once("close", () => pages.delete(page));
       }
       const own = entry;
       if (own.timer) clearTimeout(own.timer);
@@ -531,6 +565,25 @@ export function createPasskeyProbe(
         throw new PasskeyArmTimeout(ms, mainLate.step);
       }
       return release;
+    },
+    async dispose(page) {
+      const entry = pages.get(page);
+      if (entry?.timer) clearTimeout(entry.timer);
+      pages.delete(page);
+      await disarm(page);
+    },
+    async disableCancellation(page) {
+      await Promise.all(
+        [...frames.values()]
+          .filter((armed) => armed.page === page)
+          .map((armed) =>
+            armed.handle
+              .evaluate((state) => {
+                if (state) state.cancelEnabled = false;
+              })
+              .catch(() => {}),
+          ),
+      );
     },
     async pending(frame, id) {
       const armed = frames.get(frame);

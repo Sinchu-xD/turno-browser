@@ -58,6 +58,15 @@ const CLIENT = `
 const PAGES: Record<string, (q: URLSearchParams, other: string) => string> = {
   // Discoverable, modal: the button asks with no allowCredentials.
   "/signin": () => `<title>Sign in</title>${CLIENT}<button onclick="signIn({})">Sign in with a passkey</button>`,
+  "/settings": () => `<title>Settings</title>${CLIENT}
+    <button onclick="signIn({})">Confirm with passkey</button>
+    <button onclick="request()">Confirm now</button>
+    <button onclick="setTimeout(request, 1500)">Confirm later</button>
+    <button onclick="document.title = 'clicked'">Plain click</button>
+    <script>async function request() {
+      try { await navigator.credentials.get({publicKey: {challenge: new Uint8Array(32), rpId: "localhost", timeout: 3000}}); status("success"); }
+      catch (e) { status("failed: " + e.name); }
+    }</script>`,
   // Passkey autofill: the page asks on load with conditional mediation.
   "/autofill": () =>
     `<title>Sign in</title>${CLIENT}<input aria-label="Email" autocomplete="username webauthn"><script>signIn({ mediation: "conditional" })</script>`,
@@ -214,7 +223,12 @@ async function relyingParty(): Promise<Rp> {
 
 /** Registers a passkey in a Chrome of the test's own, as a person's browser would, and returns it as the vault keeps it. */
 async function register(rp: Rp, sb: Sandbox): Promise<PasskeyCredential[]> {
-  const browser = await chromium.launch({ channel: "chrome", headless: true, env: chromeEnv(sb.env) });
+  const browser = await chromium.launch({
+    channel: "chrome",
+    headless: true,
+    chromiumSandbox: true,
+    env: chromeEnv(sb.env),
+  });
   try {
     const page = await (await browser.newContext()).newPage();
     await page.goto(`${rp.site}/signin`);
@@ -352,6 +366,75 @@ describe.skipIf(reason !== undefined)(
       }
     });
 
+    it("hints immediately without using the stored passkey", async () => {
+      const before = (await stored("alice")).signCount;
+      await call("browser_navigate", { url: `${rp.site}/settings` });
+      const ref = await refOf("Confirm now");
+      const clicked = await call("browser_click", { element: "Confirm now", target: ref });
+      expect(clicked.text).toContain("this page asks for a passkey: call browser_login with method passkey");
+      expect(await statusSoon(/failed:/)).toMatch(/failed:/);
+      expect((await stored("alice")).signCount).toBe(before);
+    }, 90_000);
+
+    it("reports a delayed request in the next result without using the stored passkey", async () => {
+      const before = (await stored("alice")).signCount;
+      await call("browser_navigate", { url: `${rp.site}/settings` });
+      const ref = await refOf("Confirm later");
+      const clicked = await call("browser_click", { element: "Confirm later", target: ref });
+      expect(clicked.text).not.toContain("this page asks for a passkey: call browser_login with method passkey");
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const next = await call("browser_snapshot");
+      expect(next.text).toContain("this page asks for a passkey: call browser_login with method passkey");
+      expect(next.text).toContain("failed:");
+      expect((await stored("alice")).signCount).toBe(before);
+    }, 90_000);
+
+    it("drops a delayed hint when the tab leaves the site", async () => {
+      await call("browser_navigate", { url: `${rp.site}/settings` });
+      const ref = await refOf("Confirm later");
+      await call("browser_click", { element: "Confirm later", target: ref });
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const next = await call("browser_navigate", { url: `${rp.other}/signin` });
+      expect(next.text).not.toContain("this page asks for a passkey: call browser_login with method passkey");
+      const back = await call("browser_navigate", { url: `${rp.site}/settings` });
+      expect(back.text).not.toContain("this page asks for a passkey: call browser_login with method passkey");
+    }, 90_000);
+
+    it("measures plain clicks on a vault site", async () => {
+      await call("browser_navigate", { url: `${rp.site}/settings` });
+      const ref = await refOf("Plain click");
+      const timings: number[] = [];
+      for (let i = 0; i < 20; i++) {
+        const start = performance.now();
+        const result = await call("browser_click", { element: "Plain click", target: ref });
+        expect(result.error, result.text).toBe(false);
+        timings.push(performance.now() - start);
+      }
+      timings.sort((a, b) => a - b);
+      process.stdout.write(`plain click median: ${((timings[9]! + timings[10]!) / 2).toFixed(1)} ms\n`);
+    }, 90_000);
+
+    it("allows login immediately after a plain click", async () => {
+      await call("browser_navigate", { url: `${rp.site}/settings` });
+      const plain = await refOf("Plain click");
+      await call("browser_click", { element: "Plain click", target: plain });
+      const ref = await refOf("Confirm with passkey");
+      const login = await call("browser_login", { site: "local", method: "passkey", ref, _meta: { json: true } });
+      expect(login.error, login.text).toBe(false);
+      expect(passkeyOf(login.text)).toBe("used");
+    }, 90_000);
+
+    it("answers a passkey request on a settings page", async () => {
+      const before = (await stored("alice")).signCount;
+      await call("browser_navigate", { url: `${rp.site}/settings` });
+      const ref = await refOf("Confirm with passkey");
+      const login = await call("browser_login", { site: "local", method: "passkey", ref, _meta: { json: true } });
+      expect(login.error, login.text).toBe(false);
+      expect(passkeyOf(login.text)).toBe("used");
+      expect(await statusSoon(/signed in as alice/)).toMatch(/signed in as alice/);
+      expect((await stored("alice")).signCount).toBeGreaterThan(before);
+    }, 90_000);
+
     it("signs in by ref with a discoverable passkey, stores the higher sign count, and leaves no authenticator behind", async () => {
       const before = (await stored("alice")).signCount;
       await call("browser_navigate", { url: `${rp.site}/signin` });
@@ -362,20 +445,6 @@ describe.skipIf(reason !== undefined)(
       expect(await statusSoon(/signed in as alice/)).toMatch(/signed in as alice \(count \d+\)/);
       expect((await stored("alice")).signCount).toBeGreaterThan(before);
       expect((await stored("alice")).lastUsed).toBeDefined();
-
-      // The same button again, as the agent's own click: the person's ceremony, which nobody
-      // answers here, so the page keeps waiting and the result says only the person can.
-      const counted = (await stored("alice")).signCount;
-      const clicked = await call("browser_click", {
-        element: "Sign in with a passkey",
-        target: ref,
-        _meta: { json: true },
-      });
-      const later = clicked.text.includes('"passkey"')
-        ? clicked.text
-        : (await call("browser_tabs", { action: "list", _meta: { json: true } })).text;
-      expect(passkeyOf(later)).toMatchObject({ op: "get", unseen: true });
-      expect(await statusSoon(/count/, 2_000)).not.toMatch(new RegExp(`count ${counted + 1}`));
     }, 90_000);
 
     it("signs in through passkey autofill, and with a passkey that is not discoverable after the username", async () => {
