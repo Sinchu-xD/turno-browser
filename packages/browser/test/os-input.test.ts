@@ -299,6 +299,8 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
         "hello",
         "recover",
         "watch",
+        "hello",
+        "watch",
         "post",
         "releaseAll",
       ]);

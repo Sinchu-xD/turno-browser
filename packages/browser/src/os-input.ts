@@ -86,7 +86,7 @@ function connect(path: string, display: Display) {
   const exit = () => {
     if (!stopped && (posting || held.size)) needsRecovery.add(display);
     stopped = true;
-    pending?.reject(new Exited(true));
+    pending?.reject(new Exited(posting));
   };
   child.on("error", exit);
   child.stdin.on("error", exit);
@@ -266,48 +266,49 @@ export class OsPlayer implements InputPlayer {
     this.client = undefined;
   }
 
+  private async open() {
+    const helper = (this.options.helper ?? nativeHelper)();
+    if (helper.state !== "ok") {
+      this.disabled = true;
+      this.options.log(`turno-input unavailable: ${helper.reason}. Using CDP for this page.`);
+      return;
+    }
+    const client = connect(helper.path, this.options.display);
+    try {
+      await client.hello();
+      this.client = client;
+    } catch (error) {
+      await client.close().catch(() => {});
+      throw error;
+    }
+  }
+
   private async post(events: OsEvent[], fallback: () => Promise<void>): Promise<void> {
     if (this.disabled) return fallback();
     try {
-      if (!this.client) {
-        const helper = (this.options.helper ?? nativeHelper)();
-        if (helper.state !== "ok") {
-          this.disabled = true;
-          this.options.log(`turno-input unavailable: ${helper.reason}. Using CDP for this page.`);
-          return fallback();
-        }
-        this.client = connect(helper.path, this.options.display);
-        try {
-          await this.client.hello();
-        } catch (e) {
-          await this.client.close().catch(() => {});
-          this.client = undefined;
-          throw e;
-        }
-      }
-      await this.client.post(events).catch((e) => {
-        // The helper took the post and then exited: some of its events may already be on the
-        // display. Playing them again, here or through CDP, could click or type twice, so this
-        // action fails. The next one starts a new helper, or uses CDP if this was the second exit.
-        if (e instanceof Exited && e.sent) {
-          this.client = undefined;
-          if (this.restarted) {
-            this.disabled = true;
-            this.options.log("turno-input exited twice. Using CDP for this page.");
-          } else this.restarted = true;
-          throw new InputError("INPUT_HELPER", "turno-input exited during the input; part of it may have been played");
-        }
-        throw e;
-      });
+      if (!this.client) await this.open();
+      if (!this.client) return fallback();
+      await this.client.post(events);
     } catch (e) {
       if (e instanceof Exited) {
         this.client = undefined;
-        if (!this.restarted) {
+        if (this.restarted) {
+          this.disabled = true;
+          this.options.log("turno-input exited twice. Using CDP for this page.");
+        } else {
           this.restarted = true;
-          return this.post(events, fallback);
+          if (!e.sent) return this.post(events, fallback);
+          // A held character can repeat. Recover now, without waiting for the next action.
+          try {
+            await this.open();
+          } catch {
+            this.disabled = true;
+            this.options.log("turno-input could not restart. Using CDP for this page.");
+          }
         }
-        this.disabled = true;
-        this.options.log("turno-input exited twice. Using CDP for this page.");
+        // Only a written post could have played events. Never replay it on either transport.
+        if (e.sent)
+          throw new InputError("INPUT_HELPER", "turno-input exited during the input; part of it may have been played");
         return fallback();
       }
       if (e instanceof InputError && e.code === "INPUT_TAKEN_OVER") await this.options.takenOver?.(this.page);
