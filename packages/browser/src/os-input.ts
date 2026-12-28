@@ -488,6 +488,7 @@ export class OsPlayer implements InputPlayer {
   }
 
   async press(key: string, options?: { delay?: number }) {
+    if (/^\p{Cc}$/u.test(key)) return boundBrowserCall(this.cdp.insertText(key));
     if (!KEYS.has(key) && [...key].length !== 1) return boundBrowserCall(this.cdp.press(key, options));
     await this.focus();
     const events: OsEvent[] = KEYS.has(key)

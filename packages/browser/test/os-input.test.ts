@@ -142,10 +142,7 @@ function setup(mode = "", display = { display: ":42", xauthority: join(sb.home, 
     log,
     takenOver,
   });
-  const input = new HumanInput(
-    { level: "light", seed: 1 },
-    { player: () => player, actionTimeout: 120, sleep: async () => {} },
-  );
+  const input = new HumanInput({ level: "light", seed: 1 }, { player: () => player, sleep: async () => {} });
   const view = input.wrapTab({ page }).page;
   return { player, view, requests, keyboard, mouse, takenOver, log, bounds, send, input, page, frame };
 }
@@ -466,7 +463,8 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     try {
       await view.keyboard.type("a\tb\n");
       await player.insertText("q\nr");
-      expect(keyboard.insertText.mock.calls.map((c) => c[0]).join("")).toBe("\tq\nr");
+      await view.keyboard.press("\t");
+      expect(keyboard.insertText.mock.calls.map((c) => c[0]).join("")).toBe("\tq\nr\t");
       const events = requests().flatMap((r) => r.events ?? []);
       expect(events.filter((e) => e.type === "char").map((e) => e.ch)).toEqual(["a", "b"]);
       expect(events).toContainEqual({ type: "key", key: "Enter", down: true });
@@ -481,7 +479,11 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     if (stage === "calibration") send.mockReturnValueOnce(never);
     else vi.mocked(page.bringToFront).mockReturnValueOnce(never);
     try {
-      const action = input.play(() => (stage === "calibration" ? player.click(120, 180) : player.press("a")));
+      const action = input.play(
+        () => (stage === "calibration" ? player.click(120, 180) : player.press("a")),
+        undefined,
+        120,
+      );
       await input.play(async () => {}, undefined, 700);
       await action;
       if (stage === "calibration") expect(mouse.click).toHaveBeenCalledOnce();
@@ -495,7 +497,7 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
   it("bounds an initial viewport read and retries X11 on the next action", async () => {
     const { input, player, view, mouse, requests } = setup("viewport");
     try {
-      const move = input.play(() => view.mouse.move(50, 60));
+      const move = input.play(() => view.mouse.move(50, 60), undefined, 120);
       await input.play(async () => {}, undefined, 700);
       await move;
       expect(mouse.move).toHaveBeenCalledExactlyOnceWith(50, 60);
@@ -514,7 +516,7 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     const { player, input, keyboard } = setup();
     keyboard.press.mockReturnValueOnce(new Promise(() => {}));
     try {
-      const result = input.play(() => player.press("ControlOrMeta+a")).catch((e) => e);
+      const result = input.play(() => player.press("ControlOrMeta+a"), undefined, 120).catch((e) => e);
       await input.play(async () => {}, undefined, 700);
       expect(await result).toBeInstanceOf(Error);
       expect(keyboard.press).toHaveBeenCalledOnce();
