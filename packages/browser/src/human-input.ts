@@ -629,7 +629,7 @@ export class HumanInput {
       if (!this.pointers.has(page)) await this.travel(page, this.inside(vp), 200, "full", by);
       const start = this.now();
       let at = 0;
-      for (const step of planWheel(0, dy, this.rng)) {
+      for (const step of planWheel(0, dy, this.rng, this.player(page).wheelPixels)) {
         if (by.spent()) return;
         at += step.wait;
         await this.waitUntil(start, at, by);
@@ -1090,7 +1090,7 @@ export class HumanInput {
         if (level !== "full") return await player.wheel(dx, dy);
         const start = this.now();
         let at = 0;
-        for (const step of planWheel(dx, dy, this.rng)) {
+        for (const step of planWheel(dx, dy, this.rng, player.wheelPixels)) {
           at += step.wait;
           await this.waitUntil(start, at);
           await player.wheel(step.dx, step.dy);

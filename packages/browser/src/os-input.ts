@@ -477,13 +477,15 @@ export class OsPlayer implements InputPlayer {
   async up(options: Parameters<InputPlayer["up"]>[0] = {}) {
     await this.post([{ type: "up", button: options.button ?? "left" }], () => this.cdp.up(options));
   }
+  // Headed Chrome on Xvfb scrolls 120 CSS pixels per notch (os-input-chrome.test.ts).
+  readonly wheelPixels = 120;
+
   async wheel(dx: number, dy: number) {
     await this.focus();
-    // planWheel splits a scroll into steps of about 100 CSS pixels. Even a short scroll
-    // needs one whole notch on the dominant axis.
+    // Even a short scroll needs one whole notch on the dominant axis.
     const size = Math.max(Math.abs(dx), Math.abs(dy));
     const notches = (delta: number) =>
-      Math.sign(delta) * Math.round(Math.abs(delta) / (size && size < 50 ? size : 100));
+      Math.sign(delta) * Math.round(Math.abs(delta) / (size && size < this.wheelPixels / 2 ? size : this.wheelPixels));
     await this.post([{ type: "wheel", dx: notches(dx), dy: notches(dy) }], () => this.cdp.wheel(dx, dy));
   }
 

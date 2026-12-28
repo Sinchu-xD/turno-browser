@@ -458,6 +458,17 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     }
   });
 
+  it.each(["light", "full"] as const)("uses Chrome's measured 120 pixels per notch at %s", async (level) => {
+    const { player, view, requests } = setup();
+    try {
+      await withHumanizeLevel(level, () => view.mouse.wheel(0, 600));
+      const steps = requests().flatMap((r) => r.events ?? []);
+      expect(steps.reduce((sum, e) => sum + e.dy, 0)).toBe(5);
+    } finally {
+      await player.close();
+    }
+  });
+
   it("inserts control characters literally and keeps an intentional Enter", async () => {
     const { player, view, requests, keyboard } = setup();
     try {

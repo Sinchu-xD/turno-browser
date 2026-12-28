@@ -440,13 +440,13 @@ export interface WheelStep {
 }
 
 /**
- * A scroll of (dx, dy) in wheel notches of about 100 px, in short bursts with a pause between
+ * A scroll of (dx, dy) in wheel notches (100 px by default), in short bursts with a pause between
  * them, the way a mouse wheel turns (`full`). The notches add up to exactly (dx, dy).
  */
-export function planWheel(dx: number, dy: number, rng: Rng): WheelStep[] {
+export function planWheel(dx: number, dy: number, rng: Rng, wheelPixels = 100): WheelStep[] {
   const total = Math.max(Math.abs(dx), Math.abs(dy));
   if (total === 0) return [];
-  const count = Math.max(1, Math.round(total / 100));
+  const count = Math.max(1, Math.round(total / wheelPixels));
   const out: WheelStep[] = [];
   let burst = Math.round(rng.range(2, 6));
   let sentX = 0;
