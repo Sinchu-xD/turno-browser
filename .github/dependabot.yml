@@ -7,14 +7,12 @@ updates:
     cooldown:
       default-days: 7
     ignore:
-      # Fumadocs 17 introduces a package whose license metadata fails dependency review.
+      # Fumadocs 17 brings in a package whose license metadata fails dependency review.
       - dependency-name: "fumadocs-*"
-        versions: [">=17.0.0 <18.0.0"]
-      - dependency-name: "fumadocs-mdx"
-        versions: [">=16.0.0 <17.0.0"]
-      # TypeScript 7 does not expose the compiler API used by both site generators.
+        update-types: ["version-update:semver-major"]
+      # TypeScript 7 does not expose the compiler API that the docs and cli-site generators import.
       - dependency-name: "typescript"
-        versions: [">=7.0.0 <8.0.0"]
+        update-types: ["version-update:semver-major"]
       # Knip 6.57.0 reports 18 unused exports and 3 unused types.
       - dependency-name: "knip"
         versions: [">6.44.2"]
