@@ -133,8 +133,8 @@ fn accepts_both_char_formats() {
 }
 
 #[test]
-fn accepts_display_recovery() {
+fn refuses_recovery_outside_a_private_display_directory() {
     let mut helper = Helper::start("recover");
     let answer = helper.send(json!({ "id": 1, "op": "recover" }));
-    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["code"], "INPUT_REFUSED", "{answer}");
 }

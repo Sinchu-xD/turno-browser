@@ -35,7 +35,7 @@ it.skipIf(reason)(
     onTestFinished(() => display.stop());
     const server = createServer((_req, res) => {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.end(`<input id="field" style="position:absolute;left:150px;top:180px;width:240px;height:60px">
+      res.end(`<body style="height:4000px"><input id="field" style="position:absolute;left:150px;top:180px;width:240px;height:60px">
       <iframe style="position:fixed;left:45%;top:45%;width:10%;height:10%"></iframe>
       <script>
         document.addEventListener("keydown", e => document.body.dataset.down = e.timeStamp);
@@ -90,6 +90,13 @@ it.skipIf(reason)(
     await view.keyboard.type("éllo 42");
     await expect.poll(() => page.locator("#field").inputValue()).toBe("Héllo 42");
     expect(await page.locator("body").getAttribute("data-key")).toBe("2");
+    await player.wheel(0, 100);
+    await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0);
+    // Wait for Chrome's scroll animation to finish before measuring the notch.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const pixels = await page.evaluate(() => scrollY);
+    console.log("Xvfb wheel pixels per notch", pixels);
+    expect(pixels).toBe(100);
     expect(log.mock.calls).toEqual([]);
     expect(click).not.toHaveBeenCalled();
     expect(press).not.toHaveBeenCalled();
