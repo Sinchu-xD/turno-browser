@@ -9,11 +9,11 @@ const block = (id) => jobs.slice(jobs.indexOf(`\n  ${id}:\n`) + 1).split(/\n {2}
 const runsOn = (id) => /\n {4}runs-on: (.*)\n/.exec(block(id))[1];
 const LABEL = "turno-linux-self-hosted";
 const HOSTED = "ubuntu-latest";
-const OWN = "wimo-dev/turno";
+const OWN = "wimo-dev/turno-browser";
 
 /** Where a Linux job runs: the variable, then this repository's push to main or own pull request. */
 const ROUTE =
-  "vars.LINUX_RUNNER_ROUTE == 'self-hosted' && (github.repository == 'wimo-dev/turno' || github.repository == 'wimo-dev/turno-browser') && " +
+  "vars.LINUX_RUNNER_ROUTE == 'self-hosted' && github.repository == 'wimo-dev/turno-browser' && " +
   "((github.event_name == 'push' && github.ref == 'refs/heads/main') || " +
   "(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && " +
   "github.event.pull_request.user.login != 'dependabot[bot]')) && 'turno-linux-self-hosted' || 'ubuntu-latest'";
@@ -125,12 +125,7 @@ test("route: build, ci passed, the macOS jobs and Windows stay on the hosted run
 
 test("route: the expression sends only this repository's push to main and own pull request", () => {
   const cases = [
-    [
-      "renamed repository",
-      { event: "pull_request", repo: "wimo-dev/turno-browser", head: "wimo-dev/turno-browser" },
-      LABEL,
-    ],
-    ["different repository", { event: "pull_request", repo: "wimo-dev/turno-browser" }, HOSTED],
+    ["different repository", { event: "pull_request", repo: "someone/turno" }, HOSTED],
     ["own push to main", {}, LABEL],
     ["push to another branch", { ref: "refs/heads/other" }, HOSTED],
     ["a fork's own push to its main", { repo: "someone/turno" }, HOSTED],

@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/turno-browser"><img alt="npm" src="https://img.shields.io/npm/v/turno-browser?color=2457F5"></a>
-  <a href="https://github.com/wimo-dev/turno/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/wimo-dev/turno/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/wimo-dev/turno-browser/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/wimo-dev/turno-browser/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/wimo-dev/turno"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/wimo-dev/turno/badge"></a>
 </p>
@@ -46,7 +46,7 @@ identity to your agent. Each step is also a command of its own (`turno-browser a
 machine with no Chromium-based browser, `turno-browser install-browser` downloads Chrome for
 Testing into your user cache, with no admin rights.
 
-No Node on the machine? Each [GitHub release](https://github.com/wimo-dev/turno/releases) of
+No Node on the machine? Each [GitHub release](https://github.com/wimo-dev/turno-browser/releases) of
 turno-browser has a standalone executable for macOS (Apple silicon and Intel) and Linux, with
 `SHA256SUMS` and build provenance attestations; a Windows one is experimental.
 [Install without Node](https://turno.wimo.dev/docs/browser/get-started#install-without-node) has
@@ -232,10 +232,10 @@ Each tool has its own site: [turno.wimo.dev](https://turno.wimo.dev) for turno b
 
 ## Contributing
 
-Issues labeled [good first issue](https://github.com/wimo-dev/turno/labels/good%20first%20issue)
+Issues labeled [good first issue](https://github.com/wimo-dev/turno-browser/labels/good%20first%20issue)
 are a good start. Read [CONTRIBUTING.md](CONTRIBUTING.md), the
 [Code of Conduct](CODE_OF_CONDUCT.md) and the [AI policy](AI_POLICY.md). Questions and ideas go
-to [Discussions](https://github.com/wimo-dev/turno/discussions) (there is an Español
+to [Discussions](https://github.com/wimo-dev/turno-browser/discussions) (there is an Español
 category).
 
 ```sh

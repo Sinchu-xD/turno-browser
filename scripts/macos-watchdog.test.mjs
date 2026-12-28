@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TITLE, WINDOW_HOURS, watchdog } from "./macos-watchdog.mjs";
 
-const repo = "wimo-dev/turno";
+const repo = "wimo-dev/turno-browser";
 const NOW = 1_800_000_000_000;
-const runUrl = "https://github.com/wimo-dev/turno/actions/runs/1";
+const runUrl = "https://github.com/wimo-dev/turno-browser/actions/runs/1";
 const BOT = { login: "github-actions[bot]" };
 const macos = (conclusion) => ({ name: "browser (macos-latest, node 24, 2/3)", conclusion });
 const linux = { name: "browser (ubuntu-latest, node 24, 1/2)", conclusion: "success" };

@@ -60,7 +60,7 @@ label itself, and so can a reusable workflow (`uses:`) that runs on this reposit
 things gate it: the repository's approval rule for runs from forks (approval for all external
 contributors; the release's approve job starts only the version pull request's own runs, see
 below), and the self-hosted runner's job-started hook, which refuses any job whose
-repository or head repository is not `wimo-dev/turno`, reusable workflows included. The hook ships
+repository or head repository is not `wimo-dev/turno-browser`, reusable workflows included. The hook ships
 with the runner's setup, not with this repository. A fork can name the label whether or not
 `MACOS_RUNNER` is set, so the exposure starts when a runner with that label serves this
 repository: do not register a self-hosted runner labeled `turno-macos-air` for this repository
@@ -97,7 +97,7 @@ rewrites every minute, with `ts` as `YYYY-MM-DDTHH:MM:SSZ`.
 To keep the jobs on GitHub's runners, hold the route:
 
 ```sh
-gh variable set LINUX_RUNNER_ROUTE --repo wimo-dev/turno --body hosted-hold
+gh variable set LINUX_RUNNER_ROUTE --repo wimo-dev/turno-browser --body hosted-hold
 ```
 
 Neither writer overwrites the hold. They compare it without case and ignore surrounding spaces;
@@ -124,7 +124,7 @@ rerun that ci run (`gh run rerun <id>`), then the release's failed jobs (that th
 GitHub's runners is to confirm, as above). Check where the rerun's jobs landed:
 
 ```sh
-gh api repos/wimo-dev/turno/actions/runs/<id>/jobs --jq '.jobs[]|[.name,(.labels|join(","))]'
+gh api repos/wimo-dev/turno-browser/actions/runs/<id>/jobs --jq '.jobs[]|[.name,(.labels|join(","))]'
 ```
 
 If they show `turno-linux-self-hosted`, the rerun kept its run's route: wait for the box. Release
@@ -147,7 +147,7 @@ day. GitHub's `*/10` cron is the second path, which GitHub may delay or drop und
 main (a dispatch on another branch does not sweep):
 
 ```sh
-gh workflow run ci-retry.yml --repo wimo-dev/turno
+gh workflow run ci-retry.yml --repo wimo-dev/turno-browser
 ```
 
 A sweep on main cancels the one before it, whether the schedule or a dispatch started each.
@@ -205,7 +205,7 @@ to `main`, in these jobs:
    for outside contributors (conclusion `action_required`, no environment). The
    **approve the version pull request's runs** job, right after version, approves them through
    `POST /actions/runs/{id}/approve` (`scripts/approve-version-runs.mjs`), and only a run that
-   matches all three: head repository `wimo-dev/turno`, head branch `changeset-release/main`, and
+   matches all three: head repository `wimo-dev/turno-browser`, head branch `changeset-release/main`, and
    `github-actions[bot]` as actor and as the actor that triggered it. A branch name alone never
    counts, since a fork can name its branch the same: such a run keeps waiting for a person, as
    every other fork run does. A push's workflows do not show at once, so the job keeps reading the

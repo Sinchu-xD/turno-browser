@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/turno-browser"><img alt="npm" src="https://img.shields.io/npm/v/turno-browser?color=2457F5"></a>
-  <a href="https://github.com/wimo-dev/turno/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/wimo-dev/turno/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/wimo-dev/turno-browser/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/wimo-dev/turno-browser/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="Licencia: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/wimo-dev/turno"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/wimo-dev/turno/badge"></a>
 </p>
@@ -45,7 +45,7 @@ le da la identidad a tu agente. Cada paso también es un comando propio (`turno-
 una máquina sin ningún navegador basado en Chromium, `turno-browser install-browser` descarga
 Chrome for Testing en la caché de tu usuario, sin permisos de administrador.
 
-¿No hay Node en la máquina? Cada [versión en GitHub](https://github.com/wimo-dev/turno/releases)
+¿No hay Node en la máquina? Cada [versión en GitHub](https://github.com/wimo-dev/turno-browser/releases)
 de turno-browser trae un ejecutable independiente para macOS (Apple silicon e Intel) y Linux, con
 `SHA256SUMS` y atestaciones de procedencia de la compilación; el de Windows es experimental.
 [Instalar sin Node](https://turno.wimo.dev/es/docs/browser/get-started#install-without-node)
@@ -236,10 +236,10 @@ Cada herramienta tiene su sitio: [turno.wimo.dev](https://turno.wimo.dev/es) par
 ## Contribuir
 
 Los issues con la etiqueta
-[good first issue](https://github.com/wimo-dev/turno/labels/good%20first%20issue) son un buen
+[good first issue](https://github.com/wimo-dev/turno-browser/labels/good%20first%20issue) son un buen
 inicio. Lee [CONTRIBUTING.md](CONTRIBUTING.md), el [Código de Conducta](CODE_OF_CONDUCT.md) y la
 [política de IA](AI_POLICY.md). Las preguntas e ideas van a
-[Discussions](https://github.com/wimo-dev/turno/discussions), que tiene una categoría en español.
+[Discussions](https://github.com/wimo-dev/turno-browser/discussions), que tiene una categoría en español.
 
 ```sh
 pnpm install && pnpm build

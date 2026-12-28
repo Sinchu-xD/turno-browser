@@ -4,7 +4,7 @@
 `turno ui install` copies these files into your user font folder and can set the font in your
 terminal.
 
-![The turno status line with Nerd Font icons and with Unicode icons](https://raw.githubusercontent.com/wimo-dev/turno/main/docs/assets/statusline.png)
+![The turno status line with Nerd Font icons and with Unicode icons](https://raw.githubusercontent.com/wimo-dev/turno-browser/main/docs/assets/statusline.png)
 
 ```sh
 turno ui install                     # the font, and the status line in Claude Code

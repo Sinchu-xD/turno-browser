@@ -20,7 +20,7 @@ import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
-const HOME_REPOS = new Set(["wimo-dev/turno", "wimo-dev/turno-browser"]);
+const HOME_REPO = "wimo-dev/turno-browser";
 export const VERSION_BRANCH = "changeset-release/main";
 export const BOT = "github-actions[bot]";
 const POLL_MS = 15_000;
@@ -34,7 +34,7 @@ export const waiting = (run) => run.conclusion === "action_required" || run.stat
 export function versionRun(run, repo) {
   return (
     run.event === "pull_request" &&
-    HOME_REPOS.has(repo) &&
+    repo === HOME_REPO &&
     run.head_repository?.full_name === repo &&
     run.head_branch === VERSION_BRANCH &&
     run.actor?.login === BOT &&
@@ -57,8 +57,7 @@ export async function approveVersionRuns({
   now = Date.now,
   log = console.log,
 }) {
-  if (!HOME_REPOS.has(repo))
-    throw new Error(`only ${[...HOME_REPOS].join(" or ")} approves its version pull request's runs, not ${repo}`);
+  if (repo !== HOME_REPO) throw new Error(`only ${HOME_REPO} approves its version pull request's runs, not ${repo}`);
   const owner = repo.split("/")[0];
   const pulls = api(`repos/${repo}/pulls?head=${owner}:${encodeURIComponent(VERSION_BRANCH)}&state=open`);
   const head = pulls.find((pr) => pr.head?.repo?.full_name === repo)?.head.sha;

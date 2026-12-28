@@ -6,7 +6,7 @@ description: How turno-browser does on a fixed set of browser tasks and what a p
 The scripts in `bench/browser` measure the browser server itself. All of them start the built `turno-browser-mcp` the way an agent does, over stdio, on a throwaway identity in a throwaway `HOME`, so they test the real server and never read or change your own profiles.
 
 ```sh
-git clone https://github.com/wimo-dev/turno && cd turno
+git clone https://github.com/wimo-dev/turno-browser && cd turno
 pnpm install && pnpm build
 # tasks and configurations
 pnpm bench:browser --list
@@ -107,7 +107,7 @@ The CLI gets only the tools that act on or read the page and its tabs. The bridg
 
 The run also reports the model's usage per task and a line per task with success, seconds, dollars and steps, and which tools it called. A run spends your subscription or API credit, so pick a few tasks and one round. The drivers never run in CI (when `CI` is set they say so and exit 0), and when a CLI is not installed or not logged in the suite says which and runs nothing. Wall time includes starting the CLI. Actions inside a `browser_batch` are not checked for the wrong element (the count covers the calls that name one).
 
-First baseline: Apple M3, 16 GB, macOS, Node 26.13, Chrome 158 headless, turno-browser 0.12.1, Claude Code 2.1.332 and Codex 0.153.2, 2026-11-29, one round each (raw output in [bench/results](https://github.com/wimo-dev/turno/tree/main/bench/results)). Success, seconds, dollars, steps:
+First baseline: Apple M3, 16 GB, macOS, Node 26.13, Chrome 158 headless, turno-browser 0.12.1, Claude Code 2.1.332 and Codex 0.153.2, 2026-11-29, one round each (raw output in [bench/results](https://github.com/wimo-dev/turno-browser/tree/main/bench/results)). Success, seconds, dollars, steps:
 
 | Task | Claude Code, `claude-haiku-5-5` | Codex, `gpt-5.6-luna` |
 |---|---|---|
@@ -119,7 +119,7 @@ First baseline: Apple M3, 16 GB, macOS, Node 26.13, Chrome 158 headless, turno-b
 
 No wrong-element actions in either. Claude Code read 27,000 to 87,000 input tokens per task, 73 to 93% of them from its cache, and wrote 220 to 890; Codex read 77,000 to 116,000 (59 to 91% cached) and wrote 160 to 430. Codex grouped actions in `browser_batch` twice. One round is a smoke test of the harness, not a comparison: use more rounds before reading a difference.
 
-Apple M3, 16 GB, macOS, Node 26.13, Chrome 157 headless, turno-browser 0.3.0, 2026-11-19, `default` against `settle-100`, five rounds (raw output in [2026-11-18-m3-16gb-browser-eval-settle.json](https://github.com/wimo-dev/turno/blob/main/bench/results/2026-11-18-m3-16gb-browser-eval-settle.json), whose name carries an earlier local date; its `startedAt` is in UTC). Medians, then the median of the paired differences with its 95% interval:
+Apple M3, 16 GB, macOS, Node 26.13, Chrome 157 headless, turno-browser 0.3.0, 2026-11-19, `default` against `settle-100`, five rounds (raw output in [2026-11-18-m3-16gb-browser-eval-settle.json](https://github.com/wimo-dev/turno-browser/blob/main/bench/results/2026-11-18-m3-16gb-browser-eval-settle.json), whose name carries an earlier local date; its `startedAt` is in UTC). Medians, then the median of the paired differences with its 95% interval:
 
 | Task | Calls | Tokens | Wall time, default | Wall time, `settle-100` | Difference |
 |---|---|---|---|---|---|
@@ -176,7 +176,7 @@ The calls that act return sooner, and a call that only reads takes about as long
 
 ## turno-browser 0.20.0 against 0.19.0
 
-The suite again, one release against the next: 0.19.0 installed from npm, and a build of commit `3bc9bf3c`, whose package code is the same as in 0.20.0. Both in the default configuration, three rounds, the two builds in turn with the order changing from one round to the next. Node 26.13.0, Chrome 159 headless, the same devbox, 2026-12-19. The 1-minute load average was 1.15 at the start and at most 6.2 as a task ended; the result file has it for every task run. The task times are medians of three runs, and the last row is the median of the three round totals (raw output in [2026-12-19-devbox-browser-0-20-0-vs-0-19-0.json](https://github.com/wimo-dev/turno/blob/main/bench/results/2026-12-19-devbox-browser-0-20-0-vs-0-19-0.json)).
+The suite again, one release against the next: 0.19.0 installed from npm, and a build of commit `3bc9bf3c`, whose package code is the same as in 0.20.0. Both in the default configuration, three rounds, the two builds in turn with the order changing from one round to the next. Node 26.13.0, Chrome 159 headless, the same devbox, 2026-12-19. The 1-minute load average was 1.15 at the start and at most 6.2 as a task ended; the result file has it for every task run. The task times are medians of three runs, and the last row is the median of the three round totals (raw output in [2026-12-19-devbox-browser-0-20-0-vs-0-19-0.json](https://github.com/wimo-dev/turno-browser/blob/main/bench/results/2026-12-19-devbox-browser-0-20-0-vs-0-19-0.json)).
 
 | Task | 0.19.0 | 0.20.0 |
 |---|---|---|
@@ -241,7 +241,7 @@ Five thousand cookies add about 10 ms to every call, most of it the read; the ch
 
 `pnpm bench:steps` measures what each step of an agent costs on the server side, apart from the time a model takes to decide: the tool list a client sends the model every turn (how many tools, the bytes and estimated tokens of their definitions), and per page the time of `browser_navigate`, of `browser_snapshot` (median of 3) and of `browser_take_screenshot` (median of 2), with the tokens of the snapshot the model gets against the snapshot as upstream Playwright writes it (`browser_read` with `full: true`). Then, for each humanize level (`--levels`, all four by default), the time of `browser_click` on a button that only changes the page (two buttons in turn, about 490 px apart), of `browser_click` on a button at least 1,500 px below the view of a freshly loaded page (after an untimed click at its top), and of `browser_type` with 14 and 60 characters into a text field, medians of `--rounds` calls (5 by default). These run on the local fixture pages; explicit levels apply there too, while `auto` resolves to no human-like input on `127.0.0.1`. `--public` adds example.com, a Wikipedia article, a GitHub repository, BBC News and Hacker News, and typing "browser automation" into Wikipedia's search box under the default level (never submitted). Public pages are third-party sites that see the visit, and their content changes, so their numbers hold for the day they were taken. Every part runs headless on a throwaway identity in a throwaway `HOME`; tokens are bytes / 4. With `--out`, the result file starts with the command, the commit, the machine, its load average and the start time in UTC.
 
-Apple M3, 16 GB, macOS, Node 26.13, Chrome 158 headless, turno-browser 0.13.0, 2026-11-29 (raw output in [bench/results](https://github.com/wimo-dev/turno/tree/main/bench/results)). The default tool list: 76 tools, 58,065 bytes, about 14,500 tokens of definitions. Per page, in ms and tokens:
+Apple M3, 16 GB, macOS, Node 26.13, Chrome 158 headless, turno-browser 0.13.0, 2026-11-29 (raw output in [bench/results](https://github.com/wimo-dev/turno-browser/tree/main/bench/results)). The default tool list: 76 tools, 58,065 bytes, about 14,500 tokens of definitions. Per page, in ms and tokens:
 
 | Page | Navigate | Snapshot | Snapshot tokens | Upstream tokens | Screenshot |
 |---|---|---|---|---|---|
@@ -261,7 +261,7 @@ Screenshots were 1200x765 PNGs. That run's result file predates the command, com
 | `full` | 1,567 | 3,098 | 10,082 |
 | `auto` (on `127.0.0.1`) | 275 | 100 | 77 |
 
-Input again on 2026-11-30, with the click below the view: `node bench/browser/steps.mjs --levels off,light,full --rounds 8`, Apple M3, 16 GB, macOS 27.2.1, Chrome 158 headless, a build of main after turno-browser 0.13.0 with unreleased fixes including [#216](https://github.com/wimo-dev/turno/pull/216), load average 2.6 at the start, medians of 8 calls, in ms ([2026-11-30-m3-16gb-browser-steps-humanize.json](https://github.com/wimo-dev/turno/blob/turno-browser%400.13.1/bench/results/2026-11-30-m3-16gb-browser-steps-humanize.json)):
+Input again on 2026-11-30, with the click below the view: `node bench/browser/steps.mjs --levels off,light,full --rounds 8`, Apple M3, 16 GB, macOS 27.2.1, Chrome 158 headless, a build of main after turno-browser 0.13.0 with unreleased fixes including [#216](https://github.com/wimo-dev/turno-browser/pull/216), load average 2.6 at the start, medians of 8 calls, in ms ([2026-11-30-m3-16gb-browser-steps-humanize.json](https://github.com/wimo-dev/turno-browser/blob/turno-browser%400.13.1/bench/results/2026-11-30-m3-16gb-browser-steps-humanize.json)):
 
 | Humanize | Click, about 490 px | Click 1,500 px below the view | Type 14 characters | Type 60 characters |
 |---|---|---|---|---|
@@ -283,7 +283,7 @@ Typing "browser automation" into Wikipedia's search box under `auto` took 265 ms
 
 The reference is the same installed Chrome started directly on the probe page, with no automation at all and a throwaway profile; `matches-plain-chrome` lists the fields that differ. Each check is `pass`, `info` (a fact, not a problem), `warn` (something a detector can see) or `fail` (a contradiction or a plain automation marker).
 
-In the run made for [#93](https://github.com/wimo-dev/turno/pull/93) (merged 2026-11-19, no result file in the repository), with the default configuration of that day, headed, every navigator, automation and protocol check passes and the fields match plain Chrome. The input checks warn, as expected for the stock tools: the cursor makes one move to the exact center of the target, the button is pressed and released within 2 ms, `slowly` types a key every 1 to 5 ms, plain typing arrives as one input event, and a click below the fold scrolls in one jump. Those are what human-like input changes; the `humanize-light` and `humanize-full` configurations state in `expect` which input checks they must turn into a pass, and the bench fails when they do not.
+In the run made for [#93](https://github.com/wimo-dev/turno-browser/pull/93) (merged 2026-11-19, no result file in the repository), with the default configuration of that day, headed, every navigator, automation and protocol check passes and the fields match plain Chrome. The input checks warn, as expected for the stock tools: the cursor makes one move to the exact center of the target, the button is pressed and released within 2 ms, `slowly` types a key every 1 to 5 ms, plain typing arrives as one input event, and a click below the fold scrolls in one jump. Those are what human-like input changes; the `humanize-light` and `humanize-full` configurations state in `expect` which input checks they must turn into a pass, and the bench fails when they do not.
 
 To catch a regression after a Patchright or Chrome update, keep a report and compare the next run with it; the exit code is 1 when a check got worse:
 
