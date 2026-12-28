@@ -15,14 +15,30 @@ const originalPage = `<title>cursor</title>
 #edge { position: absolute; right: 4px; top: 320px; width: 70px; height: 32px }</style>
 <input id="name" aria-label="Your name"><button id="go">Sign in</button><button id="edge">Help</button>
 <script>
-  const clicks = [];
+  const log = { clicks: 0, events: [], hosts: 0, visibility: [], animations: 0 };
+  // Kept in a data attribute: the observer below watches only children and style.
+  const save = () => {
+    const host = document.querySelector("turno-agent-cursor");
+    if (host) log.exposed = !!(log.exposed || host.shadowRoot || host.childNodes.length || host.textContent || window.__turnoAgentCursor || document.querySelector(".pill,.trace,.seg"));
+    document.body.dataset.log = JSON.stringify(log); };
   for (const id of ["go", "edge"]) {
     document.getElementById(id).addEventListener("click", (event) => {
-      clicks.push({ id: event.currentTarget.id, target: event.target.id, trusted: event.isTrusted,
+      if (id === "go") log.clicks++;
+      log.events.push({ id: event.currentTarget.id, target: event.target.id, trusted: event.isTrusted,
         x: event.clientX, y: event.clientY });
-      document.body.dataset.clicks = JSON.stringify(clicks);
+      save();
     });
   }
+  new MutationObserver((records) => {
+    for (const r of records) {
+      for (const n of r.addedNodes) if (n.nodeName === "TURNO-AGENT-CURSOR") log.hosts++;
+      if (r.type === "attributes" && r.target.nodeName === "TURNO-AGENT-CURSOR") log.visibility.push(r.target.style.visibility);
+    }
+    save();
+  }).observe(document.documentElement, { childList: true, attributes: true, attributeFilter: ["style"], subtree: true });
+  // The most animations the page's own script ever sees: the light's are not its to see.
+  setInterval(() => { const n = document.getAnimations().length; if (n > log.animations) { log.animations = n; save(); } }, 50);
+  save();
 </script>`;
 
 // Only print known event names from the driver. The unfiltered driver log includes launch
@@ -45,7 +61,7 @@ async function start(sb: Sandbox, running: StdioClientTransport[], rep: number, 
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [bin, "--identity", id, "--headless", "--presence", presence],
-    env: { ...sb.env, DEBUG: "pw:api,pw:browser", DEBUG_COLORS: "0" } as Record<string, string>,
+    env: { ...sb.env, DEBUG: "pw:api,pw:browser", DEBUG_COLORS: "0", TURNO_STROKE_PROBE: "1" } as Record<string, string>,
     cwd: sb.home,
     stderr: "pipe",
   });
@@ -53,6 +69,10 @@ async function start(sb: Sandbox, running: StdioClientTransport[], rep: number, 
   const stderr = transport.stderr;
   if (!stderr) throw new Error("The MCP driver's stderr is unavailable");
   createInterface({ input: stderr }).on("line", (line: string) => {
+    if (/^STROKE_INTERNAL (?:launch|call|settle) /u.test(line)) {
+      console.log(`PROBE_INTERNAL rep=${rep} presence=${presence} ${line.slice("STROKE_INTERNAL ".length)}`);
+      return;
+    }
     const match = /^(\S+) pw:(?:api|browser)\s+(.*)$/.exec(line);
     if (!match) return;
     const event = driverEvents.find(([message]) => match[2]?.startsWith(message));
@@ -91,18 +111,39 @@ type Evidence = {
   overlay: boolean;
 };
 
+// A trace can be gone by the time the tool returns. Capture the real final segment's DOM
+// rectangle at insertion, keyed by stroke count, without waiting for an animation.
+const WATCH_STROKES = `() => {
+  const p = window.__turnoAgentCursor;
+  if (!p) return false;
+  const segments = new Map();
+  window.__strokeProbeSegments = segments;
+  new MutationObserver((records) => {
+    for (const record of records) {
+      for (const trace of record.addedNodes) {
+        if (!trace.classList?.contains("trace")) continue;
+        const segment = trace.lastElementChild;
+        if (segment?.classList.contains("seg")) {
+          segments.set(p.strokes, segment.getBoundingClientRect().toJSON());
+        }
+      }
+    }
+  }).observe(p.shell, { childList: true });
+  return true;
+}`;
+
 function evidence(client: Client, selector: string | null) {
   return evaluate<Evidence>(client, `() => {
     const p = window.__turnoAgentCursor;
     const selector = ${JSON.stringify(selector)};
     const target = selector && document.querySelector(selector).getBoundingClientRect();
-    const segment = p?.shell.querySelector(".trace .seg:last-child")?.getBoundingClientRect();
+    const segment = window.__strokeProbeSegments?.get(p?.strokes);
     const x = segment && (segment.left + segment.right) / 2;
     const y = segment && (segment.top + segment.bottom) / 2;
     const rect = (r) => r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : null;
     return {
       strokes: p?.strokes ?? null,
-      clicks: JSON.parse(document.body.dataset.clicks || "[]"),
+      clicks: JSON.parse(document.body.dataset.log).events,
       scanEnd: p?.stroke?.boxes.at(-1) ?? null,
       target: rect(target),
       segment: rect(segment),
@@ -141,6 +182,7 @@ it.each([1, 2, 3, 4, 5])("measures visual and fast cursor strokes (repetition %i
         measure(step, () => call(client, name, args));
       await tool(visual, "visual.emulate", "browser_emulate_media", { reducedMotion: "no-preference" });
       await tool(visual, "visual.navigate", "browser_navigate", { url });
+      expect(await measure("visual.watch", () => evaluate<boolean>(visual, WATCH_STROKES))).toBe(true);
       await tool(visual, "visual.click.go", "browser_click", { element: "Sign in", target: "#go" });
       const go = await measure("visual.read.go", () => evidence(visual, "#go"));
       console.log(`PROBE_PAGE rep=${rep} at=visual.go ${JSON.stringify(go)}`);

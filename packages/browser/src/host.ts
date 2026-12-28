@@ -1507,6 +1507,9 @@ class SessionBackend extends EventEmitter implements ServerBackend {
         }
       }
       const launchMs = Math.round(performance.now() - launchStarted);
+      if (process.env.TURNO_STROKE_PROBE === "1") {
+        process.stderr.write(`STROKE_INTERNAL launch ${JSON.stringify({ engine: launched.engine, ms: launchMs })}\n`);
+      }
       // The policy the server started with, against the engine a flag or identity.json picked.
       const clash = policyEngineClash(launched.engine, this.host.policy);
       if (clash) {
@@ -2302,6 +2305,9 @@ class SessionBackend extends EventEmitter implements ServerBackend {
         state.expired = expired;
       },
     );
+    if (process.env.TURNO_STROKE_PROBE === "1") {
+      process.stderr.write(`STROKE_INTERNAL call ${JSON.stringify({ tool: name, ...clock.snapshot() })}\n`);
+    }
     return answered;
   }
 
@@ -3122,6 +3128,9 @@ class SessionBackend extends EventEmitter implements ServerBackend {
           installAdaptiveWait(
             tab,
             (report) => {
+              if (process.env.TURNO_STROKE_PROBE === "1") {
+                process.stderr.write(`STROKE_INTERNAL settle ${JSON.stringify(report)}\n`);
+              }
               const list = waits.get(tab.page);
               if (list) list.push(report);
               else waits.set(tab.page, [report]);
