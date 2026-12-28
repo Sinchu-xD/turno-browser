@@ -17,6 +17,8 @@ export interface PeerOptions {
 /** portOwner's options: a pid to check first, such as the one mcpd reports. */
 export interface PortOwnerOptions extends PeerOptions {
   pid?: number;
+  /** How long lsof may take before turno gives up on it (default 3 s). */
+  lsofTimeoutMs?: number;
 }
 
 /** One row of /proc/net/tcp or tcp6. */
@@ -145,6 +147,12 @@ export interface PortOwner {
   pid?: number;
   uid?: number;
   command?: string;
+  /**
+   * Why nothing could name the owner, as a clause for messages ("lsof did not answer within
+   * 3 s"). Set only on an owner turno knows nothing about, so callers can say turno cannot tell
+   * instead of calling it another user's.
+   */
+  unknown?: string;
 }
 
 /** Whether something accepts TCP connections on 127.0.0.1:`port`, the address mcpd binds. */
@@ -181,17 +189,41 @@ interface NetstatRow {
 
 /**
  * Parse macOS `netstat -anv -p tcp`. Unlike lsof, it lists the sockets of every user with the
- * owning pid, so a port held by another user is seen. Recent releases print `name:pid` (the
- * name may contain spaces) before the 5-digit state column; older ones print a bare pid after
- * the two buffer sizes.
+ * owning pid, so a port held by another user is seen. The columns past `(state)` differ by
+ * release, so the header says where the pid is:
+ * - older releases: `rhiwat shiwat pid epid state options`, options as 0x hex;
+ * - macOS 14 and 15: `rxbytes txbytes rhiwat shiwat pid epid state options`;
+ * - macOS 26: `rxbytes txbytes rhiwat shiwat process:pid state options` (the name may contain
+ *   spaces and colons, so the pid is the last `:<digits>` past the state column).
+ * The pid is never read from a fixed place: in the newer layouts the older pid's place holds a
+ * buffer size (often 131072). Without a header, only a `name:pid` field or the older layout's
+ * 0x options say where it is; otherwise the row gets no pid, and portOwner asks lsof instead.
  */
 export function parseNetstat(stdout: string): NetstatRow[] {
   const rows: NetstatRow[] = [];
-  for (const line of stdout.split("\n")) {
+  const lines = stdout.split("\n");
+  const header = lines.find((l) => l.includes("(state)"));
+  const columns = header
+    ? header
+        .slice(header.indexOf("(state)") + "(state)".length)
+        .trim()
+        .split(/\s+/)
+    : [];
+  const named = columns.includes("process:pid");
+  const pidColumn = columns.indexOf("pid");
+  for (const line of lines) {
     const f = line.trim().split(/\s+/);
     if (!/^tcp[46]*$/.test(f[0] ?? "") || f.length < 6) continue;
-    const named = /:(\d+)\s+[0-9a-f]{5}\s+[0-9a-f]{8}\s/.exec(line);
-    const pid = named ? Number(named[1]) : Number(f[8]);
+    const rest = f.slice(6);
+    const colonPid = rest
+      .map((x) => /:(\d+)$/.exec(x)?.[1])
+      .filter((x) => x !== undefined)
+      .pop();
+    let pid = Number.NaN;
+    if (named) pid = Number(colonPid);
+    else if (pidColumn >= 0) pid = Number(rest[pidColumn]);
+    else if (!header && colonPid !== undefined) pid = Number(colonPid);
+    else if (!header && /\s0x[0-9a-f]+/i.test(line)) pid = Number(f[8]);
     rows.push({
       local: f[3] ?? "",
       foreign: f[4] ?? "",
@@ -288,23 +320,32 @@ export async function portOwner(port: number, opts: PortOwnerOptions = {}): Prom
     });
     if (row?.pid !== undefined) return processOwner(row.pid, env);
   }
-  const lsof = async (args: string[]): Promise<PortOwner | undefined> => {
+  const lsofTimeoutMs = opts.lsofTimeoutMs ?? 3000;
+  const bin = platform === "darwin" ? MACOS_LSOF : "lsof";
+  const lsof = async (args: string[]): Promise<{ owner: PortOwner } | { reason: string }> => {
     try {
-      const bin = platform === "darwin" ? MACOS_LSOF : "lsof";
       const { stdout } = await run(bin, ["-nP", ...args, `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpcu"], {
-        timeout: 3000,
+        timeout: lsofTimeoutMs,
         env,
       });
-      return parseLsof(stdout);
-    } catch {
-      return undefined; // lsof exits 1 when it finds nothing; also missing or too slow
+      const owner = parseLsof(stdout);
+      return owner ? { owner } : { reason: `${bin} lists no listener on it` };
+    } catch (err) {
+      const e = err as { code?: string | number; killed?: boolean; stdout?: string; message?: string };
+      if (e.code === "ENOENT") return { reason: `${bin} is not installed or not on PATH` };
+      if (e.killed) return { reason: `${bin} did not answer within ${lsofTimeoutMs / 1000} s` };
+      // lsof exits 1 when it finds nothing.
+      if (e.code === 1 && !e.stdout?.trim()) return { reason: `${bin} lists no listener on it` };
+      return { reason: `${bin} failed (${e.code ?? e.message})` };
     }
   };
   if (opts.pid !== undefined) {
     const own = await lsof(["-a", "-p", String(opts.pid)]);
-    if (own) return own;
+    if ("owner" in own) return own.owner;
   }
-  return (await lsof([])) ?? {};
+  const any = await lsof([]);
+  if ("owner" in any) return any.owner;
+  return { unknown: platform === "darwin" ? `netstat names no pid for it and ${any.reason}` : any.reason };
 }
 
 /** "node (pid 123, uid 501)" for messages. */
