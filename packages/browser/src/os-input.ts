@@ -23,6 +23,9 @@ export function osInputEnabled(settings: IdentitySettings | undefined, env: Node
 }
 
 type Display = Pick<VirtualDisplay, "display" | "xauthority">;
+// All tabs of the browser share this display, even when their helpers differ.
+const needsRecovery = new WeakSet<Display>();
+
 interface Options {
   display: Display;
   helper?: () => NativeHelper;
@@ -77,8 +80,11 @@ function connect(path: string, display: Display) {
   const lines = createInterface({ input: child.stdout });
   let id = 0;
   let stopped = false;
+  const held = new Set<Button>();
+  let posting = false;
   let pending: { resolve: (result: Record<string, unknown>) => void; reject: (e: Error) => void } | undefined;
   const exit = () => {
+    if (!stopped && (posting || held.size)) needsRecovery.add(display);
     stopped = true;
     pending?.reject(new Exited(true));
   };
@@ -120,8 +126,18 @@ function connect(path: string, display: Display) {
       pending = undefined;
     }
   }
+  async function recover() {
+    if (!needsRecovery.has(display)) return;
+    await request("recover");
+    needsRecovery.delete(display);
+    held.clear();
+  }
+  async function release() {
+    await request("releaseAll");
+    held.clear();
+  }
   return {
-    async hello(recover: boolean) {
+    async hello() {
       const result = await request("hello");
       // The X11 backend returns its platform and display. The record backend reports "record".
       if (
@@ -130,7 +146,7 @@ function connect(path: string, display: Display) {
         (result.backend && result.backend !== "x11")
       )
         throw new InputError("INPUT_REFUSED", "turno-input did not open the requested X11 display");
-      if (recover) await request("recover");
+      await recover();
       await request("watch", { on: true });
     },
     async post(events: OsEvent[]) {
@@ -138,13 +154,26 @@ function connect(path: string, display: Display) {
         (ms, e) => ms + (e.type === "sleep" ? e.ms : e.type === "char" ? (e.holdMs ?? 0) : 0),
         0,
       );
-      const result = await request("post", { events, waitMs: 500 }, duration + 500);
-      if (result?.posted !== events.length) throw new InputError("INPUT_HELPER", "Incomplete turno-input post");
+      await recover();
+      posting = true;
+      try {
+        const result = await request("post", { events, waitMs: 500 }, duration + 500);
+        if (result?.posted !== events.length) throw new InputError("INPUT_HELPER", "Incomplete turno-input post");
+        for (const event of events) {
+          if (event.type === "down") held.add(event.button);
+          if (event.type === "up") held.delete(event.button);
+        }
+      } finally {
+        posting = false;
+      }
+    },
+    async cancelDrag() {
+      if (held.size && !stopped) await release();
     },
     async close() {
       if (stopped) return;
       try {
-        await request("releaseAll");
+        await release();
       } finally {
         child.stdin.end();
       }
@@ -211,7 +240,6 @@ export class OsPlayer implements InputPlayer {
   private readonly cdp: InputPlayer;
   private client?: ReturnType<typeof connect>;
   private restarted = false;
-  private recover = false;
   private disabled = false;
   private session?: CDPSession;
   private world?: { document: string; contextId: number };
@@ -247,8 +275,7 @@ export class OsPlayer implements InputPlayer {
         }
         this.client = connect(helper.path, this.options.display);
         try {
-          await this.client.hello(this.recover);
-          this.recover = false;
+          await this.client.hello();
         } catch (e) {
           await this.client.close().catch(() => {});
           this.client = undefined;
@@ -259,7 +286,6 @@ export class OsPlayer implements InputPlayer {
         // The helper took the post and then exited: some of its events may already be on the
         // display. Playing them again, here or through CDP, could click or type twice, so this
         // action fails. The next one starts a new helper, or uses CDP if this was the second exit.
-        if (e instanceof Exited) this.recover = true;
         if (e instanceof Exited && e.sent) {
           this.client = undefined;
           if (this.restarted) {
@@ -363,7 +389,13 @@ export class OsPlayer implements InputPlayer {
 
   async move(x: number, y: number) {
     if (this.disabled) return this.cdp.move(x, y);
-    await this.post([this.position(x, y)], () => this.cdp.move(x, y));
+    try {
+      await this.post([this.position(x, y)], () => this.cdp.move(x, y));
+    } catch (error) {
+      // A coordinate drag stops here on an invalid point, before the caller reaches up().
+      await this.client?.cancelDrag();
+      throw error;
+    }
   }
 
   async click(x: number, y: number, options: Parameters<InputPlayer["click"]>[2] = {}) {

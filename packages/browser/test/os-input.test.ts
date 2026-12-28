@@ -93,7 +93,7 @@ require("node:readline").createInterface({input: process.stdin}).on("line", line
 });
 `;
 
-function setup(mode = "") {
+function setup(mode = "", display = { display: ":42", xauthority: join(sb.home, "auth") }) {
   const path = sb.write("helper", fake, 0o755);
   sb.write("mode", mode);
   const requests = () =>
@@ -135,7 +135,7 @@ function setup(mode = "") {
   const log = vi.fn();
   const takenOver = vi.fn();
   const player = new OsPlayer(page, {
-    display: { display: ":42", xauthority: join(sb.home, "auth") },
+    display,
     helper: () => ({ state: "ok", target: "linux-x64", path, version: "1", sha256: "test" }),
     log,
     takenOver,
@@ -277,6 +277,45 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     expect(keyboard.press).not.toHaveBeenCalled();
     expect(keyboard.insertText).not.toHaveBeenCalled();
     expect(log).not.toHaveBeenCalled();
+  });
+
+  it("recovers held input before a different tab uses the same display", async () => {
+    const display = { display: ":42", xauthority: join(sb.home, "auth") };
+    const first = setup("once", display);
+    try {
+      await expect(first.view.keyboard.type("a")).rejects.toMatchObject({ code: "INPUT_HELPER" });
+      const next = setup("", display);
+      try {
+        await next.view.keyboard.type("b");
+      } finally {
+        await next.player.close();
+      }
+      expect(next.requests().map((r) => r.op)).toEqual([
+        "hello",
+        "watch",
+        "post",
+        "hello",
+        "recover",
+        "watch",
+        "post",
+        "releaseAll",
+      ]);
+    } finally {
+      await first.player.close();
+    }
+  });
+
+  it("releases the drag button if a move leaves the visible area", async () => {
+    const { player, requests } = setup();
+    try {
+      await player.prepare();
+      await player.move(60, 70);
+      await player.down();
+      await expect(player.move(60, -1)).rejects.toMatchObject({ code: "INPUT_REFUSED" });
+      expect(requests().at(-1).op).toBe("releaseAll");
+    } finally {
+      await player.close();
+    }
   });
 
   it("starts a new helper when one exits before any input", async () => {
