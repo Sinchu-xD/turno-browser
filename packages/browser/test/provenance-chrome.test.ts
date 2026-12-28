@@ -134,15 +134,36 @@ async function calls(provenance: "on" | "off" | "none", at: Sites, server = bin)
   return out;
 }
 
-/** The file name upstream gives a saved snapshot: the one part of a result that differs on every run. */
-const SNAPSHOT_FILE = /page-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z\.yml/g;
+/**
+ * The line upstream writes for a snapshot it saved to a file, whose name has the time: the one part
+ * of a result that differs on every run. Only that whole line, in a text item, is set aside.
+ */
+const SNAPSHOT_LINK = /^- \[Snapshot\]\(\.playwright-mcp\/page-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z\.yml\)$/gm;
 
-/** That `a` and `b`, serialized whole, differ in their snapshot file names at most. */
+/** That `a` and `b`, serialized whole, differ in their snapshot link lines at most. */
 function expectSame(a: Result[], b: Result[]) {
-  const [x, y] = [JSON.stringify(a), JSON.stringify(b)];
-  expect(x).not.toContain("[masked:");
-  expect(x.match(SNAPSHOT_FILE)?.length).toBeGreaterThan(0);
-  expect(x.split(SNAPSHOT_FILE)).toEqual(y.split(SNAPSHOT_FILE));
+  let links = 0;
+  const serialized = (results: Result[]) =>
+    JSON.stringify(
+      results.map((r) => ({
+        ...r,
+        content: r.content.map((c) =>
+          c.type === "text" && c.text !== undefined
+            ? {
+                ...c,
+                text: c.text.replace(SNAPSHOT_LINK, () => {
+                  links++;
+                  return "- [Snapshot](<saved snapshot>)";
+                }),
+              }
+            : c,
+        ),
+      })),
+    );
+  const [x, y] = [serialized(a), serialized(b)];
+  expect(JSON.stringify(a)).not.toContain("[masked:");
+  expect(links).toBeGreaterThan(0);
+  expect(x).toBe(y);
 }
 
 /** The commit a reference build was made from, checked to be clean and built after it. */

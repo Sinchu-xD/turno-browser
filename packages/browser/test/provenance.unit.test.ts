@@ -62,9 +62,9 @@ describe("hostsIn", () => {
     expect(hosts("see bücher.example today")).toEqual(["xn--bcher-kva.example"]);
     expect(hosts("https://BÜCHER.example:8443/path")).toEqual(["xn--bcher-kva.example:8443"]);
     expect(hosts("go to a.test. Then https://b.test./x")).toEqual(["a.test", "b.test:443"]);
-    // A data, script or blob address gives nothing; an address quoted inside a script is a token of its own.
+    // A data or script address gives nothing; a token that holds `scheme://` gives that authority.
     expect(hosts("data:text/plain,foo.example javascript:location='https://x.test' blob:https://a.example/id")).toEqual(
-      ["x.test:443"],
+      ["a.example:443", "x.test:443"],
     );
   });
 
@@ -94,8 +94,7 @@ describe("hostsIn", () => {
     ]);
     expect(read("custom://good.example/?next=query.test")).toEqual(["good.example"]);
     expect(read("app+x://good.example:9000/#frag.test")).toEqual(["good.example:9000"]);
-    // Not `scheme://` at its start: in doubt, nothing.
-    expect(read("view-source:https://h.test/?q=query.test")).toEqual([]);
+    expect(read("view-source:https://h.test/?q=query.test")).toEqual(["h.test:443"]);
   });
 
   it("reads no relative reference, query or fragment for a name, whatever the scheme's length", () => {
@@ -112,6 +111,36 @@ describe("hostsIn", () => {
     const l = new ProvenanceLedger();
     l.saw(S, new Redactor().text("?next=query.test#frag.test (https://good.example/a(b)?next=query.test)"));
     expect(l.check(S, ["https://query.test/", "https://frag.test/"], none)).toEqual([]);
+  });
+
+  it("reads nothing inside an address, parentheses included, on redacted text and a fresh ledger", () => {
+    const urls = [
+      "https://good.example/?next=(query.test)#(frag.test)",
+      "https://good.example/a(path.test)/b",
+      "https://good.example/?next=a(b)query.test",
+      "**https://good.example/a**",
+      `(https://good.example/${"p".repeat(300)}?next=query.test)`,
+    ];
+    for (const url of urls) {
+      const text = new Redactor().text(url);
+      expect([...hostsIn(text)]).toEqual(["good.example:443"]);
+      const l = new ProvenanceLedger();
+      l.saw(S, text);
+      const opens = ["https://query.test/", "https://frag.test/", "https://path.test/", "https://good.example/"];
+      expect(l.check(S, opens, none)).toEqual([{ origin: "https://good.example", fromContent: true }]);
+    }
+  });
+
+  it("reads a host name before a long path, and keeps the port a // reference gives", () => {
+    const read = (text: string) => [...hostsIn(new Redactor().text(text))];
+    expect(read(`good.example/${"a".repeat(300)}`)).toEqual(["good.example"]);
+    expect(read("(good.example)")).toEqual(["good.example"]);
+    expect(read("good.example?q=1")).toEqual([]);
+    expect(read("//good.example:80/")).toEqual(["good.example:80"]);
+    const l = new ProvenanceLedger();
+    l.saw(S, new Redactor().text("//good.example:80/"));
+    expect(l.check(S, ["https://good.example/"], none)).toEqual([]);
+    expect(l.check(S, ["http://good.example/"], none)).toEqual([{ origin: "http://good.example", fromContent: true }]);
   });
 
   it("keeps an IPv6 address's brackets, and reads a long text of discarded addresses in one walk", () => {

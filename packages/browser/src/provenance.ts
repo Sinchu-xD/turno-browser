@@ -12,9 +12,9 @@
  * URL's path, query, fragment or user name:
  *
  * - Content (observation): the hosts the session's results named, read from the result as it
- *   leaves (after the redactor), token by token: the authority of a token that starts with
- *   `scheme://` or `//`, or a token that is a host name (with a port, or a path after it). Any
- *   other token gives nothing. A bare name with no port names that host on any port.
+ *   leaves (after the redactor), token by token: the authority of a token that holds
+ *   `scheme://` or starts with `//`, or a token that is a host name (with a port, or a path after
+ *   it). Any other token gives nothing. A bare name with no port names that host on any port.
  * - Opened (trust): the hosts the session sent the browser to by address with no warning. Only
  *   an explicit open adds trust: where a tab lands after a redirect or a click does not.
  * - Sent: every host the session sent the browser to by address, warned or not: a page that
@@ -128,20 +128,22 @@ function bareKey(name: string, port: string | undefined): string | undefined {
   return n > 0 && n < 65536 ? `${normal}:${n}` : undefined;
 }
 
-// The text is read token by token: a token ends at whitespace, a quote, a bracket or an angle
-// bracket. A token that is only a host name (and a port) counts; one that starts with
-// `scheme://` or `//` gives its authority; any other token gives nothing, so a query, a fragment
-// or a relative reference is never read for a name.
-const SEPARATORS = new Set([..."\"'`()[]{}<>"]);
+// The text is read token by token: a token ends at whitespace, a quote or an angle bracket.
+// With its outer wrappers trimmed, a token that holds `scheme://` or starts with `//` gives that
+// authority and nothing else of it; any other token gives a host name only when it is one (with a
+// port, and a path after it or not). A query, a fragment or a relative reference gives nothing.
+const SEPARATORS = new Set([..."\"'`<>"]);
 const WEB = new Set(["http", "https", "ws", "wss"]);
-// Punctuation a sentence puts around a token.
-const LEADING = /^[*_]+/u;
+// What wraps a token: an opening parenthesis or bracket, or emphasis, before it; a sentence's
+// punctuation and the closing ones after it.
+const LEADING = "([*_";
 const TRAILING = /[.,;:!?)}*_]+$/u;
+const TRAILING_ALL = /[.,;:!?)\]}*_]+$/u;
 // A whole token that is a host: labels of letters, digits and marks, the last starting with a
 // letter, an IPv4 address or localhost, with a final dot or a port or neither.
 const HOST_TOKEN =
   /^((?:[\p{L}\p{N}\p{M}](?:[\p{L}\p{N}\p{M}-]{0,61}[\p{L}\p{N}\p{M}])?\.){1,126}\p{L}(?:[\p{L}\p{N}\p{M}-]{0,61}[\p{L}\p{N}\p{M}])?|(?:\d{1,3}\.){3}\d{1,3}|localhost)\.?(?::(\d{1,5}))?$/iu;
-/** Most characters of a token read as a host name, or of an authority; a longer one gives none. */
+/** Most characters of a host name read before its path, or of an authority; a longer one gives none. */
 const TOKEN_CAP = 300;
 const AUTHORITY_CAP = 600;
 
@@ -157,26 +159,33 @@ function schemeChar(c: number): boolean {
   return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 43 || c === 46 || c === 45;
 }
 
+function letter(c: number): boolean {
+  return (c >= 97 && c <= 122) || (c >= 65 && c <= 90);
+}
+
 /**
- * The host key of an authority: tried whole, then without a sentence's punctuation after it. Of a
- * web address, `name:port`; of another scheme's or a `//` reference's, the name, with the port when
- * it gives one.
+ * The host key of an authority: tried whole, then without the punctuation or closing wrappers
+ * after it. Of a web address, `name:port`; of another scheme's or a `//` reference's, the name,
+ * with the port it gives (80 included).
  */
 function authorityKey(scheme: string, authority: string): string | undefined {
   if (!authority || authority.length > AUTHORITY_CAP) return undefined;
   const web = WEB.has(scheme);
-  const bare = authority.replace(TRAILING, "");
-  for (const candidate of bare === authority ? [authority] : [authority, bare]) {
+  const candidates = new Set([authority, authority.replace(TRAILING, ""), authority.replace(TRAILING_ALL, "")]);
+  for (const candidate of candidates) {
     let url: URL;
+    let port: string;
     try {
       url = new URL(`${web ? scheme : "http"}://${candidate}/`);
+      // A scheme with no default port keeps the one given.
+      port = web ? url.port : new URL(`turno-host://${candidate}/`).port;
     } catch {
       continue;
     }
     const name = normalName(url.hostname);
     if (!name) continue;
     if (web) return urlKey(url);
-    return url.port ? `${name}:${url.port}` : name;
+    return port ? `${name}:${port}` : name;
   }
   return undefined;
 }
@@ -190,28 +199,35 @@ function authorityAt(text: string, from: number, end: number): string {
 
 /** The host key of the token from `start` to `end`, or undefined. */
 function tokenKey(text: string, start: number, end: number): string | undefined {
-  // `scheme://`, a scheme of any length, read once.
-  let k = start;
-  const first = text.charCodeAt(k);
-  if ((first >= 97 && first <= 122) || (first >= 65 && first <= 90)) {
-    while (k < end && schemeChar(text.charCodeAt(k))) k++;
-    if (text.startsWith("://", k) && k + 3 <= end)
-      return authorityKey(text.slice(start, k).toLowerCase(), authorityAt(text, k + 3, end));
+  let s = start;
+  while (s < end && LEADING.includes(text[s]!)) s++;
+  if (text.startsWith("//", s)) return authorityKey("", authorityAt(text, s + 2, end));
+  // The first `://` of the token, and the scheme before it: the rest of the token is not read.
+  for (let i = s; i + 3 <= end; i++) {
+    if (text.charCodeAt(i) !== 58 || text.charCodeAt(i + 1) !== 47 || text.charCodeAt(i + 2) !== 47) continue;
+    let k = i;
+    while (k > s && schemeChar(text.charCodeAt(k - 1))) k--;
+    while (k < i && !letter(text.charCodeAt(k))) k++;
+    if (k === i) return undefined;
+    // Only a short scheme can be a web one: a longer one is not copied.
+    const scheme = i - k <= 5 ? text.slice(k, i).toLowerCase() : "";
+    return authorityKey(scheme, authorityAt(text, i + 3, end));
   }
-  if (text.startsWith("//", start)) return authorityKey("", authorityAt(text, start + 2, end));
-  if (end - start > TOKEN_CAP) return undefined;
-  const token = text.slice(start, end).replace(LEADING, "").replace(TRAILING, "");
-  // A host name, or one followed by a path (`localhost:9123/c`): the part before the first slash.
-  const slash = token.indexOf("/");
-  const head = slash < 0 ? token : token.slice(0, slash);
-  const m = head ? HOST_TOKEN.exec(head) : null;
+  // A host name, alone or before a path: the part before the first slash, bounded.
+  let h = s;
+  while (h < end && text[h] !== "/" && h - s <= TOKEN_CAP) h++;
+  if (h === s || h - s > TOKEN_CAP) return undefined;
+  let head = text.slice(s, h);
+  if (h === end) head = head.replace(TRAILING_ALL, "");
+  if (/[?#=&@]/u.test(head)) return undefined;
+  const m = HOST_TOKEN.exec(head);
   return m ? bareKey(m[1]!, m[2]) : undefined;
 }
 
 /**
  * The host keys a text names, at most `limit`, token by token (`tokenKey`): the authority of an
  * address, and a host name that stands alone. A user name, path, query or fragment is never read
- * as a name. The text is walked once, and a token is copied only when it is short.
+ * as a name. The text is walked once, and only a host name or an authority is copied.
  */
 export function* hostsIn(text: string, limit = PER_RESULT_CAP): Generator<string> {
   let given = 0;
@@ -221,19 +237,7 @@ export function* hostsIn(text: string, limit = PER_RESULT_CAP): Generator<string
     while (i < n && separates(text, i)) i++;
     if (i >= n) return;
     let j = i;
-    while (j < n) {
-      // An IPv6 address in brackets right after `//` belongs to the authority.
-      if (text[j] === "[" && j >= i + 2 && text[j - 1] === "/" && text[j - 2] === "/") {
-        let close = j + 1;
-        while (close < n && close - j <= 64 && text[close] !== "]") close++;
-        if (text[close] === "]" && close - j <= 64) {
-          j = close + 1;
-          continue;
-        }
-      }
-      if (separates(text, j)) break;
-      j++;
-    }
+    while (j < n && !separates(text, j)) j++;
     const key = tokenKey(text, i, j);
     if (key) {
       yield key;
