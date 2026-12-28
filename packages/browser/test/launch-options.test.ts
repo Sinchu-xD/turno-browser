@@ -287,7 +287,7 @@ describe("with the agent's browser opted out", () => {
     register({
       "browser-work": {
         command,
-        args: [...prefix, "--identity", "work", "--nearest=on", "--config", optOut()],
+        args: [...prefix, "--identity", "work", "--nearest=on", "--provenance", "on", "--config", optOut()],
       },
     });
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
