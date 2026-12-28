@@ -101,8 +101,11 @@ function normalName(hostname: string): string | undefined {
   const name = hostname.toLowerCase().replace(/\.$/, "");
   if (!name || name.length > 253) return undefined;
   if (name.startsWith("[")) return name;
-  // As the URL parser leaves it: ASCII, IDN labels as punycode.
-  return name.split(".").every((label) => label.length <= 63 && /^[a-z0-9_-]+$/u.test(label)) ? name : undefined;
+  // ASCII as the URL parser leaves it (IDN labels as punycode); no label ends with "_", which is
+  // emphasis around a word, not part of a name.
+  return name.split(".").every((label) => label.length <= 63 && /^[a-z0-9_-]*[a-z0-9-]$/u.test(label))
+    ? name
+    : undefined;
 }
 
 /** A URL's host key, `name:port` (the scheme's default port when it gives none), or undefined. */
@@ -198,9 +201,16 @@ function authorityAt(text: string, from: number, end: number): string {
 }
 
 /** The host key of the token from `start` to `end`, or undefined. */
-function tokenKey(text: string, start: number, end: number): string | undefined {
+function tokenKey(text: string, start: number, tokenEnd: number): string | undefined {
   let s = start;
-  while (s < end && LEADING.includes(text[s]!)) s++;
+  let end = tokenEnd;
+  let emphasis = "";
+  while (s < end && LEADING.includes(text[s]!)) {
+    if (text[s] === "*" || text[s] === "_") emphasis = text[s] + emphasis;
+    s++;
+  }
+  // Emphasis that opens a token closes it too: `__https://good.example__`.
+  if (emphasis && end - s > emphasis.length && text.startsWith(emphasis, end - emphasis.length)) end -= emphasis.length;
   if (text.startsWith("//", s)) return authorityKey("", authorityAt(text, s + 2, end));
   // The first `://` of the token, and the scheme before it: the rest of the token is not read.
   for (let i = s; i + 3 <= end; i++) {

@@ -407,13 +407,14 @@ What it checks:
 - the address of `browser_navigate`, and of `browser_tabs` with a new tab's URL; inside
   `browser_batch`, each such action as it runs (an action the batch does not reach is not
   checked);
-- page content: the hosts the results this session got named, read word by word from each
-  result as it leaves the server, after vault values are masked: the host and port of a word
-  that holds `scheme://` or starts with `//` (nothing else of that word is read), or a word that
-  is a host name (with a port, or a path after it). Other words, a query, a fragment or a
-  relative address among them, count for nothing. A bare name with no port counts for that host on any port. A host
-  the model sent the browser to before a page named it does not count as page content. Each such
-  host is named once;
+- page content: the host names that appear in the page text of the results this session got,
+  read word by word from each result as it leaves the server, after vault values are masked:
+  the host and port of the first address in a word that holds `scheme://` or starts with `//`
+  (nothing else of that word is read; it can be an address written inside a relative one, as in
+  `/go?next=https://example.net/`), or a word that is a host name (with a port, or a path after
+  it). Other words count for nothing. A
+  bare name with no port counts for that host on any port. A host the model sent the browser to
+  before a page named it does not count as page content. Each such host is named once;
 - a long query: more than 64 characters of query and fragment, to a host the session has not
   opened, the first address of a session included. It is said once per host for each length band
   (over 64, 256, 1024 and 4096 characters), so a longer address to the same host is said again.
@@ -430,8 +431,9 @@ What it does not check: a click on a link, scripts (`browser_evaluate`, `browser
 and the tools that take no address (`browser_capture`, `browser_save_page`, `browser_pdf_save`,
 `browser_network_request`, `browser_set_storage_state`).
 
-The server keeps host names and ports only, never page text or the rest of an address, for each
-session and up to a cap, and drops them when the session ends. With the setting off it keeps
+The server keeps only the host names and ports that appear in page text, those of addresses
+written inside another address included, and nothing else: no other page text and no other part
+of an address, for each session and up to a cap, and drops them when the session ends. With the setting off it keeps
 nothing and reads no result, and results are the same as without the option. It is off by
 default; `turno browser doctor` and `turno browser show <id>` say when a server has it on.
 

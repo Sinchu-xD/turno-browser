@@ -131,6 +131,30 @@ describe("hostsIn", () => {
     }
   });
 
+  it("takes emphasis off both ends of a token, and keeps no host label that ends with an underscore", () => {
+    for (const text of [
+      "__https://good.example__",
+      "**https://good.example**",
+      "_https://good.example_",
+      "*https://good.example*",
+    ]) {
+      const redacted = new Redactor().text(text);
+      expect([...hostsIn(redacted)]).toEqual(["good.example:443"]);
+      const l = new ProvenanceLedger();
+      l.saw(S, redacted);
+      expect(l.check(S, ["https://good.example/"], none)).toEqual([
+        { origin: "https://good.example", fromContent: true },
+      ]);
+    }
+    expect([...hostsIn("__good.example__ https://bad_.example/ //x_.example/")]).toEqual(["good.example"]);
+    // An address written inside a relative one's query is an address the page shows: its host counts.
+    expect([...hostsIn(new Redactor().text("/go?next=https://query.test/x"))]).toEqual(["query.test:443"]);
+    // In an absolute address, only the first authority is read.
+    expect([...hostsIn(new Redactor().text("https://good.example/?next=https://query.test/x"))]).toEqual([
+      "good.example:443",
+    ]);
+  });
+
   it("reads a host name before a long path, and keeps the port a // reference gives", () => {
     const read = (text: string) => [...hostsIn(new Redactor().text(text))];
     expect(read(`good.example/${"a".repeat(300)}`)).toEqual(["good.example"]);
