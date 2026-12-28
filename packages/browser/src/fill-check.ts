@@ -73,9 +73,9 @@ interface StepArg {
 
 /**
  * One check-then-act step, in the isolated world: nothing else of the page runs between the check
- * and the write, except the event handlers the write itself fires.
+ * and the write, except the event handlers the write itself fires. Exported for its unit tests.
  */
-function step(el: Element, a: StepArg): Step {
+export function step(el: Element, a: StepArg): Step {
   // This tool's own record, in the isolated world the page cannot reach: the fields it began to
   // write, and the field the page put in the place of one it took out.
   const key = Symbol.for("turno.fill");
