@@ -1,0 +1,310 @@
+import { spawn } from "node:child_process";
+import { dirname } from "node:path";
+import { createInterface } from "node:readline";
+import type { CDPSession, Page } from "patchright-core";
+import { settingEnv } from "./driver-patches/hook.js";
+import type { Point } from "./humanize.js";
+import { InputError, type InputPlayer, playwrightPlayer } from "./input-player.js";
+import { type NativeHelper, nativeHelper } from "./native.js";
+import type { IdentitySettings } from "./settings.js";
+import type { VirtualDisplay } from "./virtual-display.js";
+
+export function osInputEnabled(settings: IdentitySettings | undefined, env: NodeJS.ProcessEnv): boolean {
+  const value = env[settingEnv("--os-input")];
+  return value === undefined ? settings?.osInput === true : value === "on";
+}
+
+type Display = Pick<VirtualDisplay, "display" | "xauthority">;
+interface Options {
+  display: Display;
+  helper?: () => NativeHelper;
+  log: (line: string) => void;
+  takenOver?: (page: Page) => Promise<void>;
+}
+
+const KEYS = new Set([
+  "Enter",
+  "Tab",
+  "Escape",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Backspace",
+  "Delete",
+  "Space",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+]);
+type Button = "left" | "middle" | "right";
+type OsEvent =
+  | ({ type: "move" } & Point)
+  | { type: "down" | "up"; button: Button }
+  | { type: "wheel"; dx: number; dy: number }
+  | { type: "key"; key: string; down: boolean }
+  | { type: "char"; ch: string }
+  | { type: "sleep"; ms: number };
+
+class Exited extends InputError {
+  constructor() {
+    super("INPUT_HELPER", "turno-input exited");
+  }
+}
+
+/** One request at a time. Unsolicited notifications have no request id. */
+function connect(path: string, display: Display) {
+  const child = spawn(path, [], {
+    env: {
+      PATH: process.env.PATH,
+      DISPLAY: display.display,
+      XAUTHORITY: display.xauthority,
+      TURNO_INPUT_BACKEND: "x11",
+      TURNO_INPUT_LOCK_DIR: dirname(display.xauthority),
+    },
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const lines = createInterface({ input: child.stdout });
+  let id = 0;
+  let stopped = false;
+  let pending: { resolve: (result: Record<string, unknown>) => void; reject: (e: Error) => void } | undefined;
+  const exit = () => {
+    stopped = true;
+    pending?.reject(new Exited());
+  };
+  child.on("error", exit);
+  child.stdin.on("error", exit);
+  lines.on("close", exit);
+  lines.on("line", (line) => {
+    if (!pending) return;
+    try {
+      const reply = JSON.parse(line);
+      if (reply.event) return;
+      if (reply.id !== id || typeof reply.ok !== "boolean") throw Error();
+      if (reply.ok) pending.resolve(reply.result);
+      else pending.reject(InputError.fromReply(reply.code));
+    } catch {
+      pending.reject(new InputError("INPUT_HELPER", "Invalid turno-input response"));
+    }
+  });
+  async function request(op: string, args: object = {}) {
+    if (stopped) throw new Exited();
+    if (pending) throw new InputError("INPUT_BUSY", "turno-input is already playing input");
+    const timeout = setTimeout(() => child.kill("SIGKILL"), 10000);
+    try {
+      return await new Promise<Record<string, unknown>>((resolve, reject) => {
+        pending = { resolve, reject };
+        child.stdin.write(`${JSON.stringify({ id: ++id, op, ...args })}\n`);
+      });
+    } finally {
+      clearTimeout(timeout);
+      pending = undefined;
+    }
+  }
+  return {
+    async hello() {
+      const result = await request("hello");
+      // The X11 backend returns its platform and display. The record backend reports "record".
+      if (
+        result?.platform !== "linux" ||
+        result.display !== display.display ||
+        (result.backend && result.backend !== "x11")
+      )
+        throw new InputError("INPUT_REFUSED", "turno-input did not open the requested X11 display");
+      await request("watch", { on: true });
+    },
+    async post(events: OsEvent[]) {
+      const result = await request("post", { events, waitMs: 500 });
+      if (result?.posted !== events.length) throw new InputError("INPUT_HELPER", "Incomplete turno-input post");
+    },
+    async close() {
+      if (stopped) return;
+      try {
+        await request("releaseAll");
+      } finally {
+        child.stdin.end();
+      }
+    },
+  };
+}
+
+interface Metrics {
+  screenX: number;
+  screenY: number;
+  outerWidth: number;
+  outerHeight: number;
+  innerWidth: number;
+  innerHeight: number;
+  devicePixelRatio: number;
+  offsetLeft: number;
+  offsetTop: number;
+  scale: number;
+}
+
+export function screenPoint(m: Metrics, p: Point): Point {
+  // A right side panel reduces innerWidth without moving the content's left edge.
+  const d = m.devicePixelRatio;
+  return {
+    x: Math.round((m.screenX + (p.x - m.offsetLeft) * m.scale) * d),
+    y: Math.round((m.screenY + m.outerHeight - m.innerHeight + (p.y - m.offsetTop) * m.scale) * d),
+  };
+}
+
+const METRICS = `({screenX,screenY,outerWidth,outerHeight,innerWidth,innerHeight,devicePixelRatio,
+  offsetLeft:visualViewport?.offsetLeft ?? 0,offsetTop:visualViewport?.offsetTop ?? 0,scale:visualViewport?.scale ?? 1})`;
+const LISTEN = `void (globalThis.probe = new Promise(resolve=>{
+  const move = e => { clearTimeout(timer); resolve({x:e.clientX,y:e.clientY}); };
+  const timer = setTimeout(()=>{ removeEventListener("mousemove",move,true); resolve(null); },1000);
+  addEventListener("mousemove",move,{once:true,capture:true});
+}))`;
+
+const sleep = (ms = 0): OsEvent => ({ type: "sleep", ms: Math.max(0, Math.round(ms)) });
+
+/** Per-page transport, recovery budget and calibrated CSS-to-X11 transform. */
+export class OsPlayer implements InputPlayer {
+  private readonly cdp: InputPlayer;
+  private client?: ReturnType<typeof connect>;
+  private restarted = false;
+  private disabled = false;
+  private session?: CDPSession;
+  private mapping?: { key: string; metrics: Metrics; offset: Point };
+
+  constructor(
+    private readonly page: Page,
+    private readonly options: Options,
+  ) {
+    this.cdp = playwrightPlayer(page);
+    page.once(
+      "close",
+      () => void this.close().catch(() => options.log("turno-input could not release input on close")),
+    );
+  }
+
+  async close() {
+    this.disabled = true;
+    await this.session?.detach().catch(() => {});
+    await this.client?.close();
+    this.client = undefined;
+  }
+
+  private async post(events: OsEvent[], fallback: () => Promise<void>): Promise<void> {
+    if (this.disabled) return fallback();
+    try {
+      if (!this.client) {
+        const helper = (this.options.helper ?? nativeHelper)();
+        if (helper.state !== "ok") {
+          this.disabled = true;
+          this.options.log(`turno-input unavailable: ${helper.reason}; using CDP for this page`);
+          return fallback();
+        }
+        this.client = connect(helper.path, this.options.display);
+        try {
+          await this.client.hello();
+        } catch (e) {
+          await this.client.close().catch(() => {});
+          this.client = undefined;
+          throw e;
+        }
+      }
+      await this.client.post(events);
+    } catch (e) {
+      if (e instanceof Exited) {
+        this.client = undefined;
+        if (!this.restarted) {
+          this.restarted = true;
+          return this.post(events, fallback);
+        }
+        this.disabled = true;
+        this.options.log("turno-input exited twice; using CDP for this page");
+        return fallback();
+      }
+      if (e instanceof InputError && e.code === "INPUT_TAKEN_OVER") await this.options.takenOver?.(this.page);
+      if (e instanceof InputError && e.code === "INPUT_UNTYPABLE") return fallback();
+      throw e;
+    }
+  }
+
+  async prepare() {
+    if (this.disabled) return;
+    await this.page.bringToFront();
+    this.session ??= await this.page.context().newCDPSession(this.page);
+    const session = this.session;
+    const { bounds, windowId } = await session.send("Browser.getWindowForTarget");
+    const { frameTree } = await session.send("Page.getFrameTree");
+    const { executionContextId: contextId } = await session.send("Page.createIsolatedWorld", {
+      frameId: frameTree.frame.id,
+      worldName: "turno-input",
+    });
+    const evaluate = async (expression: string) => {
+      const { result, exceptionDetails } = await session.send("Runtime.evaluate", {
+        contextId,
+        expression,
+        returnByValue: true,
+        awaitPromise: true,
+      });
+      if (exceptionDetails) throw new InputError("INPUT_HELPER", "Could not read the viewport for turno-input");
+      return result.value;
+    };
+    const metrics: Metrics = await evaluate(METRICS);
+    const key = JSON.stringify([windowId, bounds, metrics]);
+    if (this.mapping?.key === key) return;
+    const center = { x: metrics.innerWidth / 2, y: metrics.innerHeight / 2 };
+    const probe = screenPoint(metrics, center);
+    await evaluate(LISTEN);
+    await this.post([{ type: "move", ...probe }], async () => {});
+    if (this.disabled) return;
+    const seen: Point | null = await evaluate("globalThis.probe");
+    if (!seen) throw new InputError("INPUT_HELPER", "No pointer event during turno-input calibration");
+    const measured = screenPoint(metrics, seen);
+    this.mapping = { key, metrics, offset: { x: probe.x - measured.x, y: probe.y - measured.y } };
+  }
+
+  private position(x: number, y: number): OsEvent {
+    if (!this.mapping) throw new InputError("INPUT_HELPER", "Missing turno-input calibration");
+    const { metrics, offset } = this.mapping;
+    const point = screenPoint(metrics, { x, y });
+    return { type: "move", x: point.x + offset.x, y: point.y + offset.y };
+  }
+
+  async move(x: number, y: number) {
+    if (this.disabled) return this.cdp.move(x, y);
+    await this.post([this.position(x, y)], () => this.cdp.move(x, y));
+  }
+
+  async click(x: number, y: number, options: Parameters<InputPlayer["click"]>[2] = {}) {
+    await this.prepare();
+    if (this.disabled) return this.cdp.click(x, y, options);
+    const { button = "left", clickCount = 1, delay } = options;
+    const events = [this.position(x, y)];
+    for (let i = 0; i < clickCount; i++) events.push({ type: "down", button }, sleep(delay), { type: "up", button });
+    await this.post(events, () => this.cdp.click(x, y, options));
+  }
+
+  async down(options: Parameters<InputPlayer["down"]>[0] = {}) {
+    await this.post([{ type: "down", button: options.button ?? "left" }], () => this.cdp.down(options));
+  }
+  async up(options: Parameters<InputPlayer["up"]>[0] = {}) {
+    await this.post([{ type: "up", button: options.button ?? "left" }], () => this.cdp.up(options));
+  }
+  async wheel(dx: number, dy: number) {
+    // planWheel splits a scroll into steps of about 100 CSS pixels.
+    const notches = (delta: number) => Math.sign(delta) * Math.round(Math.abs(delta) / 100);
+    await this.post([{ type: "wheel", dx: notches(dx), dy: notches(dy) }], () => this.cdp.wheel(dx, dy));
+  }
+
+  async press(key: string, options?: { delay?: number }) {
+    if (!KEYS.has(key) && [...key].length !== 1) return this.cdp.press(key, options);
+    if (!this.disabled) await this.page.bringToFront();
+    const events: OsEvent[] = KEYS.has(key)
+      ? [{ type: "key", key, down: true }, sleep(options?.delay), { type: "key", key, down: false }]
+      : [{ type: "char", ch: key }, sleep(options?.delay)];
+    await this.post(events, () => this.cdp.press(key, options));
+  }
+
+  async insertText(text: string) {
+    if (this.disabled) return this.cdp.insertText(text);
+    await this.page.bringToFront();
+    for (const ch of text) await this.post([{ type: "char", ch }], () => this.cdp.insertText(ch));
+  }
+}

@@ -27,6 +27,7 @@ import {
   readingPause,
   siteOf,
 } from "./humanize.js";
+import { type InputPlayer, InputError, playwrightPlayer } from "./input-player.js";
 import { readDetectedHealth } from "./health-detect.js";
 import { readChallenges, readLoggedSites } from "./reputation.js";
 import type { HealthCheck } from "./settings.js";
@@ -34,10 +35,7 @@ import type { UpstreamTool } from "./upstream.js";
 import { vaultHosts } from "./vault.js";
 
 /**
- * Human-like input, the playing half: plays the plans of `humanize.ts` on a page through
- * Playwright's own `page.mouse` and `page.keyboard`, so every event still goes through Chrome's
- * input pipeline (CDP `Input.*`, `isTrusted` events) and every action keeps Playwright's checks
- * (visible, stable, enabled, not covered).
+ * Plays the plans of humanize.ts through Playwright or the identity's input player.
  *
  * It works under the stock tools without changing them: `humanizeTools` gives each input tool
  * (click, hover, type, drag, select, fill form, press key and the coordinate tools) a view of
@@ -132,6 +130,7 @@ export function budgetWatched(id: string, env: NodeJS.ProcessEnv, health?: Healt
 }
 
 export interface HumanInputOptions {
+  player?: (page: Page) => InputPlayer;
   /** A stable name for the persona (the identity id); without it the seed or a random one. */
   persona?: string;
   /** Sites (host names) where `adaptive` starts at `full`. */
@@ -362,6 +361,18 @@ export function callHumanizeLevel(args: Record<string, unknown>): { level?: Huma
 export const pointerPlans = new WeakMap<Page["mouse"], { from: Point; box: Box }>();
 
 export class HumanInput {
+  private readonly makePlayer: (page: Page) => InputPlayer;
+  private readonly players = new WeakMap<Page, InputPlayer>();
+
+  private player(page: Page): InputPlayer {
+    let player = this.players.get(page);
+    if (!player) {
+      player = this.makePlayer(page);
+      this.players.set(page, player);
+    }
+    return player;
+  }
+
   readonly persona: Persona;
   private readonly rng: Rng;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -382,6 +393,7 @@ export class HumanInput {
     readonly settings: HumanizeSettings,
     options: HumanInputOptions = {},
   ) {
+    this.makePlayer = options.player ?? playwrightPlayer;
     const seed = settings.seed ?? randomInt(0, 2 ** 32);
     this.rng = new Rng(seed);
     this.persona = personaFor(settings.seed ?? (options.persona !== undefined ? hashSeed(options.persona) : seed));
@@ -474,7 +486,7 @@ export class HumanInput {
     await this.travel(page, point, Math.min(box.width, box.height), "full", undefined, box);
     const timing = clickTiming("full", this.rng);
     await this.sleep(timing.beforePress);
-    await page.mouse.click(point.x, point.y, { delay: timing.press });
+    await this.player(page).click(point.x, point.y, { delay: timing.press });
   }
 
   /** Moves the pointer along a planned path to `to`; straight there once `by` is spent. */
@@ -494,6 +506,8 @@ export class HumanInput {
       const vp = await this.viewport(page);
       from = { x: vp.width * this.rng.range(0.3, 0.7), y: vp.height * this.rng.range(0.3, 0.7) };
     }
+    const player = this.player(page);
+    if (player.prepare) await player.prepare();
     const steps = planMove(from, to, targetWidth, level, this.rng, this.persona);
     if (box && steps.length)
       pointerPlans.set(page.mouse, {
@@ -505,16 +519,16 @@ export class HumanInput {
     let at = 0;
     for (const step of steps) {
       if (by?.spent()) {
-        await page.mouse.move(to.x, to.y);
+        await player.move(to.x, to.y);
         break;
       }
       at += step.wait;
       await this.waitUntil(start, at, by);
       if (by?.spent()) {
-        await page.mouse.move(to.x, to.y);
+        await player.move(to.x, to.y);
         break;
       }
-      await page.mouse.move(step.x, step.y);
+      await player.move(step.x, step.y);
       this.pointers.set(page, { x: step.x, y: step.y });
     }
     this.pointers.set(page, to);
@@ -538,7 +552,7 @@ export class HumanInput {
         at += step.wait;
         await this.waitUntil(start, at, by);
         if (by.spent()) return;
-        await page.mouse.wheel(step.dx, step.dy);
+        await this.player(page).wheel(step.dx, step.dy);
       }
       // Chrome animates a wheel scroll for about 150 ms.
       await this.pause(200, by);
@@ -593,7 +607,8 @@ export class HumanInput {
       const point = pickPoint(box, this.rng);
       await this.travel(page, point, Math.min(box.width, box.height), level, by, box);
       return { point, box };
-    } catch {
+    } catch (error) {
+      if (error instanceof InputError) throw error;
       return undefined;
     }
   }
@@ -613,9 +628,9 @@ export class HumanInput {
       // The previous key's hold already took part of the gap.
       await this.sleep(Math.max(0, delays[i]! - held));
       held = hold;
-      if (ch === "\n") await page.keyboard.press("Enter", { delay: hold });
-      else if (onKeyboard(ch)) await page.keyboard.press(ch, { delay: hold });
-      else await page.keyboard.insertText(ch); // no key for it on the layout: like an IME commit
+      if (ch === "\n") await this.player(page).press("Enter", { delay: hold });
+      else if (onKeyboard(ch)) await this.player(page).press(ch, { delay: hold });
+      else await this.player(page).insertText(ch); // no key for it on the layout: like an IME commit
     }
   }
 
@@ -657,6 +672,29 @@ export class HumanInput {
     return found.length === 1 ? found[0] : undefined;
   }
 
+  /** Keep the locator checks, then press at the checked point on the virtual display. */
+  private async clickAt(
+    page: Page,
+    locator: Locator,
+    at: { point: Point; box: Box },
+    options: Record<string, unknown>,
+    twice = false,
+  ) {
+    const player = this.player(page);
+    if (!player.prepare || options.trial || options.modifiers) {
+      return twice ? locator.dblclick(options) : locator.click(options);
+    }
+    await locator.click({ ...options, trial: true });
+    const box = await locator.boundingBox({ timeout: PREPARE_TIMEOUT_MS });
+    if (!box) throw new Error("The click target is no longer visible");
+    const position = HumanInput.position(at);
+    await player.click(box.x + position.x, box.y + position.y, {
+      button: options.button as "left" | "right" | "middle" | undefined,
+      clickCount: twice ? 2 : (options.clickCount as number | undefined),
+      delay: options.delay as number,
+    });
+  }
+
   /**
    * Clicks into a field unless it has the focus, and says where its text goes:
    *
@@ -684,8 +722,13 @@ export class HumanInput {
     await this.sleep(timing.beforePress);
     let clicked = true;
     try {
-      await locator.click({ position: HumanInput.position(at), delay: timing.press, timeout: PREPARE_TIMEOUT_MS });
-    } catch {
+      await this.clickAt(page, locator, at, {
+        position: HumanInput.position(at),
+        delay: timing.press,
+        timeout: PREPARE_TIMEOUT_MS,
+      });
+    } catch (error) {
+      if (error instanceof InputError) throw error;
       clicked = false;
     }
     let attached = (await locator.count().catch(() => 0)) > 0;
@@ -772,7 +815,12 @@ export class HumanInput {
         if (!at) return await original.click(by.rest(options));
         const timing = clickTiming(l, this.rng);
         await this.pause(timing.beforePress, by);
-        await original.click(by.rest({ ...options, position: HumanInput.position(at), delay: timing.press }));
+        await this.clickAt(
+          page,
+          original,
+          at,
+          by.rest({ ...options, position: HumanInput.position(at), delay: timing.press }),
+        );
       },
       dblclick: async (options?: Options) => {
         const l = level();
@@ -782,7 +830,13 @@ export class HumanInput {
         if (!at) return await original.dblclick(by.rest(options));
         const timing = clickTiming(l, this.rng);
         await this.pause(timing.beforePress, by);
-        await original.dblclick(by.rest({ ...options, position: HumanInput.position(at), delay: timing.press }));
+        await this.clickAt(
+          page,
+          original,
+          at,
+          by.rest({ ...options, position: HumanInput.position(at), delay: timing.press }),
+          true,
+        );
       },
       hover: async (options?: Options) => {
         const l = this.levelFor(page, true);
@@ -816,11 +870,11 @@ export class HumanInput {
         const quick = this.budgeted(page, field.state);
         if (!field.state.empty) {
           // Typing over a selection replaces it, as fill does.
-          await page.keyboard.press("ControlOrMeta+a", { delay: keyHold(l, this.rng) });
-          if (value === "") return await page.keyboard.press("Backspace", { delay: keyHold(l, this.rng) });
+          await this.player(page).press("ControlOrMeta+a", { delay: keyHold(l, this.rng) });
+          if (value === "") return await this.player(page).press("Backspace", { delay: keyHold(l, this.rng) });
         }
         // In a plain search box, longer text is inserted at once, at the focus like a key would be.
-        if (quick && [...value].length > QUICK_TYPED) return await page.keyboard.insertText(value);
+        if (quick && [...value].length > QUICK_TYPED) return await this.player(page).insertText(value);
         await this.typeText(page, value, l, quick ? QUICK_PACE : 1);
       },
       pressSequentially: async (text: string, options?: Options) => {
@@ -838,7 +892,10 @@ export class HumanInput {
         const l = level();
         if (l === "off") return await original.press(key, options);
         await this.sleep(clickTiming(l, this.rng).beforePress);
-        await original.press(key, { ...options, delay: keyHold(l, this.rng) });
+        const pressOptions = { ...options, delay: keyHold(l, this.rng) };
+        if (this.makePlayer === playwrightPlayer) return await original.press(key, pressOptions);
+        await original.focus(options);
+        await this.player(page).press(key, pressOptions);
       },
       dragTo: async (target: Locator, options?: Options) => {
         const to = this.originals.get(target) ?? target;
@@ -848,7 +905,7 @@ export class HumanInput {
         if (!from) return await original.dragTo(to, options);
         const timing = clickTiming(l, this.rng);
         await this.sleep(timing.beforePress);
-        await page.mouse.down();
+        await this.player(page).down();
         let box: Box | null = null;
         try {
           await this.sleep(this.rng.range(80, 200));
@@ -857,7 +914,7 @@ export class HumanInput {
             await this.travel(page, pickPoint(box, this.rng), Math.min(box.width, box.height), l, undefined, box);
           await this.sleep(this.rng.range(60, 150));
         } finally {
-          await page.mouse.up();
+          await this.player(page).up();
         }
         if (!box) await original.dragTo(to, options);
       },
@@ -870,6 +927,14 @@ export class HumanInput {
   private wrapMouse(page: Page): Page["mouse"] {
     const mouse = page.mouse;
     return overlay(mouse, {
+      ...(this.makePlayer === playwrightPlayer
+        ? {}
+        : {
+            down: (options?: Parameters<InputPlayer["down"]>[0]) =>
+              (this.levelFor(page) === "off" ? mouse : this.player(page)).down(options),
+            up: (options?: Parameters<InputPlayer["up"]>[0]) =>
+              (this.levelFor(page) === "off" ? mouse : this.player(page)).up(options),
+          }),
       move: async (x: number, y: number, options?: { steps?: number }) => {
         const l = this.levelFor(page, true);
         if (l === "off") return await mouse.move(x, y, options);
@@ -881,16 +946,19 @@ export class HumanInput {
         await this.travel(page, { x, y }, 40, l);
         const timing = clickTiming(l, this.rng);
         await this.sleep(timing.beforePress);
-        await mouse.click(x, y, { ...options, delay: options?.delay ?? timing.press });
+        await this.player(page).click(x, y, { ...options, delay: options?.delay ?? timing.press });
       },
       wheel: async (dx: number, dy: number) => {
-        if (this.levelFor(page, true) !== "full") return await mouse.wheel(dx, dy);
+        const level = this.levelFor(page, true);
+        if (level === "off") return await mouse.wheel(dx, dy);
+        const player = this.player(page);
+        if (level !== "full") return await player.wheel(dx, dy);
         const start = this.now();
         let at = 0;
         for (const step of planWheel(dx, dy, this.rng)) {
           at += step.wait;
           await this.waitUntil(start, at);
-          await mouse.wheel(step.dx, step.dy);
+          await player.wheel(step.dx, step.dy);
         }
       },
     });
@@ -909,11 +977,11 @@ export class HumanInput {
             throw new Error(
               `Nothing was typed: "${key}" has no key on the keyboard, so it goes in as text, and ${focused === "the page" ? "no element" : focused} has the focus, which takes no text. Click a text field first, or use browser_type on it.`,
             );
-          return await keyboard.insertText(key);
+          return await (this.levelFor(page) === "off" ? keyboard : this.player(page)).insertText(key);
         }
         const l = this.levelFor(page);
         if (l === "off") return await keyboard.press(key, options);
-        await keyboard.press(key, { ...options, delay: options?.delay ?? keyHold(l, this.rng) });
+        await this.player(page).press(key, { ...options, delay: options?.delay ?? keyHold(l, this.rng) });
       },
       type: async (text: string, options?: { delay?: number }) => {
         const l = this.levelFor(page);

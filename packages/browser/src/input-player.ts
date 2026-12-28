@@ -1,0 +1,36 @@
+import type { Page } from "patchright-core";
+
+export type InputPlayer = Pick<Page["mouse"], "move" | "down" | "up" | "click" | "wheel"> &
+  Pick<Page["keyboard"], "press" | "insertText"> & {
+    /** Refresh the screen mapping before playing a pointer path. */
+    prepare?(): Promise<void>;
+  };
+
+export function playwrightPlayer(page: Page): InputPlayer {
+  return {
+    move: (...args) => page.mouse.move(...args),
+    down: (...args) => page.mouse.down(...args),
+    up: (...args) => page.mouse.up(...args),
+    click: (...args) => page.mouse.click(...args),
+    wheel: (...args) => page.mouse.wheel(...args),
+    press: (...args) => page.keyboard.press(...args),
+    insertText: (...args) => page.keyboard.insertText(...args),
+  };
+}
+
+const CODES = ["INPUT_REFUSED", "INPUT_BUSY", "INPUT_UNTYPABLE", "INPUT_TAKEN_OVER", "INPUT_HELPER"] as const;
+type InputCode = (typeof CODES)[number];
+
+export class InputError extends Error {
+  constructor(
+    readonly code: InputCode,
+    message: string,
+  ) {
+    super(message);
+  }
+
+  static fromReply(code: InputCode): InputError {
+    // The helper's message may quote text being typed.
+    return new InputError(CODES.includes(code) ? code : "INPUT_HELPER", "turno-input could not play the input");
+  }
+}
