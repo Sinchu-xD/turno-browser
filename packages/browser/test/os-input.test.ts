@@ -3,7 +3,7 @@ import { runInNewContext } from "node:vm";
 import { join } from "node:path";
 import type { Locator, Page } from "patchright-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HumanInput, humanizeTools } from "../src/human-input.js";
+import { HumanInput, humanizeTools, withHumanizeLevel } from "../src/human-input.js";
 import { OsPlayer, osInputEnabled, screenPoint } from "../src/os-input.js";
 import { writeIdentitySettings } from "../src/settings.js";
 import type { UpstreamTool } from "../src/upstream.js";
@@ -74,6 +74,7 @@ const mode = fs.readFileSync(dir + "/mode", "utf8");
 require("node:readline").createInterface({input: process.stdin}).on("line", line => {
   const {id, op, events} = JSON.parse(line);
   fs.appendFileSync(dir + "/requests", line + "\\n");
+  if (op === "recover" && mode === "die-recover") process.exit(1);
   if (op === "post" && mode === "once") {
     fs.writeFileSync(dir + "/mode", "");
     process.exit(1);
@@ -136,6 +137,7 @@ function setup(mode = "", display = { display: ":42", xauthority: join(sb.home, 
   const takenOver = vi.fn();
   const player = new OsPlayer(page, {
     display,
+    timeout: 120,
     helper: () => ({ state: "ok", target: "linux-x64", path, version: "1", sha256: "test" }),
     log,
     takenOver,
@@ -343,6 +345,155 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
       expect(mouse.up).toHaveBeenCalledOnce();
     } finally {
       await player.close();
+    }
+  });
+
+  it("keeps a curved path inside the top edge and lands on the original target", async () => {
+    const { player, page, requests } = setup();
+    const input = new HumanInput({ level: "light", seed: 2 }, { player: () => player, sleep: async () => {} });
+    const view = input.wrapTab({ page }).page;
+    try {
+      await view.mouse.move(230, 20);
+      await view.mouse.move(830, 20);
+      await view.mouse.click(230, 20);
+      const moves = requests()
+        .flatMap((r) => r.events ?? [])
+        .filter((e) => e.type === "move");
+      expect(Math.min(...moves.map((e) => e.y))).toBe(244);
+      expect(moves.at(-1)).toEqual({ type: "move", x: 484, y: 264 });
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("keeps intermediate steps on screen when the viewport is taller than Xvfb", async () => {
+    const { player, view, requests } = setup();
+    try {
+      await view.mouse.move(230, 420);
+      await view.mouse.move(830, 420);
+      await view.mouse.move(230, 420);
+      const moves = requests()
+        .flatMap((r) => r.events ?? [])
+        .filter((e) => e.type === "move");
+      expect(Math.max(...moves.map((e) => e.y))).toBe(1079);
+      expect(moves.at(-1)).toEqual({ type: "move", x: 484, y: 1064 });
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("queues stock mouse buttons and follows the preceding move across calls", async () => {
+    const { input, player, requests, page, mouse } = setup();
+    const context = { ensureTab: async () => ({ page }) };
+    const play = vi.spyOn(input, "play");
+    const run = async (name: string, action: (m: Page["mouse"]) => Promise<void>) => {
+      const tool = {
+        schema: { name },
+        handle: async (ctx: typeof context) => action((await ctx.ensureTab()).page.mouse),
+      };
+      const [wrapped] = humanizeTools([tool as unknown as UpstreamTool], input) as unknown as [typeof tool];
+      await wrapped.handle(context);
+    };
+    try {
+      await run("browser_mouse_move_xy", (m) => m.move(500, 300));
+      await run("browser_mouse_down", (m) => m.down());
+      await run("browser_mouse_move_xy", (m) => m.move(350, 200));
+      await run("browser_mouse_up", (m) => m.up());
+      expect(play).toHaveBeenCalledTimes(4);
+      expect(mouse.down).not.toHaveBeenCalled();
+      expect(mouse.up).not.toHaveBeenCalled();
+      const events = requests().flatMap((r) => r.events ?? []);
+      expect(events[events.findIndex((e) => e.type === "down") - 1]).toEqual({ type: "move", x: 1024, y: 824 });
+      expect(events.slice(-2)).toEqual([
+        { type: "move", x: 724, y: 624 },
+        { type: "up", button: "left" },
+      ]);
+      await withHumanizeLevel("off", () => run("browser_mouse_move_xy", (m) => m.move(100, 90)));
+      await run("browser_mouse_down", (m) => m.down());
+      await run("browser_mouse_up", (m) => m.up());
+      expect(mouse.down).toHaveBeenCalledOnce();
+      expect(mouse.up).toHaveBeenCalledOnce();
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("does not probe after the window changes during a drag", async () => {
+    const { player, view, bounds, requests } = setup();
+    try {
+      await view.mouse.move(500, 300);
+      await view.mouse.down();
+      bounds.width++;
+      await view.mouse.move(510, 305);
+      await view.mouse.up();
+      const events = requests().flatMap((r) => r.events ?? []);
+      const drag = events.slice(events.findIndex((e) => e.type === "down") + 1, -1);
+      expect(drag.every((e) => e.x > 990 && e.x < 1070)).toBe(true);
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("inserts control characters literally and keeps an intentional Enter", async () => {
+    const { player, view, requests, keyboard } = setup();
+    try {
+      await view.keyboard.type("a\tb\n");
+      await player.insertText("q\nr");
+      expect(keyboard.insertText.mock.calls.map((c) => c[0]).join("")).toBe("\tq\nr");
+      const events = requests().flatMap((r) => r.events ?? []);
+      expect(events.filter((e) => e.type === "char").map((e) => e.ch)).toEqual(["a", "b"]);
+      expect(events).toContainEqual({ type: "key", key: "Enter", down: true });
+    } finally {
+      await player.close();
+    }
+  });
+
+  it.each(["calibration", "focus"])("bounds a stalled %s and releases the display", async (stage) => {
+    const { player, input, page, send, keyboard, mouse, log } = setup();
+    const never = new Promise<never>(() => {});
+    if (stage === "calibration") send.mockReturnValueOnce(never);
+    else vi.mocked(page.bringToFront).mockReturnValueOnce(never);
+    try {
+      const action = input.play(() => (stage === "calibration" ? player.click(120, 180) : player.press("a")));
+      await input.play(async () => {}, undefined, 700);
+      await action;
+      if (stage === "calibration") expect(mouse.click).toHaveBeenCalledOnce();
+      else expect(keyboard.press).toHaveBeenCalledOnce();
+      expect(log).toHaveBeenCalledOnce();
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("recovers an interrupted post before another action arrives", async () => {
+    const { player, view, requests } = setup("once");
+    try {
+      await expect(view.keyboard.type("a")).rejects.toMatchObject({ code: "INPUT_HELPER" });
+      expect(requests().map((r) => r.op)).toEqual(["hello", "watch", "post", "hello", "recover", "watch"]);
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("retries a pending character if the helper dies during recovery before its post", async () => {
+    const display = { display: ":42", xauthority: join(sb.home, "auth") };
+    const next = setup("die-recover", display);
+    await next.view.keyboard.type("x");
+    const first = setup("exit", display);
+    try {
+      await expect(first.view.keyboard.type("a")).rejects.toMatchObject({ code: "INPUT_HELPER" });
+      await expect(first.view.keyboard.type("b")).rejects.toMatchObject({ code: "INPUT_HELPER" });
+      sb.write("mode", "");
+      await next.view.keyboard.type("c");
+      expect(
+        next
+          .requests()
+          .flatMap((r) => r.events ?? [])
+          .map((e) => e.ch),
+      ).toEqual(["x", "a", "b", "c"]);
+    } finally {
+      await first.player.close();
+      await next.player.close();
     }
   });
 
