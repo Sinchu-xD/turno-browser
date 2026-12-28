@@ -22,6 +22,10 @@ import { VaultError } from "./vault.js";
  * then reads the field back. Humanize types real keys at the focus: each key is checked first
  * (`KeyGuard`), and a frame that takes the focus between that check and the key can get at most
  * that one key.
+ *
+ * A field counts as written once its write begins, never for a step that stopped before it. When a
+ * fill stops, what was written is emptied and read back; a field that cannot be read back empty
+ * is named as one that may still hold its value (`Cleared`).
  */
 
 /** The kinds of field a vault value goes into. */
@@ -31,23 +35,33 @@ export type FieldKind = "password" | "text" | "secret" | "choice" | "select";
 interface Step {
   /** A failure that names where the field is now (origins only), or why it does not take the value. */
   reason?: string;
+  /** The field's document closed, or the page took the field out of it. */
+  gone?: "document" | "removed";
+  /** The step did not answer (its evaluation failed), so what it did is not known. */
+  unanswered?: boolean;
   /** The element exists but does not take text yet (hidden, disabled, read-only): wait for it. */
   notReady?: boolean;
+  /** The write began: the field may hold some or all of the value. */
+  wrote?: boolean;
   /** A select's option index before a choice. */
   before?: number;
-  /** A clear that held. */
+  /** For clear: the field, or the one that took its place, holds no value of this tool now. */
   empty?: boolean;
+  /** For clear: this tool never wrote into the field. */
+  untouched?: boolean;
 }
 
 interface StepArg {
   mode: "check" | "focus" | "insert" | "select" | "clear" | "read";
   kind: FieldKind;
   origins: readonly string[];
-  /** The value for insert and select. */
+  /** The value for insert and select; for clear, what was written, to find a field put in its place. */
   value?: string;
   /** For clear: the select's option to go back to. */
   index?: number;
-  /** The field's document when it was found; undefined when there is none to compare. */
+  /** For clear: a write whose step did not answer; the field is emptied only if that step wrote. */
+  maybe?: boolean;
+  /** The field's document when it was found or pinned. */
   doc?: unknown;
   name: string;
 }
@@ -57,10 +71,19 @@ interface StepArg {
  * and the write, except the event handlers the write itself fires.
  */
 function step(el: Element, a: StepArg): Step {
+  // This tool's own record, in the isolated world the page cannot reach: the fields it began to
+  // write, and the field the page put in the place of one it took out.
+  const key = Symbol.for("turno.fill");
+  const own = globalThis as unknown as Record<symbol, { wrote: WeakSet<Element>; moved: WeakMap<Element, Element> }>;
+  own[key] ??= { wrote: new WeakSet(), moved: new WeakMap() };
+  const record = own[key];
   const doc = el.ownerDocument;
-  const win = doc.defaultView;
-  if (!win || !el.isConnected) return { reason: `the ${a.name} field left the page` };
-  if (a.doc !== undefined && a.doc !== doc) return { reason: `the ${a.name} field left the page` };
+  const home = (a.doc as Document | undefined) ?? doc;
+  const win = home.defaultView;
+  const left = `the ${a.name} field left the page`;
+  if (!win || !doc.defaultView) return { gone: "document", reason: left };
+  const removed = !el.isConnected || home !== doc;
+  if (removed && a.mode !== "clear") return { gone: "removed", reason: left };
   const origin = win.origin;
   if (!a.origins.includes(origin))
     return {
@@ -81,20 +104,81 @@ function step(el: Element, a: StepArg): Step {
   if (top !== undefined && !a.origins.includes(top))
     return { reason: `the page moved to ${top}, not one of the site's origins (${a.origins.join(", ")})` };
   const tag = el.tagName;
-  const type = tag === "INPUT" ? ((el as HTMLInputElement).type || "text").toLowerCase() : "";
-  const text = ["text", "email", "tel", "number", "search", "url"];
-  const fits =
-    a.kind === "password"
-      ? type === "password"
-      : a.kind === "text"
-        ? text.includes(type)
-        : a.kind === "secret"
-          ? type === "password" || type === "tel"
-          : a.kind === "choice"
-            ? (tag === "INPUT" && text.includes(type)) || tag === "TEXTAREA"
-            : tag === "SELECT";
-  if (!fits) return { reason: `the ${a.name} field is no longer a field of its kind` };
   const field = el as HTMLInputElement;
+
+  if (a.mode === "clear") {
+    if (a.maybe && !record.wrote.has(el)) return { untouched: true };
+    /** Empties a text field (whatever its type now) or puts a select back; true when that held. */
+    const empty = (target: Element): boolean => {
+      if (target.tagName === "SELECT") {
+        const select = target as HTMLSelectElement;
+        if (a.index === undefined) return true;
+        if (select.selectedIndex !== a.index) {
+          select.selectedIndex = a.index;
+          select.dispatchEvent(new Event("input", { bubbles: true }));
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        return select.selectedIndex === a.index;
+      }
+      if (target.tagName !== "INPUT" && target.tagName !== "TEXTAREA") return false;
+      const input = target as HTMLInputElement;
+      if (input.value !== "") {
+        input.value = "";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      return input.value === "";
+    };
+    if (!removed) return { empty: empty(el) };
+    // The page took the field out (it may put it back): empty it, then the one field of the
+    // document that holds what was written in its place, if there is exactly one.
+    empty(el);
+    let other = record.moved.get(el);
+    if (!other) {
+      if (tag === "SELECT" || !a.value) return { gone: "removed" };
+      const holding: Element[] = [];
+      const walk = (root: Document | ShadowRoot) => {
+        for (const f of root.querySelectorAll("input, textarea"))
+          if (f !== el && (f as HTMLInputElement).value === a.value) holding.push(f);
+        for (const host of root.querySelectorAll("*")) if (host.shadowRoot) walk(host.shadowRoot);
+      };
+      walk(home);
+      if (holding.length !== 1) return { gone: "removed" };
+      other = holding[0]!;
+      record.moved.set(el, other);
+    }
+    if (!other.isConnected || other.ownerDocument !== home) return { gone: "removed" };
+    return { empty: empty(other) };
+  }
+
+  /** The element is still a field of the kind the value goes into, by the rules it was found by. */
+  const fits = (): boolean => {
+    const type = tag === "INPUT" ? (field.type || "text").toLowerCase() : "";
+    const inSearch = type === "search" || !!el.closest('[role="search" i], search');
+    const autocomplete = (el.getAttribute("autocomplete") ?? "").toLowerCase().split(/\s+/);
+    switch (a.kind) {
+      case "password":
+        return type === "password";
+      case "text":
+        return ["text", "email", "tel", "number", "search", "url"].includes(type);
+      case "secret":
+        // A phone number or a postal code is never a secret's field, whatever its label says.
+        return (
+          !inSearch &&
+          (type === "password" ||
+            (type === "tel" && !autocomplete.some((t) => t === "tel" || t.startsWith("tel-") || t === "postal-code")))
+        );
+      case "choice":
+        return (
+          !inSearch &&
+          ((tag === "INPUT" && ["text", "email", "tel", "number", "url"].includes(type)) || tag === "TEXTAREA")
+        );
+      default:
+        return !inSearch && tag === "SELECT" && !(el as HTMLSelectElement).multiple;
+    }
+  };
+  const misfit = `the ${a.name} field is no longer a field of its kind`;
+  if (!fits()) return { reason: misfit };
   /** The element holds its document's focus, through open shadow roots. */
   const holds = () => {
     let active = doc.activeElement;
@@ -102,23 +186,6 @@ function step(el: Element, a: StepArg): Step {
     return active === el;
   };
   if (a.mode === "read") return {};
-  if (a.mode === "clear") {
-    if (tag === "SELECT") {
-      const select = el as HTMLSelectElement;
-      if (a.index !== undefined && select.selectedIndex !== a.index) {
-        select.selectedIndex = a.index;
-        select.dispatchEvent(new Event("input", { bubbles: true }));
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-      }
-      return { empty: a.index === undefined || select.selectedIndex === a.index };
-    }
-    if (field.value !== "") {
-      field.value = "";
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-      field.dispatchEvent(new Event("change", { bubbles: true }));
-    }
-    return { empty: field.value === "" };
-  }
   if (a.mode === "check") return holds() ? {} : { reason: `the focus left the ${a.name} field` };
   const rect = el.getBoundingClientRect();
   const ready =
@@ -134,21 +201,27 @@ function step(el: Element, a: StepArg): Step {
     const option =
       [...select.options].find((o) => o.value === a.value) ?? [...select.options].find((o) => o.label === a.value);
     if (!option) return { reason: `the ${a.name} field has no option for the stored value` };
+    record.wrote.add(el);
     option.selected = true;
     select.dispatchEvent(new Event("input", { bubbles: true }));
     select.dispatchEvent(new Event("change", { bubbles: true }));
-    return { before };
+    return { before, wrote: true };
   }
   field.focus();
   if (typeof field.select === "function") field.select();
+  // The page's focus handlers ran: the field is checked again, its kind first (a password input
+  // the page turned into a text field takes nothing).
+  if (!el.isConnected || el.ownerDocument !== home) return { gone: "removed", reason: left };
+  if (!fits()) return { reason: misfit };
   if (!holds()) return { reason: `the focus left the ${a.name} field` };
   if (a.mode === "focus") return {};
   const value = a.value ?? "";
-  const took = value
-    ? doc.execCommand("insertText", false, value)
-    : field.value === "" || doc.execCommand("delete", false);
-  if (!took || field.value.length !== value.length) return { reason: `the ${a.name} field did not take the value` };
-  return {};
+  if (field.value === "" && value === "") return {};
+  record.wrote.add(el);
+  const took = value ? doc.execCommand("insertText", false, value) : doc.execCommand("delete", false);
+  if (!took || field.value.length !== value.length)
+    return { wrote: true, reason: `the ${a.name} field did not take the value` };
+  return { wrote: true };
 }
 
 /** A vault value was not written: its field moved, or did not take it, since the check. */
@@ -174,9 +247,34 @@ export async function effectiveFrames(page: Page, origins: readonly string[]): P
   return out;
 }
 
+/**
+ * What emptying a field found: `untouched` (this tool never wrote into it), `empty` (it, or the one
+ * field the page put in its place, read back empty twice), `kept` (the page put a value back),
+ * `removed` (the page took it out, and no single field of its document holds what was written),
+ * `document` (its document closed before it could be read) or `failed` (it could not be read).
+ */
+export type Cleared = "untouched" | "empty" | "kept" | "removed" | "document" | "failed";
+
+const UNCHECKED: Record<Exclude<Cleared, "untouched" | "empty">, string> = {
+  kept: "the page put a value back in it",
+  removed: "the page took it out of its document, and no one field there holds what was written",
+  document: "its document closed before it could be read",
+  failed: "it could not be read",
+};
+
+/** How a result names a field this tool could not show to be empty; never its value. */
+export function notEmptied(name: string, cleared: Cleared): string | undefined {
+  return cleared === "untouched" || cleared === "empty"
+    ? undefined
+    : `the ${name} field may still hold its value (${UNCHECKED[cleared]})`;
+}
+
 /** A vault value's field, pinned to its element. */
 export class SecretField {
-  private written = false;
+  /** The write began (`maybe`: a write step that did not answer). */
+  private written: boolean | "maybe" = false;
+  /** What went in: a field the page puts in this one's place is found by it. */
+  private value?: string;
   private index?: number;
 
   private constructor(
@@ -186,7 +284,7 @@ export class SecretField {
     /** How errors name the field: "password", "pin". */
     readonly name: string,
     private readonly kind: FieldKind,
-    private readonly doc: JSHandle | undefined,
+    private readonly doc: JSHandle,
   ) {}
 
   /**
@@ -202,7 +300,7 @@ export class SecretField {
 
   /**
    * Pins the element the locator finds now, and checks it: in `doc` (when given), on one of the
-   * origins, of its kind.
+   * origins, of its kind, and, with `admit`, still the field it was found as (a reason when not).
    */
   static async pin(
     locator: Locator,
@@ -211,27 +309,37 @@ export class SecretField {
     name: string,
     kind: FieldKind,
     doc?: JSHandle,
+    admit?: (element: ElementHandle<Element>) => Promise<string | undefined>,
   ): Promise<SecretField> {
     const handle = await locator.elementHandle({ timeout: 5_000 }).catch(() => undefined);
-    if (!handle) throw new FieldMoved(`the ${name} field left the page; nothing more was filled`);
-    const field = new SecretField(handle, page, origins, name, kind, doc);
+    const home =
+      doc ?? (await handle?.evaluateHandle((el) => el.ownerDocument, undefined, ISOLATED).catch(() => undefined));
+    if (!handle || !home) throw new FieldMoved(`the ${name} field left the page; nothing more was filled`);
+    const field = new SecretField(handle, page, origins, name, kind, home);
     await field.run("read");
+    const why = admit ? await admit(handle) : undefined;
+    if (why) throw new FieldMoved(`${why}; nothing more was filled`);
     return field;
   }
 
   private async raw(mode: StepArg["mode"], extra: Partial<StepArg> = {}): Promise<Step> {
-    const arg = { mode, kind: this.kind, origins: [...this.origins], name: this.name, ...extra };
+    const arg = { mode, kind: this.kind, origins: [...this.origins], name: this.name, ...extra, doc: this.doc };
     // The document handle travels inside the argument; one from a document since replaced cannot.
-    const result = await this.handle
-      .evaluate(step, (this.doc ? { ...arg, doc: this.doc } : arg) as never, ISOLATED)
-      .catch(() => undefined);
-    return (result as Step | undefined) ?? { reason: `the ${this.name} field left the page` };
+    const result = (await this.handle.evaluate(step, arg as never, ISOLATED).catch(() => undefined)) as
+      | Step
+      | undefined;
+    if (result) return result;
+    // No answer: a document that closed is told from a read that failed.
+    const open = await this.doc.evaluate((d) => !!(d as Document).defaultView, undefined, ISOLATED).catch(() => false);
+    return { reason: `the ${this.name} field left the page`, unanswered: true, ...(open ? {} : { gone: "document" }) };
   }
 
-  /** Runs one step; throws `FieldMoved` when its check failed. */
+  /** Runs one step and records a write it began; throws `FieldMoved` when its check failed. */
   private async run(mode: StepArg["mode"], extra: Partial<StepArg> = {}): Promise<Step> {
     await this.top();
     const result = await this.raw(mode, extra);
+    if (result.wrote) this.written = true;
+    else if (result.unanswered && (mode === "insert" || mode === "select") && !this.written) this.written = "maybe";
     if (result.reason) throw new FieldMoved(`${result.reason}; nothing more was filled`);
     return result;
   }
@@ -302,20 +410,18 @@ export class SecretField {
 
   /** Writes the value into this element only, in one isolated step with its check (see above). */
   async fill(value: string, options?: Record<string, unknown>): Promise<void> {
-    this.written = true;
+    this.value = value;
     await this.whenReady("insert", { value }, timeoutOf(options));
   }
 
   /** Focuses the field and selects what it holds, so typing replaces it, and checks the focus. */
   async focus(options?: Record<string, unknown>): Promise<void> {
-    this.written = true;
     await this.whenReady("focus", {}, timeoutOf(options));
     await this.framesHoldFocus();
   }
 
   /** Chooses the option whose value or label is `value`, in this element only. */
   async select(value: string): Promise<void> {
-    this.written = true;
     const result = await this.whenReady("select", { value }, 5_000);
     this.index = result.before;
   }
@@ -332,26 +438,39 @@ export class SecretField {
   }
 
   /**
-   * Empties what this tool wrote here (a select goes back to its option before), when the field is
-   * still in a document of the site, and reads it back a moment later: true when it holds no value
-   * of the vault, its document gone included; false when the page put a value back or the clear
-   * could not run. Never throws.
+   * Empties what this tool wrote here (a select goes back to its option before), whatever the
+   * field's type is now, when it is still in its document on one of the origins; when the page
+   * took it out, also the one field of that document that holds what was written. Reads it back a
+   * moment later. Never throws; see `Cleared`.
    */
-  async clear(): Promise<boolean> {
-    if (!this.written) return true;
-    const first = await this.raw("clear", this.index !== undefined ? { index: this.index } : {});
-    if (first.reason?.endsWith("left the page")) return true;
-    if (first.reason || !first.empty) return false;
+  async clear(): Promise<Cleared> {
+    if (!this.written) return "untouched";
+    const once = async (): Promise<Cleared> => {
+      const result = await this.raw("clear", {
+        ...(this.index !== undefined ? { index: this.index } : {}),
+        ...(this.value !== undefined ? { value: this.value } : {}),
+        ...(this.written === "maybe" ? { maybe: true } : {}),
+      });
+      if (result.untouched) return "untouched";
+      if (result.gone) return result.gone;
+      if (result.reason) return "failed";
+      return result.empty ? "empty" : "kept";
+    };
+    const first = await once();
+    if (first !== "empty") return first;
     await sleep(50);
-    const again = await this.raw("clear", this.index !== undefined ? { index: this.index } : {});
-    if (again.reason?.endsWith("left the page")) return true;
-    return again.empty === true && !again.reason;
+    return await once();
   }
 
-  /** The guard for a humanized fill of this field. */
-  guard(): KeyGuard {
+  /** The guard for a humanized fill of `value` into this field. */
+  guard(value?: string): KeyGuard {
+    if (value !== undefined) this.value = value;
     return {
-      beforeKey: () => this.check(true),
+      // Each key may begin the write: the field counts as written once its check held.
+      beforeKey: async () => {
+        await this.check(true);
+        this.written = true;
+      },
       fill: (value, options) => this.fill(value, options),
       focus: (options) => this.focus(options),
       box: () => this.box(),

@@ -1,7 +1,7 @@
 import { type Server, createServer } from "node:http";
 import { type Browser, type Frame, type Page, chromium } from "patchright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { SecretField, effectiveFrames } from "../src/fill-check.js";
+import { SecretField, effectiveFrames, notEmptied } from "../src/fill-check.js";
 import { HumanInput } from "../src/human-input.js";
 import { chromeEnv } from "../src/settings.js";
 import { chromeUnavailable } from "./helpers/chrome.js";
@@ -70,6 +70,27 @@ describe.skipIf(reason)(
             p.addEventListener("input", () => { if (p.value.length === 3) document.getElementById("f").focus(); });</script>`,
           // A frame of the site's address, sandboxed: its own origin is opaque.
           "/sandboxed": `<title>Sign in</title>${frameOf("s", "/inner", 'sandbox="allow-scripts"')}`,
+          // The page puts a copy of the field, holding what was written, in its place, and empties the one it took out.
+          "/clone": `<title>Sign in</title><input id="p" type="password">
+          <script>const p = document.getElementById("p");
+            p.addEventListener("input", () => { p.replaceWith(p.cloneNode(true)); p.value = ""; });</script>`,
+          // The same with two copies: no one field took its place.
+          "/clones": `<title>Sign in</title><input id="p" type="password">
+          <script>const p = document.getElementById("p");
+            p.addEventListener("input", () => { p.replaceWith(p.cloneNode(true), p.cloneNode(true)); p.value = ""; });</script>`,
+          // The page turns the password field into a text field as it takes the value, and adds to it.
+          "/reveal": `<title>Sign in</title><input id="p" type="password">
+          <script>const p = document.getElementById("p");
+            p.addEventListener("input", () => { if (p.type === "password") { p.type = "text"; p.value += "x"; } });</script>`,
+          // The page turns the password field into a text field as it takes the focus.
+          "/reveal-focus": `<title>Sign in</title><input id="p" type="password">
+          <script>const p = document.getElementById("p"); p.addEventListener("focus", () => { p.type = "text"; });</script>`,
+          // A field that holds three characters of its own and never takes a value.
+          "/disabled": `<title>Sign in</title><input id="p" type="password" value="abc" disabled>`,
+          // The field's frame is taken out of the page as the field takes the value.
+          "/dropped": `<title>Sign in</title>${frameOf("f", "/dropping")}`,
+          "/dropping": `<input id="p" type="password">
+          <script>document.getElementById("p").addEventListener("input", () => parent.document.getElementById("f").remove());</script>`,
           // A sign-in field inside a web component's open shadow root.
           "/shadow": `<title>Sign in</title><x-login></x-login>
           <script>customElements.define("x-login", class extends HTMLElement {
@@ -245,8 +266,77 @@ describe.skipIf(reason)(
       expect(got.filter((l) => l === "input" || l === "keypress")).toEqual([]);
       expect(got.filter((l) => l === "keydown").length).toBeLessThanOrEqual(1);
       expect(got.filter((l) => l === "keyup").length).toBeLessThanOrEqual(1);
-      expect(await field.clear()).toBe(true);
-      expect(await page.locator("#p").evaluate((el) => (el as HTMLInputElement).value.length)).toBe(0);
+      expect(await field.clear()).toBe("empty");
+      expect(await length(page.mainFrame(), "#p")).toBe(0);
+      await page.close();
+    });
+
+    /** How many characters the field holds (never what they are). */
+    async function length(frame: Frame, selector: string): Promise<number> {
+      return await frame.locator(selector).evaluate((el) => (el as HTMLInputElement).value.length);
+    }
+
+    it("empties the one field the page put in place of the one it wrote into, and says so when there is none", async () => {
+      const page = await fresh("/clone");
+      const field = await pin(page, page.mainFrame(), "#p");
+      await expect(field.fill(SECRET)).rejects.toThrow(/the password field did not take the value/);
+      expect(await page.locator("#p").count()).toBe(1);
+      expect(await field.clear(), "the copy that holds the value").toBe("empty");
+      expect(await length(page.mainFrame(), "#p")).toBe(0);
+      // Two copies: neither is taken for the field, and the result says the value may be there.
+      const two = await fresh("/clones");
+      const again = await pin(two, two.mainFrame(), "#p");
+      await expect(again.fill(SECRET)).rejects.toThrow(/did not take the value/);
+      const cleared = await again.clear();
+      expect(cleared).toBe("removed");
+      const note = notEmptied("password", cleared);
+      expect(note).toMatch(/the password field may still hold its value \(the page took it out/);
+      expect(note).not.toContain(SECRET);
+      await page.close();
+      await two.close();
+    });
+
+    it("empties a password field the page turned into a text field as it took the value", async () => {
+      const page = await fresh("/reveal");
+      const field = await pin(page, page.mainFrame(), "#p");
+      await expect(field.fill(SECRET)).rejects.toThrow(/did not take the value/);
+      expect(await field.clear()).toBe("empty");
+      expect(await length(page.mainFrame(), "#p")).toBe(0);
+      await page.close();
+    });
+
+    it("writes nothing into a password field the page turns into a text field as it takes the focus", async () => {
+      const page = await fresh("/reveal-focus");
+      const field = await pin(page, page.mainFrame(), "#p");
+      await expect(field.fill(SECRET)).rejects.toThrow(/the password field is no longer a field of its kind/);
+      expect(await length(page.mainFrame(), "#p")).toBe(0);
+      expect(await field.clear()).toBe("untouched");
+      // Typed: the first key's check finds it.
+      const reloaded = await fresh("/reveal-focus");
+      const typed = await pin(reloaded, reloaded.mainFrame(), "#p");
+      await expect(
+        typist().wrapLocator(reloaded.locator("#p"), reloaded, typed.guard(SECRET)).fill(SECRET, { timeout: 5_000 }),
+      ).rejects.toThrow(/no longer a field of its kind/);
+      expect(await length(reloaded.mainFrame(), "#p")).toBe(0);
+      await page.close();
+      await reloaded.close();
+    });
+
+    it("leaves a field it never wrote into as it was", async () => {
+      const page = await fresh("/disabled");
+      const field = await pin(page, page.mainFrame(), "#p");
+      await expect(field.fill(SECRET, { timeout: 300 })).rejects.toThrow(/does not take a value/);
+      expect(await field.clear()).toBe("untouched");
+      expect(await length(page.mainFrame(), "#p")).toBe(3);
+      await page.close();
+    });
+
+    it("tells a field whose document closed from one it emptied", async () => {
+      const page = await fresh("/dropped");
+      const frame = page.frames().find((f) => f.url().endsWith("/dropping"))!;
+      const field = await pin(page, frame, "#p");
+      await field.fill(SECRET).catch(() => {});
+      expect(await field.clear()).toBe("document");
       await page.close();
     });
   },

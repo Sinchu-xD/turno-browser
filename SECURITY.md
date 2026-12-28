@@ -224,10 +224,14 @@ What it guards against:
   address has an opaque origin and is not filled), so a page that tricks the model into calling
   it gets nothing. Each field is checked again as its value goes in: the field must still be in
   the document it was found in, on one of those origins, in a top-level page on one of them, and
-  of the kind its value goes into. Without humanize, the check and the write are one step in the
-  field's own document, so the value reaches that field only. With humanize, each key is checked
-  first. When a check fails, `browser_login` writes nothing more, empties the fields it filled
-  (a choice goes back to its option before) and does not submit the form.
+  of the kind its value goes into; an extra field must also still meet the rules it was found by
+  (its name, its form, its autocomplete). Without humanize, the check and the write are one step
+  in the field's own document, so the value reaches that field only. With humanize, each key is
+  checked first. When a check fails, `browser_login` writes nothing more and does not submit the
+  form. It empties what it wrote where it can read the field back empty (a choice goes back to
+  its option before), leaves a field it never wrote into as it was, and names each field it could
+  not show to be empty, saying it may still hold its value; the page can keep a copy of a value it
+  was given.
 - **Being read back by script.** On a page `browser_login` filled, `browser_evaluate`,
   `browser_evaluate_page` and `browser_run_code_unsafe` are refused until the page loads another
   document (an in-page anchor or the history API keeps it held), and so are they on any tab of that

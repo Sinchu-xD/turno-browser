@@ -1,4 +1,4 @@
-import type { Frame, JSHandle, Locator, Page } from "patchright-core";
+import type { ElementHandle, Frame, JSHandle, Locator, Page } from "patchright-core";
 import type { SecretStore } from "turno-core/secrets";
 import type { IdentityRef } from "./engine.js";
 import type { HumanInput } from "./human-input.js";
@@ -19,8 +19,8 @@ import {
 } from "./vault.js";
 import { names as commandNames } from "./names.js";
 import { offersPasskey, passkeyUnavailable, rpMismatch, signInWithPasskey, usablePasskeys } from "./login-passkey.js";
-import { extraFields, nextPassword, refHint, same } from "./login-fields.js";
-import { type FieldKind, SecretField, effectiveFrames } from "./fill-check.js";
+import { extraFields, nextPassword, refHint, same, stillExtra } from "./login-fields.js";
+import { type FieldKind, SecretField, effectiveFrames, notEmptied } from "./fill-check.js";
 import type { VaultAuthenticators } from "./virtual-authenticator.js";
 
 /**
@@ -373,11 +373,17 @@ export function loginTool(): TurnoTool {
                   const target = await SecretField.pin(locator, page, site.origins, "username", "text");
                   try {
                     if (humanized)
-                      await humanized.wrapLocator(locator, page, target.guard()).fill(value, { timeout: 5_000 });
+                      await humanized.wrapLocator(locator, page, target.guard(value)).fill(value, { timeout: 5_000 });
                     else await target.fill(value, { timeout: 5_000 });
                   } catch (error) {
-                    await target.clear();
-                    throw error;
+                    // Says so when the username it began to write could not be shown to be gone.
+                    const left = notEmptied("username", await target.clear());
+                    if (!left) throw error;
+                    const why =
+                      error instanceof VaultError
+                        ? error.message.replace(/\.$/, "")
+                        : `could not fill the username field: ${vault.redactor.text(firstLine(error))}`;
+                    throw new VaultError(`${why}; ${left}: reload the page before going on.`);
                   }
                 },
                 env,
@@ -514,13 +520,23 @@ export function loginTool(): TurnoTool {
           throw new VaultError("a field found on the page left it before anything was filled; take a new snapshot");
         /** Every field this call wrote to, or started to: emptied when the fill stops. */
         const touched: SecretField[] = [];
-        /** Empties what was written; names the fields where that did not hold, never a value. */
+        /**
+         * Empties what was written; names each field it could not show to be empty, never a value.
+         * A field whose write never began is left as it was.
+         */
         const emptied = async (): Promise<string> => {
-          const kept: string[] = [];
-          for (const field of [...touched].reverse()) if (!(await field.clear())) kept.push(field.name);
-          if (!touched.length) return "Nothing was filled.";
-          return kept.length
-            ? `The fields filled so far were emptied, except the ${list(kept)} field${kept.length > 1 ? "s" : ""}, which the page kept a value in: reload the page.`
+          let wrote = false;
+          const left: string[] = [];
+          for (const field of [...touched].reverse()) {
+            const cleared = await field.clear();
+            if (cleared === "untouched") continue;
+            wrote = true;
+            const note = notEmptied(field.name, cleared);
+            if (note) left.push(note);
+          }
+          if (!wrote) return "Nothing was filled.";
+          return left.length
+            ? `The fields filled so far were emptied where that could be checked; ${left.join("; ")}: reload the page before going on.`
             : "The fields filled so far were emptied.";
         };
         const stopped = "browser_login did not submit the form.";
@@ -530,9 +546,10 @@ export function loginTool(): TurnoTool {
           locator: Locator,
           kind: FieldKind,
           run: (target: SecretField) => Promise<void>,
+          admit?: (element: ElementHandle<Element>) => Promise<string | undefined>,
         ): Promise<void> => {
           try {
-            const target = await SecretField.pin(locator, page, site.origins, name, kind, docs.get(locator));
+            const target = await SecretField.pin(locator, page, site.origins, name, kind, docs.get(locator), admit);
             touched.push(target);
             await run(target);
           } catch (error) {
@@ -545,7 +562,8 @@ export function loginTool(): TurnoTool {
         };
         /** A humanized fill goes only through the pinned field (`human-input.ts`, `typeSecret`). */
         const put = async (target: SecretField, locator: Locator, value: string) => {
-          if (humanized) await humanized.wrapLocator(locator, page, target.guard()).fill(value, { timeout: 5_000 });
+          if (humanized)
+            await humanized.wrapLocator(locator, page, target.guard(value)).fill(value, { timeout: 5_000 });
           else await target.fill(value, { timeout: 5_000 });
         };
         // The extra fields go first: a profile chosen in a select may change the form around it,
@@ -557,10 +575,17 @@ export function loginTool(): TurnoTool {
               `the secret store item of "${siteKey}" holds no value for its field ${extra.name}; add the site again with ${commandNames().browser} vault add. ${await emptied()} ${stopped}`,
             );
           const kind: FieldKind = extra.select ? "select" : site.choices.includes(extra.name) ? "choice" : "secret";
-          await write(extra.name, extra.locator, kind, async (target) => {
-            if (extra.select) await target.select(value);
-            else await put(target, extra.locator, value);
-          });
+          // Checked again by the rules it was found by: a profile chosen above may have rebuilt the form.
+          await write(
+            extra.name,
+            extra.locator,
+            kind,
+            async (target) => {
+              if (extra.select) await target.select(value);
+              else await put(target, extra.locator, value);
+            },
+            (element) => stillExtra(element, extra, kind !== "secret", frames, anchor),
+          );
           filled.push(extra.name);
           if (!extra.select) {
             last = humanized ? humanized.wrapLocator(extra.locator, page) : extra.locator;

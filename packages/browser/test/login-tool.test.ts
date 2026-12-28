@@ -161,6 +161,26 @@ async function site(): Promise<{ url: string; posted: string[]; seen: string[]; 
         <p id="state">state client 0</p>
       <script>const f = document.forms[0]; const show = () => { document.getElementById("state").textContent =
         "state " + f.role.value + " " + f.email.value.length; }; f.addEventListener("input", show); f.addEventListener("change", show);</script>`,
+    // A sign-in whose profile select rebuilds the form so that a contact phone comes where the PIN
+    // was; the page shows how much the contact phone holds.
+    ...Object.fromEntries(
+      [
+        ["/reorder", 'autocomplete="tel"'],
+        ["/reorder-plain", ""],
+      ].map(([path, attr]) => [
+        path,
+        `<title>Sign in</title><form method="post" action="/session">
+        <label>Profile <select id="role" name="role"><option value="client">Client</option><option value="staff">${PROFILE}</option></select></label>
+        <label>Email <input name="email" type="email" autocomplete="username"></label>
+        <span id="box"><label>PIN <input name="pin" type="tel"></label></span>
+        <label>Password <input name="password" type="password"></label><button>Sign in</button></form>
+        <p id="state">phone 0</p>
+      <script>const f = document.forms[0]; document.getElementById("role").addEventListener("change", () => {
+        document.getElementById("box").innerHTML = '<label>Contact phone <input name="phone" type="tel" ${attr}></label><label>PIN <input name="pin" type="tel"></label>'; });
+        f.addEventListener("input", () => { const p = f.querySelector('[name="phone"]');
+          document.getElementById("state").textContent = "phone " + (p ? p.value.length : 0); });</script>`,
+      ]),
+    ),
     // The sign-in form only in a sandboxed frame of the site's own address.
     "/sandboxed": `<title>Sign in</title><iframe sandbox="allow-scripts allow-forms" src="/sandboxed-form"></iframe>`,
     "/sandboxed-form": `<form method="post" action="/session"><label>Email <input name="email" type="email" autocomplete="username"></label>
@@ -1386,6 +1406,38 @@ describe.skipIf(reason !== undefined)(
       expect(snap.text).toContain("state client 0");
       expect(web.posted).toEqual([]);
     }, 120_000);
+
+    it("checks a found field again before its value goes in: a contact phone now where the PIN was takes nothing", async () => {
+      const web = await site();
+      onTestFinished(() => web.close());
+      for (const path of ["/reorder", "/reorder-plain"]) {
+        const id = path === "/reorder" ? "reorder" : "reorderplain";
+        addIdentity(id, sb.env);
+        await vaultAdd(
+          id,
+          "local",
+          {
+            urls: [`${web.url}${path}`],
+            username: USERNAME,
+            password: PASSWORD,
+            fields: { profile: PROFILE, pin: PIN },
+            choices: ["profile"],
+          },
+          { env: sb.env },
+        );
+        const client = await start(id);
+        await call(client, "browser_navigate", { url: `${web.url}${path}` });
+        const res = await call(client, "browser_login", { site: "local" });
+        expect(res.error, `${path}: ${res.text}`).toBe(true);
+        expect(res.text).toMatch(
+          /the pin field (is no longer a field of its kind|no longer carries the name pin); nothing more was filled\. The fields filled so far were emptied\. browser_login did not submit the form\./,
+        );
+        assertClean(res.text);
+        const snap = await call(client, "browser_snapshot");
+        expect(snap.text, path).toContain("phone 0");
+      }
+      expect(web.posted).toEqual([]);
+    }, 180_000);
 
     it("fills nothing in a sandboxed frame of the site's address", async () => {
       const web = await site();
