@@ -99,6 +99,11 @@ describe.skipIf(reason)(
           "/short": `<title>Code</title><input id="c" maxlength="4">`,
           // Another field that already holds the same text as the one written.
           "/twin": `<title>Sign in</title><input id="u"><input id="confirm">`,
+          // Profile selects that move the chosen option first, or drop the option chosen before.
+          "/profile-moves": `<title>Sign in</title><select id="s"><option value="client">Client</option><option value="staff">Staff</option></select>
+          <script>const s = document.getElementById("s"); s.addEventListener("change", () => { const o = s.options[s.selectedIndex]; if (o) s.prepend(o); });</script>`,
+          "/profile-drops": `<title>Sign in</title><select id="s"><option value="client">Client</option><option value="staff">Staff</option></select>
+          <script>const s = document.getElementById("s"); s.addEventListener("change", () => { const c = s.querySelector('[value="client"]'); if (c) c.remove(); });</script>`,
           // A field that holds three characters of its own and never takes a value.
           "/disabled": `<title>Sign in</title><input id="p" type="password" value="abc" disabled>`,
           // The field's frame is taken out of the page as the field takes the value.
@@ -399,6 +404,35 @@ describe.skipIf(reason)(
       expect(await field.clear()).toBe("removed");
       expect(await holds(page.mainFrame(), "#confirm")).toBe(true);
       await page.close();
+    });
+
+    it("starts each write's record afresh: a field the person filled between two sign-ins is never taken", async () => {
+      const page = await fresh("/twin");
+      await (await pin(page, page.mainFrame(), "#u", "username")).fill(SECRET);
+      await page.locator("#confirm").fill(SECRET); // the person, between the two sign-ins
+      const second = await pin(page, page.mainFrame(), "#u", "username");
+      await second.fill(SECRET);
+      await page.evaluate(() => document.getElementById("u")!.remove());
+      expect(await second.clear()).toBe("removed");
+      expect(await holds(page.mainFrame(), "#confirm")).toBe(true);
+      await page.close();
+    });
+
+    it("puts a choice back on the very option chosen before, and says so when that option is gone", async () => {
+      const page = await fresh("/profile-moves");
+      const choice = await SecretField.pin(page.locator("#s"), page, [site], "profile", "select");
+      await choice.select("staff");
+      // The page moved the chosen option first, into the place the earlier one had.
+      expect(await page.locator("#s").evaluate((el) => (el as HTMLSelectElement).selectedIndex)).toBe(0);
+      expect(await choice.clear()).toBe("empty");
+      expect(await page.locator("#s").inputValue()).toBe("client");
+      const drops = await fresh("/profile-drops");
+      const gone = await SecretField.pin(drops.locator("#s"), drops, [site], "profile", "select");
+      await gone.select("staff");
+      expect(await gone.clear()).toBe("failed");
+      expect(await drops.locator("#s").inputValue()).toBe("staff");
+      await page.close();
+      await drops.close();
     });
 
     it("leaves a field it never wrote into as it was", async () => {

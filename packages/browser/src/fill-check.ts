@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { ElementHandle, Frame, JSHandle, Locator, Page } from "patchright-core";
 import type { KeyGuard } from "./human-input.js";
 import { VaultError } from "./vault.js";
@@ -43,8 +44,6 @@ interface Step {
   notReady?: boolean;
   /** The write began: the field may hold some or all of the value. */
   wrote?: boolean;
-  /** A select's option index before a choice. */
-  before?: number;
   /** For clear: the field, or the one that took its place, holds no value of this tool now. */
   empty?: boolean;
   /** For clear: this tool never wrote into the field. */
@@ -57,8 +56,8 @@ interface StepArg {
   origins: readonly string[];
   /** The value for insert and select; for clear, what was written, to find a field put in its place. */
   value?: string;
-  /** For clear: the select's option to go back to. */
-  index?: number;
+  /** This write's own record in the page: a fill and its clear share it, and nothing carries over to another. */
+  op: string;
   /** For clear: a write whose step did not answer; the field is emptied only if that step wrote. */
   maybe?: boolean;
   /** The field's document when it was found or pinned. */
@@ -76,19 +75,24 @@ interface StepArg {
  * and the write, except the event handlers the write itself fires. Exported for its unit tests.
  */
 export function step(el: Element, a: StepArg): Step {
-  // This tool's own record, in the isolated world the page cannot reach: the fields it began to
+  // This write's own record, in the isolated world the page cannot reach: the fields it began to
   // write, the fields that held the value already before it wrote one, a select's option before
-  // its choice, and the field the page put in the place of one it took out.
+  // its choice, and the field the page put in the place of one it took out. Each write starts a
+  // record of its own, so nothing a person did between two sign-ins is taken for the tool's.
   const key = Symbol.for("turno.fill");
   interface Notes {
     wrote: WeakSet<Element>;
     held: WeakMap<Element, Element[]>;
-    before: WeakMap<Element, number>;
+    before: WeakMap<Element, { option: HTMLOptionElement | null; value: string }>;
     moved: WeakMap<Element, Element>;
   }
-  const own = globalThis as unknown as Record<symbol, Notes>;
-  own[key] ??= { wrote: new WeakSet(), held: new WeakMap(), before: new WeakMap(), moved: new WeakMap() };
-  const record = own[key];
+  const own = globalThis as unknown as Record<symbol, Map<string, Notes>>;
+  own[key] ??= new Map();
+  let record = own[key].get(a.op);
+  if (!record) {
+    record = { wrote: new WeakSet(), held: new WeakMap(), before: new WeakMap(), moved: new WeakMap() };
+    own[key].set(a.op, record);
+  }
   const doc = el.ownerDocument;
   const home = (a.doc as Document | undefined) ?? doc;
   const win = home.defaultView;
@@ -135,21 +139,29 @@ export function step(el: Element, a: StepArg): Step {
 
   if (a.mode === "clear") {
     if (a.maybe && !record.wrote.has(el)) return { untouched: true };
-    const index = a.index ?? record.before.get(el);
-    if (tag === "SELECT" && index === undefined && !removed)
-      return { reason: `the option the ${a.name} field had before is not known` };
-    /** Empties a text field (whatever its type now) or puts a select back; true when that held. */
-    const empty = (target: Element): boolean => {
-      if (target.tagName === "SELECT") {
-        const select = target as HTMLSelectElement;
-        if (index === undefined) return false;
-        if (select.selectedIndex !== index) {
-          select.selectedIndex = index;
-          select.dispatchEvent(new Event("input", { bubbles: true }));
-          select.dispatchEvent(new Event("change", { bubbles: true }));
-        }
-        return select.selectedIndex === index;
+    if (tag === "SELECT" && !removed) {
+      // A choice goes back to the very option it had before (none, too), found by identity, not
+      // by its place: a page may move the chosen option first.
+      const prior = record.before.get(el);
+      if (!prior) return { reason: `the option the ${a.name} field had before is not known` };
+      const select = el as HTMLSelectElement;
+      const { option } = prior;
+      if (option && (![...select.options].includes(option) || option.value !== prior.value))
+        return { reason: `the option the ${a.name} field had before is gone` };
+      const back = () =>
+        option
+          ? select.options[select.selectedIndex] === option && option.value === prior.value
+          : select.selectedIndex === -1;
+      if (!back()) {
+        if (option) option.selected = true;
+        else select.selectedIndex = -1;
+        select.dispatchEvent(new Event("input", { bubbles: true }));
+        select.dispatchEvent(new Event("change", { bubbles: true }));
       }
+      return { empty: back() };
+    }
+    /** Empties a text field, whatever its type now; true when that held. */
+    const empty = (target: Element): boolean => {
       if (target.tagName !== "INPUT" && target.tagName !== "TEXTAREA") return false;
       const input = target as HTMLInputElement;
       if (input.value !== "") {
@@ -223,16 +235,18 @@ export function step(el: Element, a: StepArg): Step {
   if (!ready) return { notReady: true };
   if (a.mode === "select") {
     const select = el as HTMLSelectElement;
-    const before = select.selectedIndex;
     const option =
       [...select.options].find((o) => o.value === a.value) ?? [...select.options].find((o) => o.label === a.value);
     if (!option) return { reason: `the ${a.name} field has no option for the stored value` };
-    if (!record.wrote.has(el)) record.before.set(el, before);
+    if (!record.before.has(el)) {
+      const chosen = select.options[select.selectedIndex] ?? null;
+      record.before.set(el, { option: chosen, value: chosen?.value ?? "" });
+    }
     record.wrote.add(el);
     option.selected = true;
     select.dispatchEvent(new Event("input", { bubbles: true }));
     select.dispatchEvent(new Event("change", { bubbles: true }));
-    return { before, wrote: true };
+    return { wrote: true };
   }
   field.focus();
   if (typeof field.select === "function") field.select();
@@ -308,7 +322,8 @@ export class SecretField {
   private written: boolean | "maybe" = false;
   /** What went in: a field the page puts in this one's place is found by it. */
   private value?: string;
-  private index?: number;
+  /** This write's record in the page (`StepArg.op`). */
+  private readonly op = randomUUID();
 
   private constructor(
     private readonly handle: ElementHandle,
@@ -362,6 +377,7 @@ export class SecretField {
       kind: this.kind,
       origins: [...this.origins],
       name: this.name,
+      op: this.op,
       ...extra,
       ...(top !== undefined ? { top } : {}),
       doc: this.doc,
@@ -473,8 +489,7 @@ export class SecretField {
 
   /** Chooses the option whose value or label is `value`, in this element only. */
   async select(value: string): Promise<void> {
-    const result = await this.whenReady("select", { value }, 5_000);
-    this.index = result.before;
+    await this.whenReady("select", { value }, 5_000);
   }
 
   /** Where humanize aims: the field's box, once it is scrolled into view. */
@@ -498,7 +513,6 @@ export class SecretField {
     if (!this.written) return "untouched";
     const once = async (): Promise<Cleared> => {
       const result = await this.raw("clear", {
-        ...(this.index !== undefined ? { index: this.index } : {}),
         ...(this.value !== undefined ? { value: this.value } : {}),
         ...(this.written === "maybe" ? { maybe: true } : {}),
       });

@@ -36,6 +36,7 @@ const read = (top?: string) =>
     kind: "password",
     origins: [SITE],
     name: "password",
+    op: "read",
     ...(top !== undefined ? { top } : {}),
   });
 
@@ -56,56 +57,86 @@ describe("the fill step when a frame cannot read its top-level page's origin", (
   });
 });
 
-/** A profile select of `SITE` in a top-level page of `SITE`, holding its first option. */
-function select(): HTMLSelectElement {
+/** An option of a stub select. */
+interface Option {
+  value: string;
+  label: string;
+  selected: boolean;
+}
+
+/** A profile select of `SITE` in a top-level page of `SITE`, holding `chosen` (or no option). */
+function select(chosen: string | null) {
   const win = {
     origin: SITE,
     top: { origin: SITE },
     location: { ancestorOrigins: { length: 0 } },
     getComputedStyle: () => ({ visibility: "visible" }),
   };
-  const doc = { defaultView: win, activeElement: null };
+  let current: Option | null = null;
+  const options: Option[] = [];
   const el = {
-    ownerDocument: doc,
+    ownerDocument: { defaultView: win, activeElement: null },
     isConnected: true,
     tagName: "SELECT",
     multiple: false,
-    selectedIndex: 0,
+    options,
+    get selectedIndex() {
+      return current ? options.indexOf(current) : -1;
+    },
+    set selectedIndex(i: number) {
+      current = options[i] ?? null;
+    },
     closest: () => null,
     getAttribute: () => null,
     getBoundingClientRect: () => ({ width: 100, height: 20 }),
     dispatchEvent: () => true,
-    options: [] as { value: string; label: string; selected: boolean }[],
   };
-  el.options = ["client", "staff"].map((value, i) => ({
-    value,
-    label: value,
-    get selected() {
-      return el.selectedIndex === i;
-    },
-    set selected(on: boolean) {
-      if (on) el.selectedIndex = i;
-    },
-  }));
-  return el as unknown as HTMLSelectElement;
+  for (const value of ["client", "staff"]) {
+    const option: Option = {
+      value,
+      label: value,
+      get selected() {
+        return current === option;
+      },
+      set selected(on: boolean) {
+        if (on) current = option;
+      },
+    };
+    options.push(option);
+  }
+  if (chosen) current = options.find((o) => o.value === chosen)!;
+  return { el: el as unknown as HTMLSelectElement, options, chosen: () => current?.value ?? null };
 }
 
 describe("the fill step putting a choice back", () => {
   const base = { kind: "select" as const, origins: [SITE], name: "profile" };
 
-  it("goes back to the option it recorded before the choice when the choice's step gave no answer", () => {
-    const el = select();
-    expect(step(el, { ...base, mode: "select", value: "staff" })).toEqual({ before: 0, wrote: true });
-    expect(el.selectedIndex).toBe(1);
-    // No index from the step's answer: the record kept in the page has it.
-    expect(step(el, { ...base, mode: "clear", maybe: true })).toEqual({ empty: true });
-    expect(el.selectedIndex).toBe(0);
+  it("goes back to the very option it had before, when the page moved the chosen one first", () => {
+    const s = select("client");
+    expect(step(s.el, { ...base, op: "a", mode: "select", value: "staff" })).toEqual({ wrote: true });
+    s.options.reverse(); // the chosen option now has the earlier one's place
+    expect(step(s.el, { ...base, op: "a", mode: "clear", maybe: true })).toEqual({ empty: true });
+    expect(s.chosen()).toBe("client");
   });
 
-  it("does not call a choice put back when the option before is not known", () => {
-    const el = select();
-    el.selectedIndex = 1;
-    expect(step(el, { ...base, mode: "clear" }).reason).toBe("the option the profile field had before is not known");
-    expect(el.selectedIndex).toBe(1);
+  it("goes back to no option when none was chosen before", () => {
+    const s = select(null);
+    step(s.el, { ...base, op: "b", mode: "select", value: "staff" });
+    expect(step(s.el, { ...base, op: "b", mode: "clear" })).toEqual({ empty: true });
+    expect(s.chosen()).toBe(null);
+  });
+
+  it("does not call a choice put back when the option before is gone or not known", () => {
+    const s = select("client");
+    step(s.el, { ...base, op: "c", mode: "select", value: "staff" });
+    s.options.splice(0, 1);
+    expect(step(s.el, { ...base, op: "c", mode: "clear" }).reason).toBe(
+      "the option the profile field had before is gone",
+    );
+    expect(s.chosen()).toBe("staff");
+    // Another write's record holds nothing of this one's.
+    expect(step(s.el, { ...base, op: "d", mode: "clear" }).reason).toBe(
+      "the option the profile field had before is not known",
+    );
   });
 });
