@@ -7,7 +7,7 @@ import type { Point } from "./humanize.js";
 import { InputError, type InputPlayer, playwrightPlayer } from "./input-player.js";
 import { type NativeHelper, nativeHelper } from "./native.js";
 import type { IdentitySettings } from "./settings.js";
-import type { VirtualDisplay } from "./virtual-display.js";
+import { type VirtualDisplay, XVFB_SIZE } from "./virtual-display.js";
 
 export function osInputEnabled(settings: IdentitySettings | undefined, env: NodeJS.ProcessEnv): boolean {
   const value = env[settingEnv("--os-input")];
@@ -44,7 +44,7 @@ type OsEvent =
   | { type: "down" | "up"; button: Button }
   | { type: "wheel"; dx: number; dy: number }
   | { type: "key"; key: string; down: boolean }
-  | { type: "char"; ch: string }
+  | { type: "char"; ch: string; holdMs?: number }
   | { type: "sleep"; ms: number };
 
 class Exited extends InputError {
@@ -89,10 +89,19 @@ function connect(path: string, display: Display) {
       pending.reject(new InputError("INPUT_HELPER", "Invalid turno-input response"));
     }
   });
-  async function request(op: string, args: object = {}) {
+  async function request(op: string, args: object = {}, duration = 0) {
     if (stopped) throw new Exited();
     if (pending) throw new InputError("INPUT_BUSY", "turno-input is already playing input");
-    const timeout = setTimeout(() => child.kill("SIGKILL"), 10000);
+    // SIGTERM interrupts the current sleep and lets the helper release held input.
+    const timeout = setTimeout(
+      () => {
+        child.kill("SIGTERM");
+        const force = setTimeout(() => child.kill("SIGKILL"), 2000);
+        force.unref();
+        child.once("exit", () => clearTimeout(force));
+      },
+      Math.min(2147483647, 10000 + duration),
+    );
     try {
       return await new Promise<Record<string, unknown>>((resolve, reject) => {
         pending = { resolve, reject };
@@ -104,7 +113,7 @@ function connect(path: string, display: Display) {
     }
   }
   return {
-    async hello() {
+    async hello(recover: boolean) {
       const result = await request("hello");
       // The X11 backend returns its platform and display. The record backend reports "record".
       if (
@@ -113,10 +122,15 @@ function connect(path: string, display: Display) {
         (result.backend && result.backend !== "x11")
       )
         throw new InputError("INPUT_REFUSED", "turno-input did not open the requested X11 display");
+      if (recover) await request("recover");
       await request("watch", { on: true });
     },
     async post(events: OsEvent[]) {
-      const result = await request("post", { events, waitMs: 500 });
+      const duration = events.reduce(
+        (ms, e) => ms + (e.type === "sleep" ? e.ms : e.type === "char" ? (e.holdMs ?? 0) : 0),
+        0,
+      );
+      const result = await request("post", { events, waitMs: 500 }, duration + 500);
       if (result?.posted !== events.length) throw new InputError("INPUT_HELPER", "Incomplete turno-input post");
     },
     async close() {
@@ -141,6 +155,8 @@ interface Metrics {
   offsetLeft: number;
   offsetTop: number;
   scale: number;
+  width: number;
+  height: number;
 }
 
 export function screenPoint(m: Metrics, p: Point): Point {
@@ -153,12 +169,32 @@ export function screenPoint(m: Metrics, p: Point): Point {
 }
 
 const METRICS = `({screenX,screenY,outerWidth,outerHeight,innerWidth,innerHeight,devicePixelRatio,
+  width:visualViewport?.width ?? innerWidth,height:visualViewport?.height ?? innerHeight,
   offsetLeft:visualViewport?.offsetLeft ?? 0,offsetTop:visualViewport?.offsetTop ?? 0,scale:visualViewport?.scale ?? 1})`;
-const LISTEN = `void (globalThis.probe = new Promise(resolve=>{
-  const move = e => { clearTimeout(timer); resolve({x:e.clientX,y:e.clientY}); };
-  const timer = setTimeout(()=>{ removeEventListener("mousemove",move,true); resolve(null); },1000);
-  addEventListener("mousemove",move,{once:true,capture:true});
-}))`;
+// Only an element in the main document can deliver the probe to this listener.
+const PROBES = `(() => {
+  const {offsetLeft:x,offsetTop:y,width,height}=visualViewport;
+  const points=[];
+  for (const fy of [.5,.25,.75,.1,.9]) for (const fx of [.5,.25,.75,.1,.9]) {
+    const point={x:x+width*fx,y:y+height*fy};
+    const el=document.elementFromPoint(point.x,point.y);
+    if(el && !["IFRAME","FRAME","EMBED","OBJECT"].includes(el.tagName)) points.push(point);
+  }
+  return points;
+})()`;
+// Let Chrome dispatch any pending motion from the preliminary move first.
+const LISTEN = `new Promise(ready => requestAnimationFrame(()=>requestAnimationFrame(()=>{
+  globalThis.probe = new Promise(resolve=>{
+    const move = e => { clearTimeout(timer); resolve({x:e.clientX,y:e.clientY}); };
+    const timer = setTimeout(()=>{ removeEventListener("mousemove",move,true); resolve(null); },1000);
+    addEventListener("mousemove",move,{once:true,capture:true});
+  });
+  ready();
+})))`;
+
+function onScreen({ x, y }: Point): boolean {
+  return x >= 0 && y >= 0 && x < XVFB_SIZE.width && y < XVFB_SIZE.height;
+}
 
 const sleep = (ms = 0): OsEvent => ({ type: "sleep", ms: Math.max(0, Math.round(ms)) });
 
@@ -167,8 +203,10 @@ export class OsPlayer implements InputPlayer {
   private readonly cdp: InputPlayer;
   private client?: ReturnType<typeof connect>;
   private restarted = false;
+  private recover = false;
   private disabled = false;
   private session?: CDPSession;
+  private world?: { document: string; contextId: number };
   private mapping?: { key: string; metrics: Metrics; offset: Point };
 
   constructor(
@@ -201,7 +239,8 @@ export class OsPlayer implements InputPlayer {
         }
         this.client = connect(helper.path, this.options.display);
         try {
-          await this.client.hello();
+          await this.client.hello(this.recover);
+          this.recover = false;
         } catch (e) {
           await this.client.close().catch(() => {});
           this.client = undefined;
@@ -212,6 +251,7 @@ export class OsPlayer implements InputPlayer {
         // The helper took the post and then exited: some of its events may already be on the
         // display. Playing them again, here or through CDP, could click or type twice, so this
         // action fails. The next one starts a new helper, or uses CDP if this was the second exit.
+        if (e instanceof Exited) this.recover = true;
         if (e instanceof Exited && e.sent) {
           this.client = undefined;
           if (this.restarted) {
@@ -241,35 +281,58 @@ export class OsPlayer implements InputPlayer {
 
   async prepare() {
     if (this.disabled) return;
+    try {
+      await this.calibrate();
+    } catch (error) {
+      // A failed post may already have played events. Only measurement failures use CDP.
+      if (error instanceof InputError) throw error;
+      await this.close();
+      this.options.log("Could not calibrate the pointer. Using CDP for this page.");
+    }
+  }
+
+  private async calibrate() {
     await this.page.bringToFront();
     this.session ??= await this.page.context().newCDPSession(this.page);
     const session = this.session;
     const { bounds, windowId } = await session.send("Browser.getWindowForTarget");
     const { frameTree } = await session.send("Page.getFrameTree");
-    const { executionContextId: contextId } = await session.send("Page.createIsolatedWorld", {
-      frameId: frameTree.frame.id,
-      worldName: "turno-input",
-    });
+    const { id: frameId, loaderId } = frameTree.frame;
+    const document = JSON.stringify([frameId, loaderId]);
+    if (this.world?.document !== document) {
+      const { executionContextId } = await session.send("Page.createIsolatedWorld", {
+        frameId,
+        worldName: "turno-input",
+      });
+      this.world = { document, contextId: executionContextId };
+    }
+    const { contextId } = this.world;
     const evaluate = async (expression: string) => {
       const { result, exceptionDetails } = await session.send("Runtime.evaluate", {
         contextId,
         expression,
         returnByValue: true,
         awaitPromise: true,
+        timeout: 2000,
       });
-      if (exceptionDetails) throw new InputError("INPUT_HELPER", "Could not read the viewport for turno-input");
+      if (exceptionDetails) throw new Error("Could not read the viewport");
       return result.value;
     };
     const metrics: Metrics = await evaluate(METRICS);
     const key = JSON.stringify([windowId, bounds, metrics]);
     if (this.mapping?.key === key) return;
-    const center = { x: metrics.innerWidth / 2, y: metrics.innerHeight / 2 };
-    const probe = screenPoint(metrics, center);
+    const candidates: Point[] = await evaluate(PROBES);
+    const probe = candidates.map((p) => screenPoint(metrics, p)).find(onScreen);
+    if (!probe) throw new Error("No visible probe in the main document");
+    // X11 may send nothing when asked to move to the current point.
+    const away = { ...probe, x: probe.x + (probe.x + 1 < XVFB_SIZE.width ? 1 : -1) };
+    await this.post([{ type: "move", ...away }], async () => {});
+    if (this.disabled) return;
     await evaluate(LISTEN);
     await this.post([{ type: "move", ...probe }], async () => {});
     if (this.disabled) return;
     const seen: Point | null = await evaluate("globalThis.probe");
-    if (!seen) throw new InputError("INPUT_HELPER", "No pointer event during turno-input calibration");
+    if (!seen) throw new Error("No pointer event during calibration");
     const measured = screenPoint(metrics, seen);
     this.mapping = { key, metrics, offset: { x: probe.x - measured.x, y: probe.y - measured.y } };
   }
@@ -278,7 +341,16 @@ export class OsPlayer implements InputPlayer {
     if (!this.mapping) throw new InputError("INPUT_HELPER", "Missing turno-input calibration");
     const { metrics, offset } = this.mapping;
     const point = screenPoint(metrics, { x, y });
-    return { type: "move", x: point.x + offset.x, y: point.y + offset.y };
+    const target = { x: point.x + offset.x, y: point.y + offset.y };
+    if (
+      x < metrics.offsetLeft ||
+      y < metrics.offsetTop ||
+      x >= metrics.offsetLeft + metrics.width ||
+      y >= metrics.offsetTop + metrics.height ||
+      !onScreen(target)
+    )
+      throw new InputError("INPUT_REFUSED", "Pointer target outside the visible viewport or virtual screen");
+    return { type: "move", ...target };
   }
 
   async move(x: number, y: number) {
@@ -316,7 +388,7 @@ export class OsPlayer implements InputPlayer {
     if (!this.disabled) await this.page.bringToFront();
     const events: OsEvent[] = KEYS.has(key)
       ? [{ type: "key", key, down: true }, sleep(options?.delay), { type: "key", key, down: false }]
-      : [{ type: "char", ch: key }, sleep(options?.delay)];
+      : [{ type: "char", ch: key, holdMs: Math.max(0, Math.round(options?.delay ?? 0)) }];
     await this.post(events, () => this.cdp.press(key, options));
   }
 

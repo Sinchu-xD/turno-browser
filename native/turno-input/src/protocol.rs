@@ -85,17 +85,32 @@ pub enum Key {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum OsEvent {
-    Move { x: i32, y: i32 },
-    Down { button: Button },
-    Up { button: Button },
-    Wheel { dx: i32, dy: i32 },
-    Key { key: Key, down: bool },
+    Move {
+        x: i32,
+        y: i32,
+    },
+    Down {
+        button: Button,
+    },
+    Up {
+        button: Button,
+    },
+    Wheel {
+        dx: i32,
+        dy: i32,
+    },
+    Key {
+        key: Key,
+        down: bool,
+    },
     Char {
         ch: char,
         #[serde(default, rename = "holdMs")]
         hold_ms: u64,
     },
-    Sleep { ms: u64 },
+    Sleep {
+        ms: u64,
+    },
 }
 
 #[derive(Debug, Deserialize)]

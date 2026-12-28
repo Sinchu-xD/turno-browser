@@ -27,7 +27,8 @@ import { type StopOptions, stopChrome } from "./lifecycle.js";
  */
 
 /** The screen Xvfb gives Chrome: the most common desktop screen. */
-const SCREEN = "1920x1080x24";
+export const XVFB_SIZE = { width: 1920, height: 1080 } as const;
+const SCREEN = `${XVFB_SIZE.width}x${XVFB_SIZE.height}x24`;
 /** How long Xvfb has to say it is ready. */
 const READY_MS = 10_000;
 /** The prefix of the private folder of each Xvfb's cookie file; it marks an Xvfb as turno's. */
