@@ -4,7 +4,14 @@ import { createInterface } from "node:readline";
 import type { CDPSession, Page } from "patchright-core";
 import { settingEnv } from "./driver-patches/hook.js";
 import type { Point } from "./humanize.js";
-import { InputError, type InputPlayer, playwrightPlayer } from "./input-player.js";
+import {
+  InputError,
+  type InputPlayer,
+  playwrightPlayer,
+  boundBrowserCall,
+  BrowserTimeout,
+  displayAction,
+} from "./input-player.js";
 import { type NativeHelper, nativeHelper } from "./native.js";
 import type { IdentitySettings } from "./settings.js";
 import { type VirtualDisplay, XVFB_SIZE } from "./virtual-display.js";
@@ -259,9 +266,30 @@ export class OsPlayer implements InputPlayer {
     );
   }
 
+  private get usingCdp() {
+    return this.disabled || displayAction.getStore()?.cdp;
+  }
+
+  private async focus() {
+    if (this.usingCdp) return;
+    try {
+      await boundBrowserCall(this.page.bringToFront(), displayAction.getStore()?.timeout ?? 3000);
+    } catch (error) {
+      if (!(error instanceof BrowserTimeout)) throw error;
+      this.timeoutFallback();
+    }
+  }
+
+  private timeoutFallback() {
+    const action = displayAction.getStore();
+    if (action) action.cdp = true;
+    else this.disabled = true;
+    this.options.log("Chrome input preparation timed out. Using CDP.");
+  }
+
   async close() {
     this.disabled = true;
-    await this.session?.detach().catch(() => {});
+    if (this.session) await boundBrowserCall(this.session.detach(), 1000).catch(() => {});
     await this.client?.close();
     this.client = undefined;
   }
@@ -284,10 +312,10 @@ export class OsPlayer implements InputPlayer {
   }
 
   private async post(events: OsEvent[], fallback: () => Promise<void>): Promise<void> {
-    if (this.disabled) return fallback();
+    if (this.usingCdp) return boundBrowserCall(fallback());
     try {
       if (!this.client) await this.open();
-      if (!this.client) return fallback();
+      if (!this.client) return boundBrowserCall(fallback());
       await this.client.post(events);
     } catch (e) {
       if (e instanceof Exited) {
@@ -309,50 +337,58 @@ export class OsPlayer implements InputPlayer {
         // Only a written post could have played events. Never replay it on either transport.
         if (e.sent)
           throw new InputError("INPUT_HELPER", "turno-input exited during the input; part of it may have been played");
-        return fallback();
+        return boundBrowserCall(fallback());
       }
       if (e instanceof InputError && e.code === "INPUT_TAKEN_OVER") await this.options.takenOver?.(this.page);
-      if (e instanceof InputError && e.code === "INPUT_UNTYPABLE") return fallback();
+      if (e instanceof InputError && e.code === "INPUT_UNTYPABLE") return boundBrowserCall(fallback());
       throw e;
     }
   }
 
   async prepare() {
-    if (this.disabled || this.client?.dragging) return;
+    if (this.usingCdp || this.client?.dragging) return;
     try {
       await this.calibrate();
     } catch (error) {
       // A failed post may already have played events. Only measurement failures use CDP.
       if (error instanceof InputError) throw error;
+      if (error instanceof BrowserTimeout) return this.timeoutFallback();
       await this.close();
       this.options.log("Could not calibrate the pointer. Using CDP for this page.");
     }
   }
 
   private async calibrate() {
-    await this.page.bringToFront();
-    this.session ??= await this.page.context().newCDPSession(this.page);
+    // Bound individual reads so a late result cannot resume a timed-out probe.
+    const end = Date.now() + (displayAction.getStore()?.timeout ?? 3000);
+    const read = <T>(task: Promise<T>) => boundBrowserCall(task, end - Date.now());
+    await read(this.page.bringToFront());
+    this.session ??= await read(this.page.context().newCDPSession(this.page));
     const session = this.session;
-    const { bounds, windowId } = await session.send("Browser.getWindowForTarget");
-    const { frameTree } = await session.send("Page.getFrameTree");
+    const { bounds, windowId } = await read(session.send("Browser.getWindowForTarget"));
+    const { frameTree } = await read(session.send("Page.getFrameTree"));
     const { id: frameId, loaderId } = frameTree.frame;
     const document = JSON.stringify([frameId, loaderId]);
     if (this.world?.document !== document) {
-      const { executionContextId } = await session.send("Page.createIsolatedWorld", {
-        frameId,
-        worldName: "turno-input",
-      });
+      const { executionContextId } = await read(
+        session.send("Page.createIsolatedWorld", {
+          frameId,
+          worldName: "turno-input",
+        }),
+      );
       this.world = { document, contextId: executionContextId };
     }
     const { contextId } = this.world;
     const evaluate = async (expression: string) => {
-      const { result, exceptionDetails } = await session.send("Runtime.evaluate", {
-        contextId,
-        expression,
-        returnByValue: true,
-        awaitPromise: true,
-        timeout: 2000,
-      });
+      const { result, exceptionDetails } = await read(
+        session.send("Runtime.evaluate", {
+          contextId,
+          expression,
+          returnByValue: true,
+          awaitPromise: true,
+          timeout: 2000,
+        }),
+      );
       if (exceptionDetails) throw new Error("Could not read the viewport");
       return result.value;
     };
@@ -416,7 +452,7 @@ export class OsPlayer implements InputPlayer {
   }
 
   private async moveTo(x: number, y: number, intermediate: boolean) {
-    if (this.disabled) return this.cdp.move(x, y);
+    if (this.usingCdp) return boundBrowserCall(this.cdp.move(x, y));
     try {
       await this.post([this.position(x, y, intermediate)], () => this.cdp.move(x, y));
     } catch (error) {
@@ -428,7 +464,7 @@ export class OsPlayer implements InputPlayer {
 
   async click(x: number, y: number, options: Parameters<InputPlayer["click"]>[2] = {}) {
     await this.prepare();
-    if (this.disabled) return this.cdp.click(x, y, options);
+    if (this.usingCdp) return boundBrowserCall(this.cdp.click(x, y, options));
     const { button = "left", clickCount = 1, delay } = options;
     const events = [this.position(x, y, false)];
     for (let i = 0; i < clickCount; i++) events.push({ type: "down", button }, sleep(delay), { type: "up", button });
@@ -442,7 +478,7 @@ export class OsPlayer implements InputPlayer {
     await this.post([{ type: "up", button: options.button ?? "left" }], () => this.cdp.up(options));
   }
   async wheel(dx: number, dy: number) {
-    if (!this.disabled) await this.page.bringToFront();
+    await this.focus();
     // planWheel splits a scroll into steps of about 100 CSS pixels. Even a short scroll
     // needs one whole notch on the dominant axis.
     const size = Math.max(Math.abs(dx), Math.abs(dy));
@@ -452,8 +488,8 @@ export class OsPlayer implements InputPlayer {
   }
 
   async press(key: string, options?: { delay?: number }) {
-    if (!KEYS.has(key) && [...key].length !== 1) return this.cdp.press(key, options);
-    if (!this.disabled) await this.page.bringToFront();
+    if (!KEYS.has(key) && [...key].length !== 1) return boundBrowserCall(this.cdp.press(key, options));
+    await this.focus();
     const events: OsEvent[] = KEYS.has(key)
       ? [{ type: "key", key, down: true }, sleep(options?.delay), { type: "key", key, down: false }]
       : [{ type: "char", ch: key, holdMs: Math.max(0, Math.round(options?.delay ?? 0)) }];
@@ -462,8 +498,8 @@ export class OsPlayer implements InputPlayer {
 
   async insertText(text: string) {
     // Text insertion is literal. X11 maps tabs and line breaks to focus and submit keys.
-    if (this.disabled || /\p{Cc}/u.test(text)) return this.cdp.insertText(text);
-    await this.page.bringToFront();
+    if (this.usingCdp || /\p{Cc}/u.test(text)) return boundBrowserCall(this.cdp.insertText(text));
+    await this.focus();
     for (const ch of text) await this.post([{ type: "char", ch }], () => this.cdp.insertText(ch));
   }
 }

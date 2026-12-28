@@ -130,19 +130,22 @@ function setup(mode = "", display = { display: ":42", xauthority: join(sb.home, 
     once: vi.fn(),
     bringToFront: vi.fn(),
     url: () => "about:blank",
-    viewportSize: () => ({ width: 900, height: 760 }),
+    viewportSize: () => (mode === "viewport" ? null : { width: 900, height: 760 }),
+    evaluate: () => new Promise<never>(() => {}),
     context: () => ({ newCDPSession: async () => ({ send, detach: vi.fn(async () => {}) }) }),
   } as unknown as Page;
   const log = vi.fn();
   const takenOver = vi.fn();
   const player = new OsPlayer(page, {
     display,
-    timeout: 120,
     helper: () => ({ state: "ok", target: "linux-x64", path, version: "1", sha256: "test" }),
     log,
     takenOver,
   });
-  const input = new HumanInput({ level: "light", seed: 1 }, { player: () => player, sleep: async () => {} });
+  const input = new HumanInput(
+    { level: "light", seed: 1 },
+    { player: () => player, actionTimeout: 120, sleep: async () => {} },
+  );
   const view = input.wrapTab({ page }).page;
   return { player, view, requests, keyboard, mouse, takenOver, log, bounds, send, input, page, frame };
 }
@@ -420,6 +423,28 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     }
   });
 
+  it("keeps a drag on one transport if a later call changes level", async () => {
+    const { input, player, view, mouse, requests } = setup();
+    try {
+      await input.play(() => view.mouse.move(200, 150));
+      await input.play(() => view.mouse.down());
+      await withHumanizeLevel("off", () => input.play(() => view.mouse.move(310, 220)));
+      await input.play(() => view.mouse.up());
+      expect(mouse.move).not.toHaveBeenCalled();
+      expect(mouse.up).not.toHaveBeenCalled();
+      expect(
+        requests()
+          .flatMap((r) => r.events ?? [])
+          .slice(-2),
+      ).toEqual([
+        { type: "move", x: 644, y: 664 },
+        { type: "up", button: "left" },
+      ]);
+    } finally {
+      await player.close();
+    }
+  });
+
   it("does not probe after the window changes during a drag", async () => {
     const { player, view, bounds, requests } = setup();
     try {
@@ -462,6 +487,37 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
       if (stage === "calibration") expect(mouse.click).toHaveBeenCalledOnce();
       else expect(keyboard.press).toHaveBeenCalledOnce();
       expect(log).toHaveBeenCalledOnce();
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("bounds an initial viewport read and retries X11 on the next action", async () => {
+    const { input, player, view, mouse, requests } = setup("viewport");
+    try {
+      const move = input.play(() => view.mouse.move(50, 60));
+      await input.play(async () => {}, undefined, 700);
+      await move;
+      expect(mouse.move).toHaveBeenCalledExactlyOnceWith(50, 60);
+      await input.play(() => view.mouse.down());
+      await input.play(() => view.mouse.up());
+      expect(mouse.down).toHaveBeenCalledOnce();
+      expect(mouse.up).toHaveBeenCalledOnce();
+      await input.play(() => player.press("a"));
+      expect(requests().at(-1).events[0].ch).toBe("a");
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("bounds the CDP fallback itself without sending a chord twice", async () => {
+    const { player, input, keyboard } = setup();
+    keyboard.press.mockReturnValueOnce(new Promise(() => {}));
+    try {
+      const result = input.play(() => player.press("ControlOrMeta+a")).catch((e) => e);
+      await input.play(async () => {}, undefined, 700);
+      expect(await result).toBeInstanceOf(Error);
+      expect(keyboard.press).toHaveBeenCalledOnce();
     } finally {
       await player.close();
     }

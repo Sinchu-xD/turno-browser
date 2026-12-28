@@ -1,4 +1,18 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Page } from "patchright-core";
+
+/** A stalled browser read changes transport only for the current display action. */
+export const displayAction = new AsyncLocalStorage<{ timeout: number; cdp: boolean }>();
+export class BrowserTimeout extends Error {}
+
+export function boundBrowserCall<T>(task: Promise<T>, ms = displayAction.getStore()?.timeout): Promise<T> {
+  if (ms === undefined) return task;
+  let timer: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new BrowserTimeout("Timed out waiting for Chrome input")), Math.max(1, ms));
+  });
+  return Promise.race([task, deadline]).finally(() => clearTimeout(timer));
+}
 
 export type InputPlayer = Pick<Page["mouse"], "move" | "down" | "up" | "click" | "wheel"> &
   Pick<Page["keyboard"], "press" | "insertText"> & {

@@ -27,7 +27,14 @@ import {
   readingPause,
   siteOf,
 } from "./humanize.js";
-import { type InputPlayer, InputError, playwrightPlayer } from "./input-player.js";
+import {
+  type InputPlayer,
+  InputError,
+  playwrightPlayer,
+  boundBrowserCall,
+  BrowserTimeout,
+  displayAction,
+} from "./input-player.js";
 import { readDetectedHealth } from "./health-detect.js";
 import { readChallenges, readLoggedSites } from "./reputation.js";
 import type { HealthCheck } from "./settings.js";
@@ -363,7 +370,8 @@ export const pointerPlans = new WeakMap<Page["mouse"], { from: Point; box: Box }
 
 export class HumanInput {
   private readonly makePlayer: (page: Page) => InputPlayer;
-  private readonly positioned = new WeakMap<Page, Pick<Page["mouse"], "down" | "up">>();
+  private readonly positioned = new WeakMap<Page, Pick<Page["mouse"], "move" | "down" | "up">>();
+  private readonly dragging = new WeakSet<Page>();
 
   handlesTool(name: string): boolean {
     return (
@@ -418,7 +426,7 @@ export class HumanInput {
     this.playing = true;
     try {
       signal?.throwIfAborted();
-      return await run();
+      return await displayAction.run({ timeout: timeout > 0 ? timeout : this.actionTimeout, cdp: false }, run);
     } finally {
       const next = this.waiting.values().next().value;
       if (next) next();
@@ -531,7 +539,7 @@ export class HumanInput {
   private async viewport(page: Page): Promise<{ width: number; height: number }> {
     const size = page.viewportSize();
     if (size) return size;
-    return await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+    return await boundBrowserCall(page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })));
   }
 
   /** A trusted click inside `box` (page coordinates) at `full`, whatever the page's level (`captcha.ts`). */
@@ -561,7 +569,19 @@ export class HumanInput {
     let from = this.pointers.get(page);
     if (!from) {
       // A page the pointer has not been on: it comes in from somewhere in the middle, never (0, 0).
-      const vp = await this.viewport(page);
+      let vp;
+      try {
+        vp = await this.viewport(page);
+      } catch (error) {
+        const action = displayAction.getStore();
+        if (!(error instanceof BrowserTimeout) || !action) throw error;
+        action.cdp = true;
+        const player = this.player(page);
+        await player.move(to.x, to.y);
+        this.positioned.set(page, page.mouse);
+        this.pointers.set(page, to);
+        return;
+      }
       from = { x: vp.width * this.rng.range(0.3, 0.7), y: vp.height * this.rng.range(0.3, 0.7) };
     }
     const player = this.player(page);
@@ -592,7 +612,8 @@ export class HumanInput {
       this.pointers.set(page, { x: step.x, y: step.y });
     }
     this.pointers.set(page, to);
-    if (this.makePlayer !== playwrightPlayer) this.positioned.set(page, player);
+    if (this.makePlayer !== playwrightPlayer)
+      this.positioned.set(page, displayAction.getStore()?.cdp ? page.mouse : player);
   }
 
   /** Scrolls the element into view in wheel notches, with the pointer over the page (`full`). */
@@ -745,7 +766,7 @@ export class HumanInput {
     if (!player.prepare || options.trial || (Array.isArray(options.modifiers) && options.modifiers.length)) {
       return twice ? locator.dblclick(options) : locator.click(options);
     }
-    await locator.click({ ...options, trial: true });
+    await boundBrowserCall(locator.click({ ...options, trial: true }));
     const box = await locator.boundingBox({ timeout: PREPARE_TIMEOUT_MS });
     if (!box) throw new Error("The click target is no longer visible");
     const position = HumanInput.position(at);
@@ -792,7 +813,7 @@ export class HumanInput {
       if (error instanceof InputError) throw error;
       clicked = false;
     }
-    let attached = (await locator.count().catch(() => 0)) > 0;
+    let attached = (await boundBrowserCall(locator.count()).catch(() => 0)) > 0;
     if (attached) {
       let own = await locator.evaluate(fieldState, undefined, { timeout: PREPARE_TIMEOUT_MS }).catch(() => undefined);
       // XTest acknowledges the display before Chrome processes the click. Give Chrome a
@@ -804,7 +825,7 @@ export class HumanInput {
         }
       }
       // A read that timed out because the page took the element away meanwhile: it is gone.
-      if (!own) attached = (await locator.count().catch(() => 0)) > 0;
+      if (!own) attached = (await boundBrowserCall(locator.count()).catch(() => 0)) > 0;
       if (attached && (!own || !clicked)) return "element";
       if (own?.focused) return { locator, state: own };
     }
@@ -862,7 +883,7 @@ export class HumanInput {
     const by = this.deadline(options);
     // Nothing fits before the reserve: not even counting the element, so Playwright's click goes at once.
     if (by.spent()) return by.rest(options);
-    if ((await locator.count().catch(() => 0)) === 0) return by.rest(options);
+    if ((await boundBrowserCall(locator.count()).catch(() => 0)) === 0) return by.rest(options);
     if (by.spent()) return by.rest(options);
     const box = await locator.boundingBox({ timeout: by.wait() }).catch(() => null);
     if (!box || box.width < MIN_AIM_PX || box.height < MIN_AIM_PX) return by.rest(options);
@@ -979,7 +1000,7 @@ export class HumanInput {
         await this.sleep(clickTiming(l, this.rng).beforePress);
         const pressOptions = { ...options, delay: keyHold(l, this.rng) };
         if (this.makePlayer === playwrightPlayer) return await original.press(key, pressOptions);
-        await original.focus(options);
+        await boundBrowserCall(original.focus(options));
         await this.player(page).press(key, pressOptions);
       },
       dragTo: async (target: Locator, options?: Options) => {
@@ -1017,22 +1038,42 @@ export class HumanInput {
       ...(this.makePlayer === playwrightPlayer
         ? {}
         : {
-            down: (options?: Parameters<InputPlayer["down"]>[0]) => buttons().down(options),
-            up: (options?: Parameters<InputPlayer["up"]>[0]) => buttons().up(options),
+            down: async (options?: Parameters<InputPlayer["down"]>[0]) => {
+              const transport = buttons();
+              if (transport === mouse) await boundBrowserCall(mouse.down(options));
+              else await transport.down(options);
+              this.positioned.set(page, transport);
+              this.dragging.add(page);
+            },
+            up: async (options?: Parameters<InputPlayer["up"]>[0]) => {
+              const transport = buttons();
+              this.dragging.delete(page);
+              if (transport === mouse) await boundBrowserCall(mouse.up(options));
+              else await transport.up(options);
+            },
           }),
       move: async (x: number, y: number, options?: { steps?: number }) => {
         const l = this.levelFor(page, true);
-        if (l === "off") {
-          await mouse.move(x, y, options);
-          if (this.makePlayer !== playwrightPlayer) this.positioned.set(page, mouse);
-          return;
+        if (this.makePlayer === playwrightPlayer && l === "off") return await mouse.move(x, y, options);
+        // A drag can span several calls, each with a different level override.
+        const held = this.dragging.has(page) ? buttons() : undefined;
+        try {
+          if (held === mouse || (l === "off" && !held)) {
+            await boundBrowserCall(mouse.move(x, y, options));
+            this.positioned.set(page, mouse);
+          } else if (l === "off") {
+            await held!.move(x, y);
+            this.pointers.set(page, { x, y });
+          } else await this.travel(page, { x, y }, 40, l);
+        } catch (error) {
+          this.dragging.delete(page);
+          throw error;
         }
-        await this.travel(page, { x, y }, 40, l);
       },
       click: async (x: number, y: number, options?: { delay?: number }) => {
         const l = this.levelFor(page);
         if (l === "off") {
-          await mouse.click(x, y, options);
+          await boundBrowserCall(mouse.click(x, y, options));
           if (this.makePlayer !== playwrightPlayer) this.positioned.set(page, mouse);
           return;
         }
@@ -1040,6 +1081,7 @@ export class HumanInput {
         const timing = clickTiming(l, this.rng);
         await this.sleep(timing.beforePress);
         await this.player(page).click(x, y, { ...options, delay: options?.delay ?? timing.press });
+        if (displayAction.getStore()?.cdp) this.positioned.set(page, mouse);
       },
       wheel: async (dx: number, dy: number) => {
         const level = this.levelFor(page, true);
@@ -1065,7 +1107,7 @@ export class HumanInput {
         // As typing does: no key to press for it, so it goes in like an IME commit. Only a text field
         // takes that: anywhere else the browser drops it without an event or an error.
         if (offKeyboard(key)) {
-          const focused = await page.evaluate(notTakingText);
+          const focused = await boundBrowserCall(page.evaluate(notTakingText));
           if (focused)
             throw new Error(
               `Nothing was typed: "${key}" has no key on the keyboard, so it goes in as text, and ${focused === "the page" ? "no element" : focused} has the focus, which takes no text. Click a text field first, or use browser_type on it.`,
