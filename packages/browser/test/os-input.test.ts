@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { join } from "node:path";
 import type { Locator, Page } from "patchright-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +26,15 @@ it("only writes format 21 when osInput is set and lets the server override it", 
   expect(writeIdentitySettings("work", { osInput: null }, sb.env).version).toBe(1);
 });
 
+it("reads the CLI boolean spellings without silently disabling a setting", () => {
+  const settings = writeIdentitySettings("work", { osInput: true }, sb.env);
+  for (const value of ["ON", " True ", "1", "YES"])
+    expect(osInputEnabled(undefined, { TURNO_BROWSER_OS_INPUT: value })).toBe(true);
+  for (const value of ["OFF", "fALse", "0", "NO"])
+    expect(osInputEnabled(settings, { TURNO_BROWSER_OS_INPUT: value })).toBe(false);
+  expect(osInputEnabled(settings, { TURNO_BROWSER_OS_INPUT: "unknown" })).toBe(true);
+});
+
 it("sets, removes and validates the identity switch", async () => {
   const api = await real();
   api.addIdentity("work", sb.env);
@@ -47,6 +57,8 @@ const metrics = {
   offsetLeft: 5,
   offsetTop: 10,
   scale: 1,
+  width: 890,
+  height: 740,
 };
 
 it("maps CSS coordinates to screen pixels without counting a right panel as a left inset", () => {
@@ -90,16 +102,27 @@ function setup(mode = "") {
       .split("\n")
       .map((line) => JSON.parse(line));
   const bounds = { left: 20, top: 30, width: 1200, height: 850 };
+  const frame = { id: "main", loaderId: "first" };
   const send = vi.fn(async (op: string, args: { expression?: string }) => {
     if (op === "Browser.getWindowForTarget") return { bounds };
-    if (op === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+    if (op === "Page.getFrameTree") return { frameTree: { frame } };
     if (op === "Page.createIsolatedWorld") return { executionContextId: 1 };
+    if (op === "Runtime.evaluate" && args.expression?.includes("elementFromPoint")) {
+      const document = {
+        elementFromPoint: (x: number, y: number) => ({
+          tagName: mode === "frame" && x > 350 && x < 550 && y > 280 && y < 480 ? "IFRAME" : "DIV",
+        }),
+      };
+      return { result: { value: runInNewContext(args.expression, { document, ...metrics, visualViewport: metrics }) } };
+    }
     if (op === "Runtime.evaluate")
-      return { result: { value: args.expression?.includes("screenX") ? metrics : { x: 453, y: 378 } } };
+      return {
+        result: { value: args.expression?.includes("screenX") ? metrics : mode === "miss" ? null : { x: 453, y: 378 } },
+      };
     throw Error(op);
   });
   const keyboard = { press: vi.fn(), insertText: vi.fn() };
-  const mouse = { click: vi.fn(), move: vi.fn(), wheel: vi.fn() };
+  const mouse = { down: vi.fn(), up: vi.fn(), click: vi.fn(), move: vi.fn(), wheel: vi.fn() };
   const page = {
     keyboard,
     mouse,
@@ -119,7 +142,7 @@ function setup(mode = "") {
   });
   const input = new HumanInput({ level: "light", seed: 1 }, { player: () => player, sleep: async () => {} });
   const view = input.wrapTab({ page }).page;
-  return { player, view, requests, keyboard, mouse, takenOver, log, bounds, send, input, page };
+  return { player, view, requests, keyboard, mouse, takenOver, log, bounds, send, input, page, frame };
 }
 
 describe.skipIf(process.platform === "win32")("turno-input", () => {
@@ -157,7 +180,7 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     expect(events).toContainEqual({ type: "move", x: 108, y: 354 });
     expect(events).toContainEqual({ type: "wheel", dx: 1, dy: -2 });
     expect(events).toContainEqual({ type: "wheel", dx: 0, dy: 1 });
-    expect(events).toContainEqual({ type: "char", ch: "A" });
+    expect(events).toContainEqual({ type: "char", ch: "A", holdMs: expect.any(Number) });
     expect(posts.map((r) => r.events)).toContainEqual([
       { type: "key", key: "Enter", down: true },
       { type: "sleep", ms: 24 },
@@ -236,7 +259,16 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     } finally {
       await player.close();
     }
-    expect(requests().map((r) => r.op)).toEqual(["hello", "watch", "post", "hello", "watch", "post", "releaseAll"]);
+    expect(requests().map((r) => r.op)).toEqual([
+      "hello",
+      "watch",
+      "post",
+      "hello",
+      "recover",
+      "watch",
+      "post",
+      "releaseAll",
+    ]);
     expect(
       requests()
         .filter((r) => r.op === "post")
@@ -258,23 +290,193 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     expect(keyboard.press).not.toHaveBeenCalled();
   });
 
-  it("keeps overlapping input tools from moving focus between posts", async () => {
-    const { input, player } = setup();
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => {
-      resolve = done;
-    });
-    const tool = { schema: { name: "browser_type" }, handle: (_ctx: object) => promise };
-    const [wrapped] = humanizeTools([tool as unknown as UpstreamTool], input) as unknown as [typeof tool];
-    const first = wrapped.handle({});
+  it("keeps an auto drag on the transport of its starting move", async () => {
+    const { page, player, mouse } = setup();
+    const human = new HumanInput({ level: "auto" }, { player: () => player });
+    const view = human.wrapTab({ page }).page;
     try {
-      await expect(wrapped.handle({})).rejects.toMatchObject({ code: "INPUT_BUSY" });
+      await view.mouse.move(70, 80);
+      await view.mouse.down();
+      await view.mouse.move(90, 110);
+      await view.mouse.up();
+      expect(mouse.move).toHaveBeenCalledTimes(2);
+      expect(mouse.down).toHaveBeenCalledOnce();
+      expect(mouse.up).toHaveBeenCalledOnce();
     } finally {
-      resolve();
-      await first;
       await player.close();
     }
-    await wrapped.handle({});
+  });
+
+  it("queues tools in order, removes cancelled calls and respects the deadline", async () => {
+    const { input, player } = setup();
+    const order: number[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((done) => {
+      release = done;
+    });
+    const tool = {
+      schema: { name: "browser_type" },
+      handle: async (_ctx: object, n: number, _r?: unknown, _signal?: AbortSignal) => {
+        order.push(n);
+        if (n === 1) await held;
+      },
+    };
+    const [wrapped] = humanizeTools([tool as unknown as UpstreamTool], input) as unknown as [typeof tool];
+    const first = wrapped.handle({}, 1);
+    const next = wrapped.handle({}, 2).catch((e) => e);
+    const controller = new AbortController();
+    const cancelled = wrapped.handle({}, 3, undefined, controller.signal).catch((e) => e);
+    controller.abort();
+    const last = wrapped.handle({}, 4).catch((e) => e);
+    try {
+      await expect(input.play(async () => order.push(5), undefined, 15)).rejects.toMatchObject({ code: "INPUT_BUSY" });
+      expect(order).toEqual([1]);
+      expect(await cancelled).toBeInstanceOf(Error);
+    } finally {
+      release();
+      await Promise.all([first, next, last]);
+      await player.close();
+    }
+    expect(order).toEqual([1, 2, 4]);
+  });
+
+  it.each(["fill", "press", "clickIn"])(
+    "queues standalone %s behind the same guard as a stock action",
+    async (action) => {
+      const { input, player, page } = setup();
+      let release!: () => void;
+      const held = input.play(
+        () =>
+          new Promise<void>((done) => {
+            release = done;
+          }),
+      );
+      await Promise.resolve();
+      const locator = { evaluate: vi.fn(async () => ({ text: true, focused: true, empty: true })), focus: vi.fn() };
+      const wrapped = input.wrapLocator(locator as unknown as Locator, page);
+      const waiting =
+        action === "fill"
+          ? wrapped.fill("a")
+          : action === "press"
+            ? wrapped.press("Enter")
+            : input.clickIn(page, { x: 30, y: 50, width: 40, height: 40 });
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      try {
+        expect(locator.evaluate).not.toHaveBeenCalled();
+        expect(locator.focus).not.toHaveBeenCalled();
+        expect(page.bringToFront).not.toHaveBeenCalled();
+      } finally {
+        release();
+        await held;
+        await waiting;
+        await player.close();
+      }
+    },
+  );
+
+  it("allows focus to reach a field after an X11 click", async () => {
+    const { input, page, player, requests } = setup();
+    let reads = 0;
+    const locator = {
+      evaluate: async () => ({ text: true, focused: ++reads >= 3, empty: true, hints: { pagePassword: true } }),
+      click: vi.fn(),
+      count: async () => 1,
+      scrollIntoViewIfNeeded: vi.fn(),
+      boundingBox: async () => ({ x: 20, y: 40, width: 100, height: 30 }),
+      press: vi.fn(),
+    };
+    try {
+      await input.wrapLocator(locator as unknown as Locator, page).fill("q");
+    } finally {
+      await player.close();
+    }
+    expect(locator.press).not.toHaveBeenCalled();
+    expect(requests().flatMap((r) => r.events ?? [])).toContainEqual(expect.objectContaining({ ch: "q" }));
+  });
+
+  it("probes outside a frame at the center", async () => {
+    const { player, requests } = setup("frame");
+    try {
+      await player.prepare();
+    } finally {
+      await player.close();
+    }
+    const last = requests()
+      .flatMap((r) => r.events ?? [])
+      .at(-1);
+    expect(last.x < 730 || last.x > 1130 || last.y < 780 || last.y > 1180).toBe(true);
+  });
+
+  it("moves away first even when the pointer starts on the probe", async () => {
+    const { player, requests } = setup();
+    try {
+      await player.prepare();
+    } finally {
+      await player.close();
+    }
+    const moves = requests().flatMap((r) => r.events ?? []);
+    expect(moves).toHaveLength(2);
+    expect(moves[0]).not.toEqual(moves[1]);
+  });
+
+  it("falls back for the page once when no probe event arrives", async () => {
+    const { player, view, mouse, log } = setup("miss");
+    try {
+      await view.mouse.click(100, 80);
+      await view.mouse.click(120, 80);
+    } finally {
+      await player.close();
+    }
+    expect(mouse.click).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/calibrat.*CDP/i));
+  });
+
+  it("reuses the world until the document changes", async () => {
+    const { player, send, frame } = setup();
+    try {
+      await player.prepare();
+      await player.prepare();
+      expect(send.mock.calls.filter(([op]) => op === "Page.createIsolatedWorld")).toHaveLength(1);
+      frame.loaderId = "next";
+      await player.prepare();
+      expect(send.mock.calls.filter(([op]) => op === "Page.createIsolatedWorld")).toHaveLength(2);
+    } finally {
+      await player.close();
+    }
+  });
+
+  it.each([
+    [42, -20],
+    [900, 50],
+    [50, 600],
+    [4, 20],
+  ])("refuses a point outside the viewport or display (%i,%i)", async (x, y) => {
+    const { player, requests } = setup();
+    try {
+      await expect(player.click(x!, y!)).rejects.toMatchObject({ code: "INPUT_REFUSED" });
+    } finally {
+      await player.close();
+    }
+    expect(
+      requests()
+        .flatMap((r) => r.events ?? [])
+        .some((e) => e.type === "down"),
+    ).toBe(false);
+  });
+
+  it("budgets all sleeps and holds before timing out", async () => {
+    const { player } = setup();
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    try {
+      await player.press("a", { delay: 15000 });
+      await player.press("Tab", { delay: 16000 });
+      const waits = timers.mock.calls.map((c) => Number(c[1]));
+      expect(waits.some((n) => n >= 25000 && n < 26000)).toBe(true);
+      expect(waits.some((n) => n >= 26000)).toBe(true);
+    } finally {
+      timers.mockRestore();
+      await player.close();
+    }
   });
 
   it("restarts once, then logs once and keeps the page on CDP", async () => {

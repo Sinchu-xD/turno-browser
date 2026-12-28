@@ -266,6 +266,11 @@ describe("browser doctor: Chrome and the system", () => {
     expect(await row()).toMatch(/off/);
     writeIdentitySettings("work", { osInput: true }, sb.env);
     expect(await row()).toMatch(/on.*Xvfb/);
+    writeIdentitySettings("work", { humanize: { level: "off" } }, sb.env);
+    expect(await row()).toMatch(/on.*explicit/i);
+    sb.env.TURNO_BROWSER_OS_INPUT = "maybe";
+    expect(await row()).toMatch(/invalid.*ignored/i);
+    delete sb.env.TURNO_BROWSER_OS_INPUT;
     sb.env.DISPLAY = ":42";
     expect(await row()).toMatch(/off.*DISPLAY/);
   });
@@ -468,7 +473,6 @@ describe("browser doctor: identities", () => {
         level: "ok",
         text: "signed in at https://mail.example.com/ (checked 2026-11-17T15:50:00.000Z)",
       },
-      { area: "identity client", level: "info", text: "OS input off: disabled by setting (default off)" },
     ]);
   });
 
