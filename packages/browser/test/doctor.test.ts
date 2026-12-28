@@ -468,6 +468,7 @@ describe("browser doctor: identities", () => {
         level: "ok",
         text: "signed in at https://mail.example.com/ (checked 2026-11-17T15:50:00.000Z)",
       },
+      { area: "identity client", level: "info", text: "OS input off: disabled by setting (default off)" },
     ]);
   });
 

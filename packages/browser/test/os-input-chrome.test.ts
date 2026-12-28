@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { chromium } from "patchright-core";
@@ -52,7 +52,6 @@ it.skipIf(!target || !xvfb || !binary)(
     const bytes = readFileSync(binary!);
     const name = nativePackageName(target!);
     sb.write("package.json", JSON.stringify({ name, version: "1" }));
-    const { writeFileSync, mkdirSync } = await import("node:fs");
     mkdirSync(sb.home + "/bin");
     writeFileSync(sb.home + "/bin/turno-input", bytes, { mode: 0o755 });
     const helper = () =>

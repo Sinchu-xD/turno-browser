@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "patchright-core";
+import type { Locator, Page } from "patchright-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HumanInput } from "../src/human-input.js";
 import { OsPlayer, osInputEnabled, screenPoint } from "../src/os-input.js";
 import { writeIdentitySettings } from "../src/settings.js";
+import { cli, fakeIo, real } from "./cli/helpers.js";
 import { type Sandbox, sandbox } from "./helpers/sandbox.js";
 
 let sb: Sandbox;
@@ -14,13 +15,24 @@ beforeEach(() => {
 afterEach(() => sb.cleanup());
 
 it("only writes format 21 when osInput is set and lets the server override it", () => {
-  expect(osInputEnabled({}, {})).toBe(false);
+  expect(osInputEnabled(undefined, {})).toBe(false);
   const settings = writeIdentitySettings("work", { osInput: true }, sb.env);
   expect(settings.version).toBe(21);
   expect(osInputEnabled(settings, {})).toBe(true);
   expect(osInputEnabled(settings, { TURNO_BROWSER_OS_INPUT: "off" })).toBe(false);
-  expect(osInputEnabled({}, { TURNO_BROWSER_OS_INPUT: "on" })).toBe(true);
+  expect(osInputEnabled(undefined, { TURNO_BROWSER_OS_INPUT: "on" })).toBe(true);
   expect(writeIdentitySettings("work", { osInput: null }, sb.env).version).toBe(1);
+});
+
+it("sets, removes and validates the identity switch", async () => {
+  const api = await real();
+  api.addIdentity("work", sb.env);
+  const set = (value: string) => cli(api).run("set", ["work", "--os-input", value], fakeIo(sb.env));
+  await expect(set("bad")).rejects.toThrow(/--os-input/);
+  await set("on");
+  expect(api.checkIdentitySettings("work", sb.env).settings?.osInput).toBe(true);
+  await set("off");
+  expect(api.checkIdentitySettings("work", sb.env).settings?.osInput).toBeUndefined();
 });
 
 const metrics = {
@@ -98,7 +110,7 @@ function setup(mode = "") {
   });
   const input = new HumanInput({ level: "light", seed: 1 }, { player: () => player, sleep: async () => {} });
   const view = input.wrapTab({ page }).page;
-  return { player, view, requests, keyboard, mouse, takenOver, log, bounds, send };
+  return { player, view, requests, keyboard, mouse, takenOver, log, bounds, send, input, page };
 }
 
 describe.skipIf(process.platform === "win32")("turno-input", () => {
@@ -175,6 +187,25 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
       expect(keyboard.press).not.toHaveBeenCalled();
     },
   );
+
+  it("does not retry a locator click when a person takes over during the path", async () => {
+    const { player, mouse, input, page, takenOver } = setup("INPUT_TAKEN_OVER");
+    const locator = {
+      click: vi.fn(),
+      scrollIntoViewIfNeeded: vi.fn(),
+      boundingBox: async () => ({ x: 20, y: 40, width: 100, height: 30 }),
+    };
+    try {
+      await expect(input.wrapLocator(locator as unknown as Locator, page).click()).rejects.toMatchObject({
+        code: "INPUT_TAKEN_OVER",
+      });
+    } finally {
+      await player.close();
+    }
+    expect(locator.click).not.toHaveBeenCalled();
+    expect(mouse.click).not.toHaveBeenCalled();
+    expect(takenOver).toHaveBeenCalledOnce();
+  });
 
   it("refuses another backend before posting", async () => {
     const { player, view, requests } = setup("wrong");
