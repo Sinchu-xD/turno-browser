@@ -363,6 +363,15 @@ export const pointerPlans = new WeakMap<Page["mouse"], { from: Point; box: Box }
 
 export class HumanInput {
   private readonly makePlayer: (page: Page) => InputPlayer;
+  private readonly positioned = new WeakMap<Page, Pick<Page["mouse"], "down" | "up">>();
+
+  handlesTool(name: string): boolean {
+    return (
+      HUMANIZED_TOOLS.has(name) ||
+      (this.makePlayer !== playwrightPlayer && (name === "browser_mouse_down" || name === "browser_mouse_up"))
+    );
+  }
+
   private readonly players = new WeakMap<Page, InputPlayer>();
 
   private player(page: Page): InputPlayer {
@@ -578,10 +587,12 @@ export class HumanInput {
         await player.move(to.x, to.y);
         break;
       }
-      await player.move(step.x, step.y);
+      if (player.moveIntermediate && step !== steps.at(-1)) await player.moveIntermediate(step.x, step.y);
+      else await player.move(step.x, step.y);
       this.pointers.set(page, { x: step.x, y: step.y });
     }
     this.pointers.set(page, to);
+    if (this.makePlayer !== playwrightPlayer) this.positioned.set(page, player);
   }
 
   /** Scrolls the element into view in wheel notches, with the pointer over the page (`full`). */
@@ -1000,23 +1011,31 @@ export class HumanInput {
   /** A humanized view of the page's mouse (the coordinate tools). */
   private wrapMouse(page: Page): Page["mouse"] {
     const mouse = page.mouse;
+    const buttons = () =>
+      this.positioned.get(page) ?? (this.levelFor(page, true) === "off" ? mouse : this.player(page));
     return overlay(mouse, {
       ...(this.makePlayer === playwrightPlayer
         ? {}
         : {
-            down: (options?: Parameters<InputPlayer["down"]>[0]) =>
-              (this.levelFor(page, true) === "off" ? mouse : this.player(page)).down(options),
-            up: (options?: Parameters<InputPlayer["up"]>[0]) =>
-              (this.levelFor(page, true) === "off" ? mouse : this.player(page)).up(options),
+            down: (options?: Parameters<InputPlayer["down"]>[0]) => buttons().down(options),
+            up: (options?: Parameters<InputPlayer["up"]>[0]) => buttons().up(options),
           }),
       move: async (x: number, y: number, options?: { steps?: number }) => {
         const l = this.levelFor(page, true);
-        if (l === "off") return await mouse.move(x, y, options);
+        if (l === "off") {
+          await mouse.move(x, y, options);
+          if (this.makePlayer !== playwrightPlayer) this.positioned.set(page, mouse);
+          return;
+        }
         await this.travel(page, { x, y }, 40, l);
       },
       click: async (x: number, y: number, options?: { delay?: number }) => {
         const l = this.levelFor(page);
-        if (l === "off") return await mouse.click(x, y, options);
+        if (l === "off") {
+          await mouse.click(x, y, options);
+          if (this.makePlayer !== playwrightPlayer) this.positioned.set(page, mouse);
+          return;
+        }
         await this.travel(page, { x, y }, 40, l);
         const timing = clickTiming(l, this.rng);
         await this.sleep(timing.beforePress);
@@ -1099,7 +1118,7 @@ export class HumanInput {
  */
 export function humanizeTools<T extends UpstreamTool>(tools: readonly T[], input: HumanInput): T[] {
   return tools.map((tool) => {
-    if (!HUMANIZED_TOOLS.has(tool.schema.name)) return tool;
+    if (!input.handlesTool(tool.schema.name)) return tool;
     const handled = tool as unknown as HandledTool;
     const handle: Handle = (context, params, response, signal) =>
       input.play(() => handled.handle(input.wrapContext(context), params, response, signal), signal);

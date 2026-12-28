@@ -167,6 +167,9 @@ function connect(path: string, display: Display) {
         posting = false;
       }
     },
+    get dragging() {
+      return held.size > 0;
+    },
     async cancelDrag() {
       if (held.size && !stopped) await release();
     },
@@ -314,7 +317,7 @@ export class OsPlayer implements InputPlayer {
   }
 
   async prepare() {
-    if (this.disabled) return;
+    if (this.disabled || this.client?.dragging) return;
     try {
       await this.calibrate();
     } catch (error) {
@@ -371,11 +374,27 @@ export class OsPlayer implements InputPlayer {
     this.mapping = { key, metrics, offset: { x: probe.x - measured.x, y: probe.y - measured.y } };
   }
 
-  private position(x: number, y: number): OsEvent {
+  private position(x: number, y: number, intermediate: boolean): OsEvent {
     if (!this.mapping) throw new InputError("INPUT_HELPER", "Missing turno-input calibration");
     const { metrics, offset } = this.mapping;
     const point = screenPoint(metrics, { x, y });
     const target = { x: point.x + offset.x, y: point.y + offset.y };
+    if (intermediate) {
+      // Intersect the calibrated viewport and Xvfb in physical pixels. The far edge is exclusive.
+      const origin = screenPoint(metrics, { x: metrics.offsetLeft, y: metrics.offsetTop });
+      const left = origin.x + offset.x;
+      const top = origin.y + offset.y;
+      const scale = metrics.devicePixelRatio * metrics.scale;
+      const right = Math.min(XVFB_SIZE.width, left + Math.round(metrics.width * scale));
+      const bottom = Math.min(XVFB_SIZE.height, top + Math.round(metrics.height * scale));
+      if (right <= Math.max(0, left) || bottom <= Math.max(0, top))
+        throw new InputError("INPUT_REFUSED", "The viewport is outside the virtual screen");
+      return {
+        type: "move",
+        x: Math.max(0, left, Math.min(target.x, right - 1)),
+        y: Math.max(0, top, Math.min(target.y, bottom - 1)),
+      };
+    }
     if (
       x < metrics.offsetLeft ||
       y < metrics.offsetTop ||
@@ -387,10 +406,18 @@ export class OsPlayer implements InputPlayer {
     return { type: "move", ...target };
   }
 
-  async move(x: number, y: number) {
+  moveIntermediate(x: number, y: number) {
+    return this.moveTo(x, y, true);
+  }
+
+  move(x: number, y: number) {
+    return this.moveTo(x, y, false);
+  }
+
+  private async moveTo(x: number, y: number, intermediate: boolean) {
     if (this.disabled) return this.cdp.move(x, y);
     try {
-      await this.post([this.position(x, y)], () => this.cdp.move(x, y));
+      await this.post([this.position(x, y, intermediate)], () => this.cdp.move(x, y));
     } catch (error) {
       // A coordinate drag stops here on an invalid point, before the caller reaches up().
       await this.client?.cancelDrag();
@@ -402,7 +429,7 @@ export class OsPlayer implements InputPlayer {
     await this.prepare();
     if (this.disabled) return this.cdp.click(x, y, options);
     const { button = "left", clickCount = 1, delay } = options;
-    const events = [this.position(x, y)];
+    const events = [this.position(x, y, false)];
     for (let i = 0; i < clickCount; i++) events.push({ type: "down", button }, sleep(delay), { type: "up", button });
     await this.post(events, () => this.cdp.click(x, y, options));
   }
@@ -433,7 +460,8 @@ export class OsPlayer implements InputPlayer {
   }
 
   async insertText(text: string) {
-    if (this.disabled) return this.cdp.insertText(text);
+    // Text insertion is literal. X11 maps tabs and line breaks to focus and submit keys.
+    if (this.disabled || /\p{Cc}/u.test(text)) return this.cdp.insertText(text);
     await this.page.bringToFront();
     for (const ch of text) await this.post([{ type: "char", ch }], () => this.cdp.insertText(ch));
   }

@@ -4,6 +4,8 @@ export type InputPlayer = Pick<Page["mouse"], "move" | "down" | "up" | "click" |
   Pick<Page["keyboard"], "press" | "insertText"> & {
     /** Refresh the screen mapping before playing a pointer path. */
     prepare?(): Promise<void>;
+    /** A curve may leave the viewport between two visible endpoints. */
+    moveIntermediate?(x: number, y: number): Promise<void>;
   };
 
 export function playwrightPlayer(page: Page): InputPlayer {
