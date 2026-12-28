@@ -138,6 +138,7 @@ const card = { since: 0, timer: 0 };
 function now(iconName, title, detail, tone, running, ask) {
   const el = $("now");
   setTone(el, tone || "muted");
+  document.body.dataset.tone = tone || "muted";
   el.classList.toggle("ask", !!ask);
   el.classList.toggle("bad", tone === "bad");
   $("now-acts").hidden = !ask;
@@ -295,6 +296,7 @@ function stepLines(s) {
       s.stuck ? "stuck" : bad ? "error" : handed ? "human" : kind,
       bad ? "bad" : s.outcome === "not-run" || handed ? "human" : toneOf(kind),
     );
+    li.classList.toggle("quiet", kind === "read" || kind === "locate");
     const what = span("what", handed ? "" : actionOf(s.tool) + (s.target ? " " : ""));
     if (handed) {
       const [before, after] = (s.target ? S.handedLine : S.handedPlain).split("{what}");
@@ -390,7 +392,16 @@ function render(s) {
   if (s.paused && !run.human && !teaching) $("now-t").textContent = text;
   else if (s.stuck && !run.human) {
     pill(S.looksStuck, "bad", false);
-    now("stuck", S.looksStuck, text, "bad", false);
+    // The heading already says it looks stuck: the card shows only the reason, the part of the
+    // sentence from {action} on ("Click Continue failed 3 times in a row.").
+    const reason = T.stuck.slice(Math.max(0, T.stuck.indexOf("{action}")));
+    now(
+      "stuck",
+      S.looksStuck,
+      fill(reason, { action: stepText(s.stuck.tool, s.stuck.target), n: s.stuck.count }),
+      "bad",
+      false,
+    );
   }
   if (!s.paused && !s.stuck && teach.phase !== "teaching" && teach.phase !== "review") {
     if (run.open) pill(S.kinds[run.open.kind] || S.kinds.other, toneOf(run.open.kind), true);
@@ -625,20 +636,29 @@ function teachLine(v, review) {
   if (v.chars !== undefined && !(v.param && v.param.locked)) what.append(span("meta", fill(TT.chars, { n: v.chars })));
   if (v.param && v.param.locked) what.append(span("meta", TT.locked));
   else if (v.param && review) {
-    const pick = document.createElement("select");
-    pick.setAttribute("aria-label", v.target || v.param.name);
+    const pick = document.createElement("fieldset");
+    pick.className = "value-options";
+    const legend = document.createElement("legend");
+    legend.className = "sr";
+    legend.textContent = v.target || v.param.name;
+    pick.append(legend);
     for (const [value, text] of [
       ["param", TT.param],
       ["fixed", TT.fixed],
       ["sensitive", TT.sensitive],
     ]) {
-      const o = document.createElement("option");
-      o.value = value;
-      o.textContent = text;
-      pick.append(o);
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = `value-${v.id}`;
+      input.value = value;
+      input.checked = (edit.value || "param") === value;
+      input.onchange = () => {
+        if (input.checked) edits.set(v.id, { ...edits.get(v.id), value });
+      };
+      label.append(input, span("", text));
+      pick.append(label);
     }
-    pick.value = edit.value || "param";
-    pick.onchange = () => edits.set(v.id, { ...edits.get(v.id), value: pick.value });
     what.append(pick);
   }
   li.append(ic, what);
@@ -676,6 +696,7 @@ function showTeach() {
     $("take").hidden = true;
     pill("", "type", true);
   } else if (teachShown) pill(S.idle, "muted", false);
+  document.body.classList.toggle("teaching", busy);
   teachShown = busy;
 }
 let shown = "";
