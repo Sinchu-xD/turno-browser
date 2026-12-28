@@ -250,6 +250,26 @@ describe("browser doctor: Chrome and the system", () => {
     },
   );
 
+  it("explains OS input for an identity on a private display only", async () => {
+    addIdentity("work", sb.env);
+    sb.env.TURNO_BROWSER_VIRTUAL_DISPLAY = "auto";
+    const row = async () =>
+      (
+        await doctor({
+          platform: "linux",
+          xvfb: () => "/bin/Xvfb",
+          xDisplays: () => [],
+          procTable: () => new Map(),
+          native: () => ({ state: "ok", target: "linux-x64", path: "/bin/turno-input", version: "1", sha256: "ab" }),
+        })
+      ).checks.find((c) => c.area === "identity work" && c.text.startsWith("OS input"))?.text;
+    expect(await row()).toMatch(/off/);
+    writeIdentitySettings("work", { osInput: true }, sb.env);
+    expect(await row()).toMatch(/on.*Xvfb/);
+    sb.env.DISPLAY = ":42";
+    expect(await row()).toMatch(/off.*DISPLAY/);
+  });
+
   it("reports turno-input on Linux: in use, not in use, or refused with the reinstall command", async () => {
     const linux = (native: () => NativeHelper) =>
       doctor({ platform: "linux", native, xDisplays: () => [], xvfb: () => undefined, procTable: () => new Map() });
