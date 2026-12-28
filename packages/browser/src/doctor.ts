@@ -35,7 +35,14 @@ import {
   lightpandaCookieJar,
   lightpandaInstallHint,
 } from "./engine-lightpanda.js";
-import { findTurnoXvfbs, findXvfb, ownXvfbFolder, sweepOrphanXvfbs, virtualDisplayMode } from "./virtual-display.js";
+import {
+  findTurnoXvfbs,
+  findXvfb,
+  ownXvfbFolder,
+  sweepOrphanXvfbs,
+  virtualDisplayMode,
+  virtualDisplaySkip,
+} from "./virtual-display.js";
 import {
   type CamoufoxInfo,
   type PlaywrightCoreInfo,
@@ -82,6 +89,7 @@ import { NEAREST_MS, nearestSetting } from "./nearest.js";
 import { enabledDriverPatches, settingEnv } from "./driver-patches/hook.js";
 import { DRIVER_PATCHES } from "./driver-patches/index.js";
 import { driverPatchOutcomes, serverDriverPatches, unavailableReason } from "./driver-patches/report.js";
+import { osInputEnabled } from "./os-input.js";
 import { type NativeHelper, nativeHelper, nativePackageName, nativeTarget } from "./native.js";
 
 /**
@@ -497,21 +505,42 @@ function codeHelperCheck(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Doc
   }
 }
 
-/**
- * turno-input, the input helper of the optional native package (Linux only): whether it is
- * installed and has the digest this release recorded. Absent is not a problem: nothing needs it
- * yet. A mismatch is a failure, because turno-browser refuses to run that binary.
- */
-function nativeCheck(platform: NodeJS.Platform, native: () => NativeHelper = nativeHelper): DoctorCheck[] {
-  if (platform !== "linux") return [];
-  let n: NativeHelper;
+/** Check the binary once, even when many identities use it. */
+function inspectNative(platform: NodeJS.Platform, native: () => NativeHelper = nativeHelper): NativeHelper | undefined {
+  if (platform !== "linux") return undefined;
   try {
-    n = native();
+    return native();
   } catch (err) {
-    // nativeHelper reports what it finds; anything it throws is still the refused row, never a crash.
     const target = nativeTarget(platform, process.arch) ?? "linux-x64";
-    n = { state: "mismatch", target, reason: (err as Error).message };
+    return { state: "mismatch", target, reason: (err as Error).message };
   }
+}
+
+function osInputCheck(
+  id: string,
+  env: NodeJS.ProcessEnv,
+  opts: DoctorOptions,
+  helper: NativeHelper | undefined,
+): DoctorCheck {
+  const area = `identity ${id}`;
+  const off = (why: string): DoctorCheck => ({ area, level: "info", text: `OS input off: ${why}` });
+  const { settings, problems } = checkIdentitySettings(id, env);
+  if (problems.length) return off("invalid identity settings");
+  if (!osInputEnabled(settings, env)) return off("disabled by setting (default off)");
+  if (!helper) return off("requires Linux");
+  if (settings?.attach || (settings?.engine && settings.engine !== "chrome"))
+    return off("requires the identity's own Chrome");
+  if (settings?.humanize?.level === "off") return off("humanize is off");
+  const skip = virtualDisplaySkip("linux", env, /^(1|true)$/i.test(env.PLAYWRIGHT_MCP_HEADLESS ?? ""));
+  if (skip) return off(skip);
+  if (virtualDisplayMode(env) === "off") return off("virtual display is off");
+  if (!(opts.xvfb ?? findXvfb)(env)) return off("Xvfb is not installed");
+  if (helper.state !== "ok") return off(helper.reason);
+  return { area, level: "ok", text: "OS input on for humanized actions in headed Chrome on the server's own Xvfb" };
+}
+
+function nativeCheck(n: NativeHelper | undefined): DoctorCheck[] {
+  if (!n) return [];
   if (n.state === "ok")
     return [
       {
@@ -1432,13 +1461,14 @@ async function collect(
   // One read of the process table, after the smoke launch, for every check that looks at it.
   const table = (opts.procTable ?? readProcTable)();
   const procs = () => table;
+  const helper = inspectNative(platform, opts.native);
   checks.push(
     ...systemChecks(env, platform, opts.xDisplays, opts.xvfb),
     ...xvfbChecks(table),
     ...fontCheck(platform, opts.fontFamilies),
     secretStoreCheck(env, platform, opts),
     ...codeHelperCheck(env, platform),
-    ...nativeCheck(platform, opts.native),
+    ...nativeCheck(helper),
     await memoryCheck(opts.memory ?? memoryPressureProbe()),
   );
   const ids = identityIds(env);
@@ -1458,6 +1488,7 @@ async function collect(
   for (const id of ids)
     checks.push(
       ...identityChecks(id, env, now, opts.servers, installed, procs, platform),
+      osInputCheck(id, env, opts, helper),
       ...(await networkRows(id, env, opts)),
       ...(await vaultRows(id, env, opts)),
       ...passkeyRows(id, env),

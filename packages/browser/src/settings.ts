@@ -118,9 +118,9 @@ import { parseDuration, parseSize } from "./units.js";
  *   keeps the page untouched, `"visual"`, `"balanced"`, `"fast"` or `"auto"`.
  * - `color` (format 19): the identity's palette, one of `PALETTE_NAMES` (`presence.ts`); absent,
  *   the palette its id hashes to.
- * - `osInput` (format 21): play humanized input through X11 on the server's own Xvfb.
  * - `windowColor` (format 20): `true` gives the identity's Chrome window its color
  *   (`window-color.ts`); off by default, and only the person sets it.
+ * - `osInput` (format 21): play humanized input through X11 on the server's own Xvfb.
  *
  * A key that is not in the file takes the default the code resolves at launch (`defaults.ts`),
  * from the context: headless or windowed, the live view, memory pressure, the engine, the policy.

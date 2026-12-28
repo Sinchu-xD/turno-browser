@@ -96,6 +96,7 @@ Every feature has a default that turno works out when Chrome starts, from what i
 | [Natural language actions](/docs/browser/natural-language-and-captchas#which-model-answers) | on | when the client offers MCP sampling, an API key is in the environment, or the Claude Code CLI or Codex is on the PATH; off when the policy turns them off |
 | [Proxy](/docs/browser/network#the-systems-proxy) | the system's | when `identity.json` has none; `--proxy-server off` connects directly |
 | [Captcha solving](/docs/browser/natural-language-and-captchas#captcha-solving) | a person answers | solved when `TURNO_BROWSER_CAPTCHA_ENDPOINT` and `TURNO_BROWSER_CAPTCHA_KEY` are set |
+| [OS input](#os-input) | off | `turno-browser set <id> --os-input on` |
 | [Window color](#window-color) | off | `turno-browser set <id> --window-color on` |
 
 A tool of a capability that is off, by one of these defaults or because the server's `--caps` leaves it out, is not in the agent's tool list, and a call to it is refused before the browser starts, with the reason, instead of failing as an unknown tool:
@@ -151,6 +152,10 @@ turno-browser set app --geolocation none                # the system's again
 ```
 
 `exit` takes the point from the proxy exit lookup, to two decimals (about 1 km), kept for a day per proxy and proxy user name; the user name is kept only as a hash keyed by a random salt in `exit-geo.salt` (0600) next to the cache, and the exit check keys its lookups the same way. A salt that is not a regular 0600 file of 32 bytes is made again, but a folder in its place is left alone; with a folder there, or when it cannot be made, no lookup is kept. With no proxy, with the lookup off (`TURNO_BROWSER_EXIT_CHECK=0`), or when it fails, every site is denied the location, and the server's log says why: it never falls back to the computer's own location, which would contradict the proxy. Only the Chrome turno launches sets it, and a session export never carries it.
+
+## OS input
+
+`turno-browser set <id> --os-input on` sets `osInput` in `identity.json` (format 21). On Linux, when the server starts its own Xvfb for headed Chrome, humanized pointer and keyboard actions use the verified `turno-input` helper. Key combinations and characters the layout cannot type use Chrome's DevTools connection. If the helper exits twice, the page switches to that connection for the rest of its life. The setting is off by default. Use `--os-input off` to remove it or set `TURNO_BROWSER_OS_INPUT=on` or `off` for a server. Run `turno-browser doctor` to check which identities can use it.
 
 ## Window color
 

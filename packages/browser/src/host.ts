@@ -116,6 +116,9 @@ import { type LastClick, classifyClick, lastClickRefusal, unreadClickRefusal } f
 import { Notifier, RunWatch, notifyOffByEnv } from "./notify.js";
 import { MemoryWatch } from "./memory.js";
 import { PACKAGE_VERSION, runtimeReport } from "./runtime-stats.js";
+import { OsPlayer, osInputEnabled } from "./os-input.js";
+import type { VirtualDisplay } from "./virtual-display.js";
+import { nativeHelper } from "./native.js";
 import { PageActivity } from "./page-activity.js";
 import { pageScriptsOn } from "./page-script-tool.js";
 import { consented } from "./consent.js";
@@ -328,6 +331,7 @@ import type { TurnoNote } from "./notes.js";
 export const SERVER_INFO = { name: "turno-browser", version: PACKAGE_VERSION };
 
 export interface HostOptions {
+  virtualDisplay?: VirtualDisplay;
   config: McpConfig;
   cliOptions: Record<string, unknown>;
   /** Turno tools of this host (default: `TURNO_TOOLS`). */
@@ -1213,6 +1217,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
       offTools: ReadonlyMap<string, string>;
       turno: Map<string, TurnoTool>;
       engine: Engine;
+      virtualDisplay?: VirtualDisplay;
       identity?: IdentityRef;
       tuning: TuningFlags;
       redactor: Redactor;
@@ -1532,9 +1537,38 @@ class SessionBackend extends EventEmitter implements ServerBackend {
         process.stderr.write(`turno-browser-mcp: ${readModeNote}\n`);
       }
       // Human-like input (`auto` by default): the input tools of this browser run on humanized tabs.
+      const display = this.host.virtualDisplay;
+      const osInput =
+        identity &&
+        osInputEnabled(settings, identity.env) &&
+        process.platform === "linux" &&
+        display &&
+        display.display === identity.env.DISPLAY &&
+        display.xauthority === identity.env.XAUTHORITY &&
+        launched.engine === "chrome" &&
+        !launched.userBrowser &&
+        config.browser.launchOptions?.headless !== true;
+      const helper = osInput ? nativeHelper() : undefined;
+      const logInput = (line: string) => {
+        process.stderr.write(`turno-browser-mcp: ${line}\n`);
+      };
+      if (helper && helper.state !== "ok") logInput(`OS input off: ${helper.reason}`);
       const humanOptions = identity
         ? {
             persona: identity.id,
+            ...(display && helper?.state === "ok"
+              ? {
+                  player: (page: Page) =>
+                    new OsPlayer(page, {
+                      display,
+                      log: logInput,
+                      takenOver: async (page) => {
+                        const running = await this.current?.catch(() => undefined);
+                        await this.pauseForInput(page, running?.activity, { count: 1, at: Date.now() });
+                      },
+                    }),
+                }
+              : {}),
             challenged: adaptiveSites(identity.id, identity.env),
             watched: () => budgetWatched(identity.id, identity.env, settings?.health),
           }
@@ -3497,11 +3531,20 @@ class SessionBackend extends EventEmitter implements ServerBackend {
     const after = Math.max(this.agentDoneAt, watch.gate.endedAt ?? 0) + ACTIVITY_GRACE_MS;
     const seen = await activity.since(page, after).catch(() => undefined);
     if (!seen || watch.paused || watch.inFlight > 0) return;
+    await this.pauseForInput(page, activity, seen);
+  }
+
+  private async pauseForInput(
+    page: Page | undefined,
+    activity: PageActivity | undefined,
+    seen: { count: number; at: number },
+  ) {
+    const watch = this.watch;
     if (!(await watch.pause(PAGE_INPUT_BY, false, { idleMs: this.host.idleMs ?? DEFAULT_IDLE_MS }))) return;
     const since = watch.gate.paused?.since;
     if (since === undefined) return;
     watch.gate.notePageInput(seen.count, seen.at);
-    void handBackWhenIdle(watch, since, () => activity.since(page, 0));
+    void handBackWhenIdle(watch, since, activity ? () => activity.since(page, 0) : undefined);
   }
 
   /**
@@ -5962,6 +6005,7 @@ export function createHost(options: HostOptions): Host {
   if (helperProblem) process.stderr.write(`turno-browser-mcp: ${helperProblemNote(helperProblem)}\n`);
   const live = options.identity ? liveServerFor(options, options.identity, redactor, guard) : undefined;
   const shared = {
+    virtualDisplay: options.virtualDisplay,
     config,
     cliOptions,
     stock,
@@ -6314,6 +6358,7 @@ export async function runHost(
   args: string[],
   options: {
     identity?: IdentityRef;
+    virtualDisplay?: VirtualDisplay;
     tuning?: TuningFlags;
     engineFlags?: EngineFlags;
     live?: LiveFlags;
@@ -6327,7 +6372,7 @@ export async function runHost(
   } = {},
 ): Promise<void> {
   const { utils, core, version } = upstream();
-  const { identity, tuning, engineFlags, live, nearest } = options;
+  const { identity, tuning, engineFlags, live, nearest, virtualDisplay } = options;
   const serveWith = options.serve;
   const Command = utils.program.constructor;
   const program = new Command().version(`Version ${version}`).name("Playwright MCP");
@@ -6342,6 +6387,7 @@ export async function runHost(
     if ((options.caps as string[] | undefined)?.includes("tracing")) (options.caps as string[]).push("devtools");
     const config = await upstream().tools.resolveCLIConfigForMCP(options);
     const host = createHost({
+      virtualDisplay,
       config,
       cliOptions: options,
       ...(identity ? { identity } : {}),

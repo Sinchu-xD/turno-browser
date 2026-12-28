@@ -14,6 +14,7 @@ import { namesFor, useNames } from "../names.js";
 import { readIdentitySettings } from "../settings.js";
 import { backgroundIdleMs } from "../tuning.js";
 import {
+  type VirtualDisplay,
   XVFB_INSTALL_HINT,
   findXvfb,
   startVirtualDisplay,
@@ -292,6 +293,7 @@ function engineKind(argv: BuiltArgv): string | undefined {
 
 // A virtual display of the server's own (`virtual-display.ts`), before anything reads DISPLAY:
 // Playwright's default turns headed once DISPLAY is set. Read and attach mode need no display.
+let virtualDisplay: VirtualDisplay | undefined;
 const displayMode = virtualDisplayMode(process.env, built.virtualDisplay);
 if (!help && displayMode !== "off") {
   const kind = engineKind(built);
@@ -321,6 +323,7 @@ if (!help && displayMode !== "off") {
       );
     try {
       const vd = await startVirtualDisplay({ xvfb });
+      virtualDisplay = vd;
       process.on("exit", () => vd.stop());
       process.env.DISPLAY = vd.display;
       process.env.XAUTHORITY = vd.xauthority;
@@ -339,6 +342,7 @@ const identity = built.identity !== undefined ? { id: built.identity, env: proce
 // `status` shows when the identity last served a call; the background server counts its own.
 if (identity && !background.background && !help) watchStdinCalls(identity.id, identity.env);
 await runHost(built.args, {
+  virtualDisplay,
   ...(identity ? { identity } : {}),
   ...(built.tuning ? { tuning: built.tuning } : {}),
   ...(built.engineFlags ? { engineFlags: built.engineFlags } : {}),

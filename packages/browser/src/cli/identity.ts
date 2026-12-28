@@ -140,6 +140,7 @@ export const SETTINGS_FLAGS: FlagSpec = {
   "no-cache": { type: "boolean" },
   // Human-like input (format 4): off, light, full or adaptive.
   humanize: { type: "string" },
+  "os-input": { type: "string" },
   "type-codes": { type: "boolean" },
   "no-type-codes": { type: "boolean" },
   // How many agent sessions use the identity's browser at once (format 5), and with tabs how
@@ -228,6 +229,7 @@ const KEY_FLAGS: readonly (readonly [string, string])[] = [
   ["block.patterns", "--block-patterns"],
   ["cache.maxSize", "--cache-max-size"],
   ["humanize.level", "--humanize"],
+  ["osInput", "--os-input"],
   ["sharing", "--sharing"],
   ["presence", "--presence"],
   ["color", "--color"],
@@ -570,6 +572,8 @@ function tuningPatch(
     patch.cache = mergeGroup<CacheSettings>(current?.cache || undefined, { maxSize }) ?? {};
   }
 
+  const osInput = value("os-input");
+  if (osInput !== undefined) patch.osInput = osInput && booleanValue("--os-input", osInput) ? true : null;
   // An empty value removes the whole group (the seed with it); a level keeps a seed set by hand.
   const humanize = value("humanize");
   if (humanize !== undefined)
@@ -940,6 +944,7 @@ export function show(c: Ctx, id: string, args: string[], io: Io): number {
     if (settings.block) rows.push(["blocking", describeBlock(settings.block) || s.muted("(nothing)")]);
     if (settings.cache) rows.push(["cache", `on, up to ${settings.cache.maxSize ?? "100MB"}`]);
     if (settings.keychain === "system") rows.push(["cookie key", "the system keychain (identity.json keychain)"]);
+    if (settings.osInput) rows.push(["OS input", "on for Chrome on turno's Xvfb (--os-input on)"]);
     if (settings.humanize)
       rows.push([
         "input",
@@ -1091,7 +1096,7 @@ const SET_FLAGS: FlagSpec = {
 export const SET_SYNOPSIS =
   "[--timezone <zone>] [--locale <tag>] [--languages <tag,...>] [--region <CC>] [--health-url <url>] [--health-text <text>] [--health-selector <css>] [--health off] [--no-health] " +
   "[--tabs-max <n>] [--tabs-popups close|keep] [--tabs-park <duration>] [--tabs-close <duration>] [--no-tabs] [--background-throttling true|false] [--settle <duration>] [--resources normal|low|auto] " +
-  "[--block-trackers true|false] [--block-types image,media,font] [--block-patterns <host|glob>,...] [--no-block] [--cache] [--cache-max-size <size>] [--no-cache] [--humanize auto|off|light|full|adaptive] [--presence auto|visual|balanced|fast|off] [--color <palette>] [--notify true|false] [--last-click true|false] [--side-panel true|false] [--keep-session-cookies true|false] [--permissions <name>=grant@<site>|deny|ask|default,...] [--sharing session|tabs] [--tab-lock-wait <duration>] [--tab-lock-release <duration>] [--tab-lock-ended keep|close] " +
+  "[--block-trackers true|false] [--block-types image,media,font] [--block-patterns <host|glob>,...] [--no-block] [--cache] [--cache-max-size <size>] [--no-cache] [--humanize auto|off|light|full|adaptive] [--os-input on|off] [--presence auto|visual|balanced|fast|off] [--color <palette>] [--notify true|false] [--last-click true|false] [--side-panel true|false] [--keep-session-cookies true|false] [--permissions <name>=grant@<site>|deny|ask|default,...] [--sharing session|tabs] [--tab-lock-wait <duration>] [--tab-lock-release <duration>] [--tab-lock-ended keep|close] " +
   "[--engine chrome|lightpanda] [--attach auto|<dir>|<url>] [--record-flows true|false] [--record-traces true|false] [--record-screenshots true|false] [--record-max-size <size>] [--no-record] " +
   "[--act] [--act-sampling true|false] [--act-provider chat-completions] [--act-endpoint <url>] [--act-model <name>] [--act-key keychain:<item>] [--act-max-steps <n>] [--act-max-tokens <n>] [--act-timeout <duration>] [--no-act] " +
   "[--captcha-provider task-api] [--captcha-endpoint <url>] [--captcha-key keychain:<item>] [--captcha-timeout <duration>] [--no-captcha] [--live true|false|auto] [--live-wait <duration>] [--no-live] " +
@@ -1147,6 +1152,9 @@ Blocking alone keeps Chrome's own HTTP cache; the disk cache stands in for it wh
 
 Input:
   --type-codes, --no-type-codes   allow code entry after server restart (default off)
+  --os-input on|off               play humanized input with turno-input on Linux when the
+                                  server starts its own Xvfb for Chrome (default off).
+                                  TURNO_BROWSER_OS_INPUT=on or off overrides this setting
   --humanize <level>              auto (default): off on localhost and for read-only steps,
                                   light for other actions, full on sign-in, payment and support
                                   pages and on a site after a challenge page there; off, light
