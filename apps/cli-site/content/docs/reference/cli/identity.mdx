@@ -27,11 +27,12 @@ Usage:
       [--block-trackers true|false] [--block-types image,media,font]
       [--block-patterns <host|glob>,...] [--no-block] [--cache]
       [--cache-max-size <size>] [--no-cache] [--humanize
-      auto|off|light|full|adaptive] [--presence auto|visual|balanced|fast|off]
-      [--color <palette>] [--notify true|false] [--last-click true|false]
-      [--side-panel true|false] [--keep-session-cookies true|false]
-      [--permissions <name>=grant@<site>|deny|ask|default,...] [--sharing
-      session|tabs] [--tab-lock-wait <duration>] [--tab-lock-release <duration>]
+      auto|off|light|full|adaptive] [--os-input on|off] [--presence
+      auto|visual|balanced|fast|off] [--color <palette>] [--notify true|false]
+      [--last-click true|false] [--side-panel true|false]
+      [--keep-session-cookies true|false] [--permissions
+      <name>=grant@<site>|deny|ask|default,...] [--sharing session|tabs]
+      [--tab-lock-wait <duration>] [--tab-lock-release <duration>]
       [--tab-lock-ended keep|close] [--engine chrome|lightpanda] [--attach
       auto|<dir>|<url>] [--record-flows true|false] [--record-traces true|false]
       [--record-screenshots true|false] [--record-max-size <size>] [--no-record]
@@ -140,11 +141,12 @@ Usage:
       [--block-trackers true|false] [--block-types image,media,font]
       [--block-patterns <host|glob>,...] [--no-block] [--cache]
       [--cache-max-size <size>] [--no-cache] [--humanize
-      auto|off|light|full|adaptive] [--presence auto|visual|balanced|fast|off]
-      [--color <palette>] [--notify true|false] [--last-click true|false]
-      [--side-panel true|false] [--keep-session-cookies true|false]
-      [--permissions <name>=grant@<site>|deny|ask|default,...] [--sharing
-      session|tabs] [--tab-lock-wait <duration>] [--tab-lock-release <duration>]
+      auto|off|light|full|adaptive] [--os-input on|off] [--presence
+      auto|visual|balanced|fast|off] [--color <palette>] [--notify true|false]
+      [--last-click true|false] [--side-panel true|false]
+      [--keep-session-cookies true|false] [--permissions
+      <name>=grant@<site>|deny|ask|default,...] [--sharing session|tabs]
+      [--tab-lock-wait <duration>] [--tab-lock-release <duration>]
       [--tab-lock-ended keep|close] [--engine chrome|lightpanda] [--attach
       auto|<dir>|<url>] [--record-flows true|false] [--record-traces true|false]
       [--record-screenshots true|false] [--record-max-size <size>] [--no-record]
@@ -210,6 +212,9 @@ Blocking alone keeps Chrome's own HTTP cache; the disk cache stands in for it wh
 
 Input:
   --type-codes, --no-type-codes   allow code entry after server restart (default off)
+  --os-input on|off               play humanized input with turno-input on Linux when the
+                                  server starts its own Xvfb for Chrome (default off).
+                                  TURNO_BROWSER_OS_INPUT=on or off overrides this setting
   --humanize <level>              auto (default): off on localhost and for read-only steps,
                                   light for other actions, full on sign-in, payment and support
                                   pages and on a site after a challenge page there; off, light
