@@ -67,6 +67,10 @@ require("node:readline").createInterface({input: process.stdin}).on("line", line
     process.exit(1);
   }
   if (op === "post" && mode === "exit") process.exit(1);
+  if (op === "hello" && mode === "hello-once") {
+    fs.writeFileSync(dir + "/mode", "");
+    process.exit(1);
+  }
   if (op === "post" && mode.startsWith("INPUT_"))
     return console.log(JSON.stringify({id, ok:false, code:mode, message:"test error"}));
   const result = op === "hello"
@@ -224,25 +228,34 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     expect(requests().some((r) => r.op === "post")).toBe(false);
   });
 
-  it("keeps the page on X11 when the second helper works", async () => {
+  it("fails the input a helper exited during, without playing it again, and keeps the page on X11", async () => {
     const { player, view, requests, keyboard, log } = setup("once");
     try {
-      await view.keyboard.type("ab");
+      await expect(view.keyboard.type("a")).rejects.toMatchObject({ code: "INPUT_HELPER" });
+      await view.keyboard.type("b");
     } finally {
       await player.close();
     }
-    expect(requests().map((r) => r.op)).toEqual([
-      "hello",
-      "watch",
-      "post",
-      "hello",
-      "watch",
-      "post",
-      "post",
-      "releaseAll",
-    ]);
+    expect(requests().map((r) => r.op)).toEqual(["hello", "watch", "post", "hello", "watch", "post", "releaseAll"]);
+    expect(
+      requests()
+        .filter((r) => r.op === "post")
+        .map((r) => r.events[0].ch),
+    ).toEqual(["a", "b"]);
     expect(keyboard.press).not.toHaveBeenCalled();
+    expect(keyboard.insertText).not.toHaveBeenCalled();
     expect(log).not.toHaveBeenCalled();
+  });
+
+  it("starts a new helper when one exits before any input", async () => {
+    const { player, view, requests, keyboard } = setup("hello-once");
+    try {
+      await view.keyboard.type("a");
+    } finally {
+      await player.close();
+    }
+    expect(requests().map((r) => r.op)).toEqual(["hello", "hello", "watch", "post", "releaseAll"]);
+    expect(keyboard.press).not.toHaveBeenCalled();
   });
 
   it("keeps overlapping input tools from moving focus between posts", async () => {
@@ -267,12 +280,14 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
   it("restarts once, then logs once and keeps the page on CDP", async () => {
     const { player, view, requests, keyboard, log } = setup("exit");
     try {
-      await view.keyboard.type("abc");
+      await expect(view.keyboard.type("a")).rejects.toMatchObject({ code: "INPUT_HELPER" });
+      await expect(view.keyboard.type("b")).rejects.toMatchObject({ code: "INPUT_HELPER" });
+      await view.keyboard.type("c");
     } finally {
       await player.close();
     }
     expect(requests().filter((r) => r.op === "hello")).toHaveLength(2);
-    expect(keyboard.press.mock.calls.map((c) => c[0])).toEqual(["a", "b", "c"]);
+    expect(keyboard.press.mock.calls.map((c) => c[0])).toEqual(["c"]);
     expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/exited.*CDP/));
   });
 });

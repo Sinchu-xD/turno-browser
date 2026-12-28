@@ -48,7 +48,8 @@ type OsEvent =
   | { type: "sleep"; ms: number };
 
 class Exited extends InputError {
-  constructor() {
+  /** True when the request had been written: the helper may have played part of it. */
+  constructor(readonly sent = false) {
     super("INPUT_HELPER", "turno-input exited");
   }
 }
@@ -71,7 +72,7 @@ function connect(path: string, display: Display) {
   let pending: { resolve: (result: Record<string, unknown>) => void; reject: (e: Error) => void } | undefined;
   const exit = () => {
     stopped = true;
-    pending?.reject(new Exited());
+    pending?.reject(new Exited(true));
   };
   child.on("error", exit);
   child.stdin.on("error", exit);
@@ -207,7 +208,20 @@ export class OsPlayer implements InputPlayer {
           throw e;
         }
       }
-      await this.client.post(events);
+      await this.client.post(events).catch((e) => {
+        // The helper took the post and then exited: some of its events may already be on the
+        // display. Playing them again, here or through CDP, could click or type twice, so this
+        // action fails. The next one starts a new helper, or uses CDP if this was the second exit.
+        if (e instanceof Exited && e.sent) {
+          this.client = undefined;
+          if (this.restarted) {
+            this.disabled = true;
+            this.options.log("turno-input exited twice. Using CDP for this page.");
+          } else this.restarted = true;
+          throw new InputError("INPUT_HELPER", "turno-input exited during the input; part of it may have been played");
+        }
+        throw e;
+      });
     } catch (e) {
       if (e instanceof Exited) {
         this.client = undefined;
