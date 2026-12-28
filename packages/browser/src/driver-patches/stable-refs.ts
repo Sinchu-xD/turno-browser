@@ -24,10 +24,21 @@ import { type DriverPatch, marker } from "./format.js";
  *   counter there, so a ref is never given twice in a frame and a ref from an earlier document
  *   finds nothing.
  *
+ * The frame's number is read, the snapshot taken and the number raised in one turn per frame:
+ * snapshots of one frame that overlap (two calls, or a page and its frame while the frame
+ * navigates) wait for each other there, once the frame and its document are resolved, so none
+ * starts from a number another one has already used. The turn ends when the evaluation ends,
+ * also when the caller stopped waiting for it, and before the snapshots of child frames start.
+ * A ref with a generation of its document would need a third part in `f<frame>e<n>`, which the
+ * driver's ref parser does not accept.
+ *
  * The driver's counter on the element is the key: the CDP `backendNodeId` names the same node for
  * the same lifetime, but reading it would take one round trip per element for every snapshot.
- * The lookup table holds weak references, so it keeps no removed element alive, and each
- * snapshot drops the entries whose element is gone or holds another ref.
+ * The lookup table holds weak references, so it keeps no removed element alive. Each snapshot
+ * checks a slice of the table for entries whose element is gone or holds another ref (as many
+ * entries as the snapshot remembered, plus 256), going on from where the last one stopped, so a
+ * snapshot costs in proportion to its own size and the whole table is checked every few
+ * snapshots; a lookup checks its entry anyway.
  */
 
 const ID = "stable-refs";
@@ -42,16 +53,30 @@ function inInjectedSource(code: string): string {
  * by remember(), and the lookup the `aria-ref` engine falls back to.
  */
 const HELPERS = `var turnoRefs = new Map();
+var turnoRefsSeen = 0;
+var turnoSweepAt = null;
 function turnoRememberRef(ref, element) {
   if (typeof WeakRef !== "function")
     return;
+  turnoRefsSeen++;
   const held = turnoRefs.get(ref);
   if (held && held.deref() === element)
     return;
   turnoRefs.set(ref, new WeakRef(element));
 }
-function turnoSweepRefs() {
-  for (const [key, value] of turnoRefs) {
+function turnoSweepRefs(budget) {
+  for (let left = budget; left > 0; left--) {
+    if (!turnoSweepAt) {
+      if (!turnoRefs.size)
+        return;
+      turnoSweepAt = turnoRefs.entries();
+    }
+    const next = turnoSweepAt.next();
+    if (next.done) {
+      turnoSweepAt = null;
+      continue;
+    }
+    const [key, value] = next.value;
     const kept = value.deref();
     if (!kept || !kept._ariaRef || kept._ariaRef.ref !== key)
       turnoRefs.delete(key);
@@ -90,7 +115,21 @@ const SNAPSHOT = `    options = { ...options, refPrefix: this._frameSeq && optio
 const SNAPSHOT_OPTIONS = `              mode: options.mode ?? "default",
               doNotRenderActive: options.doNotRenderActive,`;
 
-const SNAPSHOT_RESULT = "        return { ...resolved.result, resolvedFrame: resolved.frame };";
+/** The server side: where a selector call evaluates in the frame it resolved. */
+const RESULT_START = `          const getResult = async () => {
+            const describedScope = !scope ? await frame.selectors._describeClosedShadowRoots() : void 0;`;
+
+const EVALUATE = `              const injected = await context.injectedScript();
+              const method2 = returnByValue ? "evaluate" : "evaluateHandle";`;
+
+const EVALUATE_ARG = `                  arg: arg2,
+                  callWithoutMatches: target.callWithoutMatches,`;
+
+const EVALUATED = `              if (returnByValue && evalResult2 === "--playwright--no--result--value--") return;`;
+
+const RESULT_END = `            } finally {
+              for (const element3 of elements || []) element3.dispose();
+            }`;
 
 export const STABLE_REFS: DriverPatch = {
   id: ID,
@@ -140,11 +179,11 @@ export const STABLE_REFS: DriverPatch = {
         SNAPSHOT.replace(
           "    const ariaSnapshot = generateAriaTree(node, options);\n",
           `    ${marker(ID)}
-    const turnoBase = options.turnoRefBases ? options.turnoRefBases[this._frameSeq] : void 0;
-    if (typeof turnoBase === "number" && turnoBase > lastRef)
-      lastRef = turnoBase;
+    if (typeof options.turnoRefBase === "number" && options.turnoRefBase > lastRef)
+      lastRef = options.turnoRefBase;
+    turnoRefsSeen = 0;
     const ariaSnapshot = generateAriaTree(node, options);
-    turnoSweepRefs();
+    turnoSweepRefs(turnoRefsSeen + 256);
 `,
         ).replace("      json: rendered.json,", "      turnoLastRef: lastRef,\n      json: rendered.json,"),
       ),
@@ -153,14 +192,61 @@ export const STABLE_REFS: DriverPatch = {
       anchor: SNAPSHOT_OPTIONS,
       replacement: `${SNAPSHOT_OPTIONS}
               ${marker(ID)}
-              turnoRefBases: Object.fromEntries(frame._page.frameManager.frames().map((f) => [f.seq, f._turnoRefNext || 0])),`,
+              turnoRefBase: true,`,
     },
     {
-      anchor: SNAPSHOT_RESULT,
-      replacement: `        ${marker(ID)}
-        if (typeof resolved.result.turnoLastRef === "number")
-          resolved.frame._turnoRefNext = Math.max(resolved.frame._turnoRefNext || 0, resolved.result.turnoLastRef);
-${SNAPSHOT_RESULT}`,
+      anchor: RESULT_START,
+      replacement: RESULT_START.replace(
+        "async () => {\n",
+        `async () => {
+            ${marker(ID)}
+            let turnoRelease;
+`,
+      ),
+    },
+    {
+      anchor: EVALUATE,
+      replacement: EVALUATE.replace(
+        "await context.injectedScript();\n",
+        `await context.injectedScript();
+              ${marker(ID)}
+              if (arg2 && arg2.turnoRefBase === true) {
+                const turnoBefore = frame._turnoRefTurn || Promise.resolve();
+                let turnoDone;
+                frame._turnoRefTurn = new Promise((resolve) => {
+                  turnoDone = resolve;
+                });
+                await turnoBefore;
+                turnoRelease = turnoDone;
+              }
+`,
+      ),
+    },
+    {
+      anchor: EVALUATE_ARG,
+      replacement: EVALUATE_ARG.replace(
+        "arg: arg2,",
+        `${marker(ID)}
+                  arg: turnoRelease ? { ...arg2, turnoRefBase: frame._turnoRefNext || 0 } : arg2,`,
+      ),
+    },
+    {
+      anchor: EVALUATED,
+      replacement: `              ${marker(ID)}
+              if (turnoRelease && evalResult2 && typeof evalResult2.turnoLastRef === "number")
+                frame._turnoRefNext = Math.max(frame._turnoRefNext || 0, evalResult2.turnoLastRef);
+${EVALUATED}`,
+    },
+    {
+      anchor: RESULT_END,
+      replacement: RESULT_END.replace(
+        "            } finally {\n",
+        `            } finally {
+              ${marker(ID)}
+              if (turnoRelease)
+                turnoRelease();
+`,
+      ),
     },
   ],
 };

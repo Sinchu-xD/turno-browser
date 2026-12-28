@@ -29,6 +29,15 @@ type ProbeOutput = {
   navigation: { earlier: number; afterPartial: number; shared: number; afterFull: number };
   reload: { shared: number; afterFull: number };
   frameNavigation: { samePrefix: boolean; before: number; after: number; shared: number; afterFull: number };
+  overlap: {
+    rounds: number;
+    snapshots: number;
+    failed: number;
+    conflicts: number;
+    spanned: number;
+    refs: number;
+    earlierFound: number;
+  };
 };
 
 function run(patched: boolean): ProbeOutput {
@@ -152,5 +161,18 @@ describe.skipIf(reason !== undefined)(reason ? `stable refs (skipped: ${reason})
     expect(shipped.frameNavigation.shared).toBeGreaterThan(0);
     expect(shipped.frameNavigation.afterFull).toBeGreaterThan(0);
     expect(patched.frameNavigation).toMatchObject({ shared: 0, afterFull: 0 });
+  });
+
+  it("never gives one ref to two buttons when snapshots overlap while a frame navigates", () => {
+    for (const out of [shipped, patched]) {
+      expect(out.overlap.snapshots).toBe(90);
+      // Most snapshots began in one document of the frame and read the next one.
+      expect(out.overlap.spanned).toBeGreaterThan(10);
+      expect(out.overlap.earlierFound).toBe(0);
+    }
+    // As shipped, every document of the frame numbers from e1 again.
+    expect(shipped.overlap.conflicts).toBeGreaterThan(0);
+    expect(patched.overlap.conflicts).toBe(0);
+    expect(patched.overlap.refs).toBe(4 * patched.overlap.rounds);
   });
 });

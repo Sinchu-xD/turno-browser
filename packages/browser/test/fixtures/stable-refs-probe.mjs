@@ -38,8 +38,15 @@ ${Array.from({ length: 40 }, (_, i) => `<button>B${i + 1}</button>`).join("")}
 <iframe title="Store frame" src="http://localhost:PORT/frame"></iframe>${COUNT}`;
 const FRAME_NEXT = `<!doctype html><title>Next</title>${Array.from({ length: 5 }, (_, i) => `<button>N${i + 1}</button>`).join("")}`;
 
+// Documents a frame goes through while snapshots overlap: every button name says its document.
+const STEP = (k) =>
+  `<!doctype html><title>Step ${k}</title>${[1, 2, 3, 4].map((i) => `<button>D${k}-b${i}</button>`).join("")}`;
+
 const server = createServer((req, res) => {
   res.setHeader("content-type", "text/html");
+  const step = /^\/d(\d+)$/.exec(req.url);
+  // A short, varying delay widens the time a navigation and the snapshots overlap.
+  if (step) return setTimeout(() => res.end(STEP(step[1])), (Number(step[1]) * 7) % 40);
   const pages = { "/frame": FRAME, "/frame2": FRAME_NEXT, "/b": SECOND };
   res.end((pages[req.url] ?? MAIN).replace("PORT", String(server.address().port)));
 });
@@ -231,6 +238,43 @@ try {
     shared: next.filter((r) => inFrame.includes(r)).length,
     afterFull: await stillFound(inFrame),
   };
+
+  // Snapshots that overlap while the frame navigates: three at a time, started a few
+  // milliseconds apart around each navigation. Every ref must name one button of one document.
+  const named = new Map();
+  const overlap = { rounds: 30, snapshots: 0, failed: 0, conflicts: 0, spanned: 0, refs: 0, earlierFound: 0 };
+  const earlierRefs = [];
+  for (let k = 1; k <= overlap.rounds; k++) {
+    const startedIn = k - 1;
+    const going = child.goto(`http://localhost:${port}/d${k}`).catch(() => {});
+    const reads = [0, 3, 9].map(async (wait) => {
+      await new Promise((r) => setTimeout(r, wait));
+      try {
+        return await page.ariaSnapshot({ mode: "ai" });
+      } catch {
+        overlap.failed++;
+        return "";
+      }
+    });
+    const snapshots = await Promise.all(reads);
+    await going;
+    for (const snapshot of snapshots) {
+      overlap.snapshots++;
+      const seen = new Set();
+      for (const m of snapshot.matchAll(/"(D(\d+)-b\d)" \[ref=((?:f\d+)?e\d+)\]/g)) {
+        const [, name, step, ref] = m;
+        seen.add(Number(step));
+        if (named.has(ref) && named.get(ref) !== name) overlap.conflicts++;
+        named.set(ref, name);
+      }
+      if (seen.has(k) && startedIn > 0) overlap.spanned++;
+    }
+    for (const [ref, name] of named) if (!name.startsWith(`D${k}-`)) earlierRefs.push(ref);
+  }
+  overlap.refs = named.size;
+  // Refs of earlier documents, after the last snapshot: none finds a button now.
+  for (const ref of [...new Set(earlierRefs)]) if ((await count(ref).catch(() => 0)) > 0) overlap.earlierFound++;
+  out.overlap = overlap;
 } finally {
   await browser.close();
   server.close();

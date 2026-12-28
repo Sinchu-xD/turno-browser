@@ -52,7 +52,7 @@ return { computeAriaRef, turnoRefLookup, turnoSweepRefs, engineFor, size: () => 
   )() as {
     computeAriaRef(node: object, options: object): void;
     turnoRefLookup(ref: string, document: object): FakeElement[];
-    turnoSweepRefs(): void;
+    turnoSweepRefs(budget: number): void;
     engineFor(
       document: object,
       last: { info: Map<string, { element: FakeElement }> } | undefined,
@@ -78,8 +78,11 @@ describe("the stable-refs patch", () => {
     expect(patched).toContain("turnoRememberRef(ariaRef.ref, element);");
     expect(patched).toContain("turnoLastRef: lastRef,");
     // The server side: each snapshot starts its frame's counter where the last one ended.
-    expect(out.source).toContain("turnoRefBases: Object.fromEntries(");
-    expect(out.source).toContain("resolved.frame._turnoRefNext = Math.max(");
+    // The server side: each snapshot starts its frame's counter where the last one ended, in one
+    // turn per frame.
+    expect(out.source).toContain("turnoRefBase: frame._turnoRefNext || 0");
+    expect(out.source).toContain("frame._turnoRefNext = Math.max(");
+    expect(out.source).toContain("frame._turnoRefTurn = new Promise(");
   });
 
   it("applies together with every other patch", () => {
@@ -194,13 +197,263 @@ describe("the stable-refs patch", () => {
     gc();
     await new Promise((r) => setImmediate(r));
     gc();
-    turnoSweepRefs();
+    // Each snapshot checks a slice of the table: a few of them cover it all.
+    for (let i = 0; i < 100; i++) turnoSweepRefs(256);
     expect(size()).toBeLessThan(100);
     expect(size()).toBeGreaterThanOrEqual(20);
     // A role change leaves the old ref to nobody: the next sweep drops it.
     computeAriaRef(buttonNode(kept[0]!, "b0", "link"), options);
     const before = size();
-    turnoSweepRefs();
+    turnoSweepRefs(1_000);
     expect(size()).toBe(before - 1);
   });
+
+  it("checks a slice of a large table per snapshot, not the whole table", () => {
+    const { computeAriaRef, turnoSweepRefs, size } = patchedRefs();
+    const doc = {};
+    const options = { refs: "interactable", refPrefix: "" };
+    const live: FakeElement[] = [];
+    for (let i = 0; i < 65_536; i++) {
+      const element: FakeElement = { isConnected: true, ownerDocument: doc };
+      live.push(element);
+      computeAriaRef(buttonNode(element, `b${i}`), options);
+    }
+    const time = (budget: number) => {
+      const start = performance.now();
+      for (let i = 0; i < 20; i++) turnoSweepRefs(budget);
+      return (performance.now() - start) / 20;
+    };
+    const slice = time(256 + 20);
+    const whole = time(65_536);
+    // A partial snapshot of 20 elements no longer pays for the 65,536 live entries.
+    expect(slice).toBeLessThan(whole);
+    expect(size()).toBe(65_536);
+    console.info(
+      `sweep of 65,536 live entries: ${whole.toFixed(2)} ms whole, ${slice.toFixed(3)} ms per snapshot of 20`,
+    );
+  });
+
+  it("never gives a ref twice in a frame when a snapshot waits while the frame navigates", async () => {
+    const source = applyDriverPatches(readFileSync(driverPath, "utf8"), [STABLE_REFS]).source;
+    const harness = serverHarness(source);
+    const { frame, snap, navigate, refOf } = harness;
+    const a = navigate(["Alpha"]);
+    expect(await snap()).toEqual(["f1e1"]);
+
+    // A snapshot of the frame waits before its frame resolves.
+    const open = harness.hold();
+    const waiting = snap();
+    // Meanwhile another one reads the frame: a new element in A gets the next ref.
+    a.add("Beta");
+    expect(await snap()).toEqual(["f1e1", "f1e2"]);
+    const old = refOf(a, "Beta") ?? "";
+    expect(old).toBe("f1e2");
+
+    // The frame navigates to B, and the first snapshot goes on in B.
+    const b = navigate(["One", "Two"]);
+    open();
+    const inB = await waiting;
+    expect(inB).toEqual(["f1e3", "f1e4"]);
+    expect(frame._turnoRefNext).toBe(4);
+    expect(harness.query(old)).toEqual([]);
+
+    // A snapshot of part of B, then the old refs: they find nothing in B.
+    expect(await snap(["Two"])).toEqual(["f1e4"]);
+    expect(harness.query(old)).toEqual([]);
+    expect(harness.query("f1e1")).toEqual([]);
+    expect(harness.query("f1e3")).toEqual([b.elements[0]]);
+  });
+
+  it("lets snapshots of one frame wait for each other while one is being evaluated", async () => {
+    const source = applyDriverPatches(readFileSync(driverPath, "utf8"), [STABLE_REFS]).source;
+    const harness = serverHarness(source);
+    const { snap, navigate } = harness;
+    navigate(["Alpha", "Beta"]);
+    // The evaluation in A is slow; the frame navigates and a snapshot of B starts meanwhile.
+    const slow = harness.slowEvaluation();
+    const inA = snap();
+    await new Promise((r) => setImmediate(r));
+    navigate(["One", "Two"]);
+    const inB = snap();
+    await new Promise((r) => setImmediate(r));
+    slow.finish();
+    expect(await inA).toEqual(["f1e1", "f1e2"]);
+    expect(await inB).toEqual(["f1e3", "f1e4"]);
+  });
+
+  it("frees the frame's turn when an evaluation fails", async () => {
+    const source = applyDriverPatches(readFileSync(driverPath, "utf8"), [STABLE_REFS]).source;
+    const harness = serverHarness(source);
+    harness.navigate(["Alpha"]);
+    harness.failNext();
+    await expect(harness.snap()).rejects.toThrow("Execution context was destroyed");
+    expect(await harness.snap()).toEqual(["f1e1"]);
+  });
 });
+
+interface Doc {
+  elements: FakeElement[];
+  add(name: string): FakeElement;
+}
+
+/**
+ * The driver's own server code for a snapshot of a frame (the selector call and the per-frame
+ * snapshot function, as patched), on one frame whose documents are worlds of the patched
+ * injected script, with the DOM, the tree walk and the frame resolution replaced by doubles.
+ */
+function serverHarness(source: string) {
+  const script = injectedScript(source);
+  const counter = script.slice(script.indexOf("var lastRef = 0;"), script.indexOf("function toInternalOptions("));
+  const compute = topLevel(script, "function computeAriaRef(ariaNode, options) {");
+  const method = (head: string, next: string) => {
+    const start = script.indexOf(head);
+    return script.slice(start, script.indexOf(next, start)).trim();
+  };
+  const snapshotMethod = method("  ariaSnapshotJSON(node, options) {", "\n  ariaSnapshotForRecorder() {");
+  const engine = method("  _createAriaRefEngine() {", "\n  _createAriaTemplateEngine() {");
+  // One world per document: its own counter and table, as each injected script has.
+  const makeWorld = new Function(
+    "doc",
+    `const Node = { ELEMENT_NODE: 1 };
+const ariaNodeElement = (node) => node.element;
+${counter}
+${compute}
+function generateAriaTree(root, options) {
+  const info = new Map();
+  for (const element of root.only || doc.elements) {
+    const node = { role: "button", name: element.name, element, box: { visible: true }, receivesPointerEvents: true };
+    computeAriaRef(node, { ...options, refs: "interactable" });
+    info.set(node.ref, node);
+  }
+  return { info, iframeRefs: [], refs: [...info.keys()] };
+}
+const renderAriaTreeAsJSON = (tree) => ({ json: tree.refs, iframeDepths: {} });
+return {
+  _frameSeq: 1,
+  document: doc,
+  querySelectorAll: () => [{ nodeType: 1, ownerDocument: { baseURI: "" }, only: doc.only }],
+  checkDeprecatedSelectorUsage() {},
+  eval: (text) => (0, eval)(text),
+  ${snapshotMethod},
+  ${engine},
+};`,
+  ) as (doc: Doc & { only?: FakeElement[] }) => Record<string, unknown> & {
+    _createAriaRefEngine(): { queryAll(root: object, selector: string): FakeElement[] };
+  };
+
+  const bundleMethod = source.slice(
+    source.indexOf("      async _callOnSelectorInternal("),
+    source.indexOf("      async callOnSelector("),
+  );
+  const bundleSnapshot = source.slice(
+    source.indexOf("async function ariaSnapshotWithBaseURIForFrame("),
+    source.indexOf("function ensureArrayLimit("),
+  );
+  class NonRecoverableDOMError extends Error {}
+  class EvaluationStalledError extends Error {}
+  const { callOnSelectorInternal, ariaSnapshotWithBaseURIForFrame } = new Function(
+    "NonRecoverableDOMError",
+    "EvaluationStalledError",
+    "nullProgress",
+    "stringifySelector2",
+    `${bundleMethod.trim().replace("async _callOnSelectorInternal(", "async function callOnSelectorInternal(")}
+${bundleSnapshot}
+return { callOnSelectorInternal, ariaSnapshotWithBaseURIForFrame };`,
+  )(NonRecoverableDOMError, EvaluationStalledError, {}, String) as {
+    callOnSelectorInternal: (...args: unknown[]) => Promise<unknown>;
+    ariaSnapshotWithBaseURIForFrame: (...args: unknown[]) => Promise<{ json: string[] }>;
+  };
+
+  let doc: Doc & { only?: FakeElement[] } = { elements: [], add: () => ({}) as FakeElement };
+  let world = makeWorld(doc);
+  const gates: Promise<void>[] = [];
+  let slow: Promise<void> | undefined;
+  let fail = false;
+  const selectors = {
+    async resolveFramesForSelector() {
+      const gate = gates.shift();
+      if (gate) await gate;
+      return [{ frame, info: { world: "utility", parsed: {}, strict: false }, scope: {}, frameVisible: true }];
+    },
+    callOnSelector(target: unknown, fn: unknown, arg: unknown) {
+      return callOnSelectorInternal.call(selectors, target, fn, arg, true);
+    },
+    _describeClosedShadowRoots: async () => undefined,
+  };
+  const frame: Record<string, unknown> = {
+    seq: 1,
+    selectors,
+    async context() {
+      const current = world;
+      return {
+        injectedScript: async () => ({
+          async evaluate(fn: (w: unknown, p: unknown) => unknown, params: unknown) {
+            if (slow) await slow;
+            if (fail) {
+              fail = false;
+              throw new Error("Execution context was destroyed");
+            }
+            return fn(current, params);
+          },
+        }),
+      };
+    },
+    retryWithProgressAndTimeouts: (progress: unknown, _t: unknown, fn: (p: unknown, c: unknown) => unknown) =>
+      fn(progress, Symbol("continue")),
+    isNonRetriableError: () => true,
+    raceAgainstEvaluationStallingEvents: (fn: () => unknown) => fn(),
+  };
+  const progress = { race: (x: unknown) => x, setAllowConcurrentOrNestedRaces() {} };
+
+  return {
+    frame,
+    /** A snapshot of the frame's document, or of the given elements of it (a part). */
+    async snap(names?: string[]) {
+      const current = doc;
+      current.only = names
+        ? current.elements.filter((e) => names.includes((e as { name?: string }).name ?? ""))
+        : undefined;
+      const out = await ariaSnapshotWithBaseURIForFrame(progress, frame, undefined, { mode: "ai" });
+      current.only = undefined;
+      return out.json;
+    },
+    /** The frame loads a new document with buttons of these names. */
+    navigate(names: string[]) {
+      const next: Doc = {
+        elements: [],
+        add(name: string) {
+          const element = { isConnected: true, ownerDocument: next, name } as FakeElement;
+          next.elements.push(element);
+          return element;
+        },
+      };
+      for (const name of names) next.add(name);
+      for (const element of doc.elements) element.isConnected = false;
+      doc = next;
+      world = makeWorld(next);
+      return next;
+    },
+    refOf: (d: Doc, name: string) =>
+      (d.elements.find((e) => (e as { name?: string }).name === name) as FakeElement)._ariaRef?.ref,
+    query: (ref: string) => world._createAriaRefEngine().queryAll({}, ref),
+    /** The next snapshot waits before its frame resolves, until the returned function runs. */
+    hold() {
+      let open!: () => void;
+      gates.push(new Promise<void>((r) => (open = r)));
+      return () => open();
+    },
+    slowEvaluation() {
+      let finish!: () => void;
+      slow = new Promise<void>((r) => (finish = r));
+      return {
+        finish() {
+          slow = undefined;
+          finish();
+        },
+      };
+    },
+    failNext() {
+      fail = true;
+    },
+  };
+}
