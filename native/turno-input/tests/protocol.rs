@@ -121,3 +121,20 @@ fn a_malformed_or_non_utf8_line_is_refused_and_reading_goes_on() {
     let answer = helper.send(json!({ "id": 5, "op": "hello" }));
     assert_eq!(answer["ok"], true);
 }
+
+#[test]
+fn accepts_both_char_formats() {
+    let mut helper = Helper::start("char");
+    let answer = helper.send(json!({ "id": 1, "op": "post", "events": [
+        { "type": "char", "ch": "a" },
+        { "type": "char", "ch": "B", "holdMs": 50 },
+    ] }));
+    assert_eq!(answer["result"]["posted"], 2, "{answer}");
+}
+
+#[test]
+fn accepts_display_recovery() {
+    let mut helper = Helper::start("recover");
+    let answer = helper.send(json!({ "id": 1, "op": "recover" }));
+    assert_eq!(answer["ok"], true, "{answer}");
+}

@@ -505,5 +505,25 @@ fn x11_backend_posts_types_and_watches() {
     assert!(!map.keysyms.contains(&0xf1), "ñ is still mapped");
     assert_nothing_held(&conn, root);
 
+    // An interrupted helper left a mouse button, Shift and a printable key down.
+    let mut interrupted = Helper::start(&lock_dir);
+    interrupted.send(json!({ "op": "post", "events": [
+        { "type": "down", "button": "left" },
+        { "type": "char", "ch": "A", "holdMs": 5000 },
+    ] }));
+    wait_for_button(&conn, root);
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        let keys = conn.query_keymap().unwrap().reply().unwrap().keys;
+        if keys.iter().map(|byte| byte.count_ones()).sum::<u32>() >= 2 {
+            break;
+        }
+        assert!(Instant::now() < until, "the shifted key was not held");
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(interrupted);
+    let mut replacement = Helper::start(&lock_dir);
+    replacement.request(json!({ "op": "recover" }));
+    assert_nothing_held(&conn, root);
     let _ = std::fs::remove_dir_all(&lock_dir);
 }

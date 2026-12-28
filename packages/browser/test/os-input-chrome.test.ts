@@ -19,8 +19,15 @@ const binary = ["release", "debug"]
   )
   .find(existsSync);
 
-it.skipIf(!target || !xvfb || !binary)(
-  "plays a humanized click and text in headed Chrome on turno's Xvfb",
+const reason = !target
+  ? "requires Linux"
+  : !xvfb
+    ? "requires Xvfb"
+    : !binary
+      ? "requires native/turno-input/target/{release,debug}/turno-input (not built by browser CI)"
+      : undefined;
+it.skipIf(reason)(
+  "plays a humanized click and text in headed Chrome on turno's Xvfb" + (reason ? " (skipped: " + reason + ")" : ""),
   async ({ onTestFinished }) => {
     const sb = sandbox();
     onTestFinished(() => sb.cleanup());
@@ -29,7 +36,10 @@ it.skipIf(!target || !xvfb || !binary)(
     const server = createServer((_req, res) => {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.end(`<input id="field" style="position:absolute;left:150px;top:180px;width:240px;height:60px">
+      <iframe style="position:fixed;left:45%;top:45%;width:10%;height:10%"></iframe>
       <script>
+        document.addEventListener("keydown", e => document.body.dataset.down = e.timeStamp);
+        document.addEventListener("keyup", e => document.body.dataset.hold = e.timeStamp - Number(document.body.dataset.down));
         document.addEventListener("click", e => document.body.dataset.click = [e.target.id,e.clientX,e.clientY]);
         document.addEventListener("keydown", e => document.body.dataset.key = e.key);
       </script>`);
@@ -73,8 +83,12 @@ it.skipIf(!target || !xvfb || !binary)(
     const insert = vi.spyOn(page.keyboard, "insertText");
     await view.mouse.click(223, 205);
     await expect.poll(() => page.locator("body").getAttribute("data-click")).toBe("field,223,205");
-    await view.keyboard.type("Hello 42");
-    await expect.poll(() => page.locator("#field").inputValue()).toBe("Hello 42");
+    await view.keyboard.press("H", { delay: 120 });
+    await expect
+      .poll(async () => Number(await page.locator("body").getAttribute("data-hold")))
+      .toBeGreaterThanOrEqual(100);
+    await view.keyboard.type("éllo 42");
+    await expect.poll(() => page.locator("#field").inputValue()).toBe("Héllo 42");
     expect(await page.locator("body").getAttribute("data-key")).toBe("2");
     expect(log.mock.calls).toEqual([]);
     expect(click).not.toHaveBeenCalled();
