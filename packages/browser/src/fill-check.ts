@@ -83,7 +83,7 @@ export function step(el: Element, a: StepArg): Step {
   interface Notes {
     wrote: WeakSet<Element>;
     held: WeakMap<Element, Element[]>;
-    before: WeakMap<Element, { option: HTMLOptionElement | null; value: string }>;
+    before: WeakMap<Element, { option: HTMLOptionElement | null; value: string; multiple: boolean }>;
     moved: WeakMap<Element, Element>;
   }
   const own = globalThis as unknown as Record<symbol, Map<string, Notes>>;
@@ -146,15 +146,19 @@ export function step(el: Element, a: StepArg): Step {
       if (!prior) return { reason: `the option the ${a.name} field had before is not known` };
       const select = el as HTMLSelectElement;
       const { option } = prior;
+      // A select that takes several options now keeps the choice beside the earlier one: its
+      // selection is left as the page has it.
+      if (select.multiple || prior.multiple)
+        return { reason: `the ${a.name} field takes several options now, so its choice was not put back` };
       if (option && (![...select.options].includes(option) || option.value !== prior.value))
         return { reason: `the option the ${a.name} field had before is gone` };
-      const back = () =>
-        option
-          ? select.options[select.selectedIndex] === option && option.value === prior.value
-          : select.selectedIndex === -1;
+      /** The whole selection is the earlier option alone, or none when there was none. */
+      const back = () => {
+        const chosen = [...select.options].filter((o) => o.selected);
+        return option ? chosen.length === 1 && chosen[0] === option && option.value === prior.value : !chosen.length;
+      };
       if (!back()) {
-        if (option) option.selected = true;
-        else select.selectedIndex = -1;
+        select.selectedIndex = option ? [...select.options].indexOf(option) : -1;
         select.dispatchEvent(new Event("input", { bubbles: true }));
         select.dispatchEvent(new Event("change", { bubbles: true }));
       }
@@ -240,7 +244,7 @@ export function step(el: Element, a: StepArg): Step {
     if (!option) return { reason: `the ${a.name} field has no option for the stored value` };
     if (!record.before.has(el)) {
       const chosen = select.options[select.selectedIndex] ?? null;
-      record.before.set(el, { option: chosen, value: chosen?.value ?? "" });
+      record.before.set(el, { option: chosen, value: chosen?.value ?? "", multiple: select.multiple });
     }
     record.wrote.add(el);
     option.selected = true;

@@ -104,6 +104,8 @@ describe.skipIf(reason)(
           <script>const s = document.getElementById("s"); s.addEventListener("change", () => { const o = s.options[s.selectedIndex]; if (o) s.prepend(o); });</script>`,
           "/profile-drops": `<title>Sign in</title><select id="s"><option value="client">Client</option><option value="staff">Staff</option></select>
           <script>const s = document.getElementById("s"); s.addEventListener("change", () => { const c = s.querySelector('[value="client"]'); if (c) c.remove(); });</script>`,
+          "/profile-multiple": `<title>Sign in</title><select id="s"><option value="client">Client</option><option value="staff">Staff</option></select>
+          <script>const s = document.getElementById("s"); s.addEventListener("change", () => { s.multiple = true; });</script>`,
           // A field that holds three characters of its own and never takes a value.
           "/disabled": `<title>Sign in</title><input id="p" type="password" value="abc" disabled>`,
           // The field's frame is taken out of the page as the field takes the value.
@@ -431,8 +433,17 @@ describe.skipIf(reason)(
       await gone.select("staff");
       expect(await gone.clear()).toBe("failed");
       expect(await drops.locator("#s").inputValue()).toBe("staff");
+      // The page makes the select take several options: its selection stays as the page left it.
+      const many = await fresh("/profile-multiple");
+      const several = await SecretField.pin(many.locator("#s"), many, [site], "profile", "select");
+      await several.select("staff");
+      expect(await several.clear()).toBe("failed");
+      const chosen = () =>
+        many.locator("#s").evaluate((el) => [...(el as HTMLSelectElement).selectedOptions].map((o) => o.value));
+      expect(await chosen()).toEqual(["staff"]);
       await page.close();
       await drops.close();
+      await many.close();
     });
 
     it("leaves a field it never wrote into as it was", async () => {

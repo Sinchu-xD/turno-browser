@@ -126,6 +126,16 @@ describe("the fill step putting a choice back", () => {
     expect(s.chosen()).toBe(null);
   });
 
+  it("leaves a select that takes several options now as the page has it", () => {
+    const s = select("client");
+    step(s.el, { ...base, op: "m", mode: "select", value: "staff" });
+    (s.el as { multiple: boolean }).multiple = true;
+    expect(step(s.el, { ...base, op: "m", mode: "clear" }).reason).toBe(
+      "the profile field takes several options now, so its choice was not put back",
+    );
+    expect(s.chosen()).toBe("staff");
+  });
+
   it("does not call a choice put back when the option before is gone or not known", () => {
     const s = select("client");
     step(s.el, { ...base, op: "c", mode: "select", value: "staff" });
