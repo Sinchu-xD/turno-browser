@@ -266,6 +266,9 @@ describe("browser doctor: Chrome and the system", () => {
     expect(await row()).toMatch(/off/);
     writeIdentitySettings("work", { osInput: true }, sb.env);
     expect(await row()).toMatch(/on.*Xvfb/);
+    sb.env.TURNO_BROWSER_OS_INPUT = "invalid";
+    expect(await row()).toMatch(/on.*invalid.*ignored/i);
+    delete sb.env.TURNO_BROWSER_OS_INPUT;
     writeIdentitySettings("work", { humanize: { level: "off" } }, sb.env);
     expect(await row()).toMatch(/on.*explicit/i);
     sb.env.TURNO_BROWSER_OS_INPUT = "maybe";

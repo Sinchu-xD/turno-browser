@@ -9,9 +9,17 @@ import { type NativeHelper, nativeHelper } from "./native.js";
 import type { IdentitySettings } from "./settings.js";
 import { type VirtualDisplay, XVFB_SIZE } from "./virtual-display.js";
 
+export function osInputOverride(env: NodeJS.ProcessEnv): boolean | "invalid" | undefined {
+  const value = env[settingEnv("--os-input")]?.trim().toLowerCase();
+  if (value === undefined) return undefined;
+  if (["on", "yes", "true", "1"].includes(value)) return true;
+  if (["off", "no", "false", "0"].includes(value)) return false;
+  return "invalid";
+}
+
 export function osInputEnabled(settings: IdentitySettings | undefined, env: NodeJS.ProcessEnv): boolean {
-  const value = env[settingEnv("--os-input")];
-  return value === undefined ? settings?.osInput === true : value === "on";
+  const override = osInputOverride(env);
+  return typeof override === "boolean" ? override : settings?.osInput === true;
 }
 
 type Display = Pick<VirtualDisplay, "display" | "xauthority">;

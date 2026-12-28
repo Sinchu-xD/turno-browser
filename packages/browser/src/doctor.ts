@@ -89,7 +89,7 @@ import { NEAREST_MS, nearestSetting } from "./nearest.js";
 import { enabledDriverPatches, settingEnv } from "./driver-patches/hook.js";
 import { DRIVER_PATCHES } from "./driver-patches/index.js";
 import { driverPatchOutcomes, serverDriverPatches, unavailableReason } from "./driver-patches/report.js";
-import { osInputEnabled } from "./os-input.js";
+import { osInputEnabled, osInputOverride } from "./os-input.js";
 import { type NativeHelper, nativeHelper, nativePackageName, nativeTarget } from "./native.js";
 
 /**
@@ -523,20 +523,23 @@ function osInputCheck(
   helper: NativeHelper | undefined,
 ): DoctorCheck {
   const area = `identity ${id}`;
-  const off = (why: string): DoctorCheck => ({ area, level: "info", text: `OS input off: ${why}` });
+  const note = osInputOverride(env) === "invalid" ? ". Invalid TURNO_BROWSER_OS_INPUT ignored" : "";
+  const off = (why: string): DoctorCheck => ({ area, level: "info", text: `OS input off: ${why}${note}` });
   const { settings, problems } = checkIdentitySettings(id, env);
   if (problems.length) return off("invalid identity settings");
   if (!osInputEnabled(settings, env)) return off("disabled by setting (default off)");
   if (!helper) return off("requires Linux");
   if (settings?.attach || (settings?.engine && settings.engine !== "chrome"))
     return off("requires the identity's own Chrome");
-  if (settings?.humanize?.level === "off") return off("humanize is off");
+
   const skip = virtualDisplaySkip("linux", env, /^(1|true)$/i.test(env.PLAYWRIGHT_MCP_HEADLESS ?? ""));
   if (skip) return off(skip);
   if (virtualDisplayMode(env) === "off") return off("virtual display is off");
   if (!(opts.xvfb ?? findXvfb)(env)) return off("Xvfb is not installed");
   if (helper.state !== "ok") return off(helper.reason);
-  return { area, level: "ok", text: "OS input on for humanized actions in headed Chrome on the server's own Xvfb" };
+  const actions =
+    settings?.humanize?.level === "off" ? "calls that explicitly request humanized input" : "humanized actions";
+  return { area, level: "ok", text: `OS input on for ${actions} in headed Chrome on the server's own Xvfb${note}` };
 }
 
 function nativeCheck(n: NativeHelper | undefined): DoctorCheck[] {
@@ -1488,7 +1491,7 @@ async function collect(
   for (const id of ids)
     checks.push(
       ...identityChecks(id, env, now, opts.servers, installed, procs, platform),
-      osInputCheck(id, env, opts, helper),
+      ...(platform === "linux" ? [osInputCheck(id, env, opts, helper)] : []),
       ...(await networkRows(id, env, opts)),
       ...(await vaultRows(id, env, opts)),
       ...passkeyRows(id, env),
