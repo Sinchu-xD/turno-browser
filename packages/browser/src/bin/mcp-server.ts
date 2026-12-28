@@ -166,9 +166,10 @@ Driver patches (each off by default; doctor and show list the ones on):
                            as shipped
   --stable-refs <on|off>   a snapshot element keeps its ref while it stays in its document,
                            also when its name changes, and a ref from an earlier snapshot
-                           still finds its element; a new role still gives a new ref, and a
-                           frame never gives a ref twice, so a ref from an earlier page
-                           finds nothing. Also TURNO_BROWSER_STABLE_REFS=on. A ref names the
+                           still finds its element; a new role still gives a new ref, and
+                           within a tab, while the server runs, a frame never gives a ref
+                           twice, so a ref from an earlier page finds nothing. Also
+                           TURNO_BROWSER_STABLE_REFS=on. A ref names the
                            element, not what it says: check the snapshot after an action
                            before acting on a renamed element again
 

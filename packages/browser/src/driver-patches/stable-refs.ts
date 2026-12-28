@@ -22,7 +22,9 @@ import { type DriverPatch, marker } from "./format.js";
  *   document's ref could name an element of the new one. The server keeps, per frame, the
  *   highest ref number a snapshot of that frame gave out, and each snapshot starts its document's
  *   counter there, so a ref is never given twice in a frame and a ref from an earlier document
- *   finds nothing.
+ *   finds nothing. That holds within a tab while the server runs: frame numbers are per tab (the
+ *   main frame of every tab numbers `eN`), and a server started again, also one that attaches to
+ *   a browser still running, numbers from e1 again, as the driver does.
  *
  * The frame's number is read, the snapshot taken and the number raised in one turn per frame:
  * snapshots of one frame that overlap (two calls, or a page and its frame while the frame
