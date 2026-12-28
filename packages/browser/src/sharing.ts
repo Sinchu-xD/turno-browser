@@ -43,7 +43,9 @@ import {
  * - A session with no tab yet gets one on its first call, except for `browser_evaluate`: a blank
  *   tab opened for it would hold nothing to run on. (`browser_run_code_unsafe` gets one: its code
  *   can navigate it.)
- * - `browser_close` closes only the session's tabs: the browser stays for the others.
+ * - `browser_close` closes only the session's tabs: the browser stays for the others. When they
+ *   are its last tabs and Chrome has a window, a blank tab that is nobody's stays in their place,
+ *   so the browser stays open; headless, it stays open with none.
  */
 
 export type SharingMode = "session" | "tabs";
@@ -64,6 +66,12 @@ export interface TabSharingOptions {
   now?: () => number;
   /** A line for the server's log (stderr). */
   log: (line: string) => void;
+  /**
+   * Whether `browser_close` keeps the browser's last tab: a Chrome with a window quits when its last
+   * window closes. A headless one stays up with no tab, so there a close may leave none. For a
+   * Chrome reached through `--cdp-endpoint` the host asks that Chrome (`hasWindow`).
+   */
+  keepLastTab?: boolean;
 }
 
 /** The closing of an ended session's tabs (`tabLocks.ended: "close"`). */
@@ -347,8 +355,27 @@ export class TabSharing {
 
   /** `browser_close` of one session: closes its tabs and lets go of them; the browser stays. */
   async close(session: string): Promise<ToolResult> {
-    const pages = this.locks.releaseSession(session).filter((p) => !p.isClosed());
-    for (const page of pages) await page.close().catch(() => {});
+    // The session holds its tabs until they are closed: a session waiting for one, or selecting
+    // it by number, never gets a tab that is about to close under it.
+    const pages = this.locks.heldBy(session).filter((p) => !p.isClosed());
+    // With a window, the browser's last tab stays, as when a session ends: Chrome quits once its
+    // last window closes, and a call that comes before Playwright reports the browser gone finds
+    // one that opens no tab. So a blank tab opens first. No session opened, used or holds it, so it
+    // is nobody's in the tab list and in the tab cap, and the next session that needs a tab starts
+    // in it (`pick`) instead of opening another.
+    // Whatever happens, the `finally` lets go of the session's tabs.
+    try {
+      const others = this.options.context.pages().filter((p) => !p.isClosed() && !pages.includes(p));
+      if (this.options.keepLastTab && pages.length && !others.length)
+        await Promise.resolve()
+          .then(() => this.options.context.newPage())
+          .catch((error: unknown) => {
+            this.options.log(`could not open a blank tab to keep the browser open: ${(error as Error).message}`);
+          });
+      for (const page of pages) await page.close().catch(() => {});
+    } finally {
+      this.locks.releaseSession(session);
+    }
     this.working.delete(session);
     await this.dropView(session);
     const n = pages.length;
@@ -574,6 +601,11 @@ export class TabSharing {
       if (error instanceof TabLockedError) return error.message;
       throw error;
     }
+    // The session that held it closed it while this call waited (`browser_close`).
+    if (page.isClosed()) {
+      this.locks.release(page);
+      return `${what} was closed while this call waited for it. Call browser_tabs with action "list" to see the open tabs.`;
+    }
     this.usedBy.set(page, session);
     this.usedAt.set(page, (this.options.now ?? Date.now)());
     this.watch(page);
@@ -608,5 +640,25 @@ export class TabSharing {
     this.views.delete(session);
     this.ready.delete(session);
     if (view) await view.then((v) => v.backend.dispose()).catch(() => {});
+  }
+}
+
+/**
+ * Whether a Chrome turno did not launch (reached through `--cdp-endpoint`) has a window, as Chrome
+ * itself reports it: a headless Chrome's own user agent says HeadlessChrome (measured with Chrome
+ * 159: `Browser.getVersion` gives `product` "Chrome/…" and `userAgent` "… HeadlessChrome/…" for
+ * `--headless=new`; the old headless also says it in `product`). The local options do not tell for
+ * such a Chrome. A Chrome turno launched is not asked: it may carry a headed user agent on purpose
+ * (`userAgent: "coherent"`), and its options are the ones it was launched with.
+ */
+export async function hasWindow(context: BrowserContext): Promise<boolean> {
+  const browser = context.browser();
+  if (!browser) throw new Error("the context has no browser to ask");
+  const cdp = await browser.newBrowserCDPSession();
+  try {
+    const { product, userAgent } = (await cdp.send("Browser.getVersion")) as { product: string; userAgent: string };
+    return !/HeadlessChrome\//.test(product) && !/HeadlessChrome\//.test(userAgent);
+  } finally {
+    await cdp.detach().catch(() => {});
   }
 }

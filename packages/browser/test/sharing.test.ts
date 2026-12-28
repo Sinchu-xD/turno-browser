@@ -114,7 +114,10 @@ function fakeView(browser: Browser): SessionView & { disposed: () => boolean; ct
   return { backend, config: {} as McpConfig, disposed: () => disposed, ctx };
 }
 
-function setup(policy: TabLockPolicy = { waitMs: 0, releaseMs: 60_000 }) {
+function setup(
+  policy: TabLockPolicy = { waitMs: 0, releaseMs: 60_000 },
+  options: { keepLastTab?: boolean; newPage?: (browser: Browser) => Promise<FakePage> } = {},
+) {
   let t = 1_000_000;
   const browser = new Browser();
   browser.open("about:blank");
@@ -122,7 +125,11 @@ function setup(policy: TabLockPolicy = { waitMs: 0, releaseMs: 60_000 }) {
   const views: ReturnType<typeof fakeView>[] = [];
   const logged: string[] = [];
   const sharing = new TabSharing({
-    context: { pages: () => browser.pages } as unknown as BrowserContext,
+    context: {
+      pages: () => browser.pages,
+      newPage: async () => (options.newPage ? options.newPage(browser) : browser.open("about:blank")),
+    } as unknown as BrowserContext,
+    keepLastTab: options.keepLastTab ?? true,
     root,
     policy,
     now: () => t,
@@ -439,6 +446,92 @@ describe("tab sharing: each session's own tab", () => {
     const result = await s.sharing.close(A);
     expect(result.content[0]).toMatchObject({ text: expect.stringContaining("Closed 2 tabs of this session") });
     expect(s.browser.pages).toEqual([b]);
+  });
+});
+
+describe("tab sharing: browser_close of the browser's last tabs", () => {
+  it("keeps a blank tab that is nobody's, and the session's next call starts in it", async () => {
+    const s = setup();
+    const first = (await s.call(A, "browser_navigate", {}, (ctx) => ctx.currentTab()?.page.goto("http://a/"))).current!;
+    const result = await s.sharing.close(A);
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining("Closed 1 tab of this session") });
+    expect(s.browser.pages).toHaveLength(1);
+    const kept = s.browser.pages[0]!;
+    expect(kept).not.toBe(first);
+    expect(kept.url()).toBe("about:blank");
+    expect(s.sharing.tabInfo(kept as unknown as Page)).toEqual({ session: null, held: false, usedAt: null });
+    expect(s.sharing.owner(kept as unknown as Page)).toBeUndefined();
+    const again = await s.call(A, "browser_navigate");
+    expect(again.current).toBe(kept);
+    expect(s.browser.pages).toEqual([kept]);
+  });
+
+  it("opens no tab when another tab stays open", async () => {
+    const s = setup();
+    await s.call(A, "browser_navigate");
+    const b = (await s.call(B, "browser_navigate")).current!;
+    await s.sharing.close(A);
+    expect(s.browser.pages).toEqual([b]);
+  });
+
+  it("leaves no tab without a window, and the next call opens one", async () => {
+    const s = setup(undefined, { keepLastTab: false });
+    const first = (await s.call(A, "browser_navigate")).current!;
+    await s.sharing.close(A);
+    expect(s.browser.pages).toEqual([]);
+    const again = (await s.call(A, "browser_navigate")).current!;
+    expect(again).not.toBe(first);
+    expect(s.browser.pages).toEqual([again]);
+  });
+
+  it("lets go of the session's tabs when the blank tab cannot open", async () => {
+    const s = setup(undefined, {
+      newPage: () => {
+        throw new Error("no new tab");
+      },
+    });
+    const a = (await s.call(A, "browser_navigate")).current!;
+    await s.sharing.close(A);
+    expect(s.logged).toContain("could not open a blank tab to keep the browser open: no new tab");
+    expect(a.isClosed()).toBe(true);
+    expect(s.sharing.locks.heldBy(A)).toEqual([]);
+    expect(s.sharing.owner(a as unknown as Page)).toBeUndefined();
+  });
+
+  it("never gives a session waiting for the closing session's tab a tab that then closes", async () => {
+    let opened: (() => void) | undefined;
+    const s = setup(
+      { waitMs: 60_000, releaseMs: 60_000 },
+      {
+        newPage: (browser) =>
+          new Promise((resolve) => {
+            opened = () => resolve(browser.open("about:blank"));
+          }),
+      },
+    );
+    const a = (await s.call(A, "browser_navigate")).current!;
+    // B selects A's tab by number and waits for A to let go of it.
+    const id = s.sharing.locks.begin(B, "browser_tabs");
+    const view = await s.sharing.view(B);
+    let answered = false;
+    const waiting = s.sharing.before(B, id, "browser_tabs", { action: "select", index: 0 }, view).finally(() => {
+      answered = true;
+    });
+    await new Promise((r) => setImmediate(r));
+    expect(answered).toBe(false);
+    // A closes it: the blank tab that keeps the browser open is still opening.
+    const closing = s.sharing.close(A);
+    while (!opened) await new Promise((r) => setImmediate(r));
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    expect(answered).toBe(false);
+    expect(s.sharing.owner(a as unknown as Page)).toBe(A);
+    opened();
+    await closing;
+    const refused = await waiting;
+    s.sharing.locks.end(B, id);
+    expect(a.isClosed()).toBe(true);
+    expect(refused).toContain("was closed while this call waited for it");
+    expect(s.sharing.locks.heldBy(B)).toEqual([]);
   });
 });
 
