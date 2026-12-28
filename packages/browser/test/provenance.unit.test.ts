@@ -147,6 +147,13 @@ describe("hostsIn", () => {
       ]);
     }
     expect([...hostsIn("__good.example__ https://bad_.example/ //x_.example/")]).toEqual(["good.example"]);
+    // An underscore at the end of a label rejects the name: none is made without it.
+    expect([...hostsIn(new Redactor().text("https://good.example_/ good.example_ (https://a.test_)"))]).toEqual([]);
+    // The rule is for names read from pages: the address the agent opens is checked as it is.
+    const l = new ProvenanceLedger();
+    expect(l.check(S, [`https://bad_.example/?${"q".repeat(64)}`], none)).toEqual([
+      { origin: "https://bad_.example", fromContent: false, carries: 65 },
+    ]);
     // An address written inside a relative one's query is an address the page shows: its host counts.
     expect([...hostsIn(new Redactor().text("/go?next=https://query.test/x"))]).toEqual(["query.test:443"]);
     // In an absolute address, only the first authority is read.

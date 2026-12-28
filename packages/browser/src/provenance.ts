@@ -101,11 +101,8 @@ function normalName(hostname: string): string | undefined {
   const name = hostname.toLowerCase().replace(/\.$/, "");
   if (!name || name.length > 253) return undefined;
   if (name.startsWith("[")) return name;
-  // ASCII as the URL parser leaves it (IDN labels as punycode); no label ends with "_", which is
-  // emphasis around a word, not part of a name.
-  return name.split(".").every((label) => label.length <= 63 && /^[a-z0-9_-]*[a-z0-9-]$/u.test(label))
-    ? name
-    : undefined;
+  // As the URL parser leaves it: ASCII, IDN labels as punycode.
+  return name.split(".").every((label) => label.length <= 63 && /^[a-z0-9_-]+$/u.test(label)) ? name : undefined;
 }
 
 /** A URL's host key, `name:port` (the scheme's default port when it gives none), or undefined. */
@@ -125,7 +122,7 @@ function bareKey(name: string, port: string | undefined): string | undefined {
     return undefined;
   }
   const normal = normalName(url.hostname);
-  if (!normal) return undefined;
+  if (!normal || UNDERSCORE_END.test(normal)) return undefined;
   if (port === undefined) return normal;
   const n = Number(port);
   return n > 0 && n < 65536 ? `${normal}:${n}` : undefined;
@@ -138,10 +135,14 @@ function bareKey(name: string, port: string | undefined): string | undefined {
 const SEPARATORS = new Set([..."\"'`<>"]);
 const WEB = new Set(["http", "https", "ws", "wss"]);
 // What wraps a token: an opening parenthesis or bracket, or emphasis, before it; a sentence's
-// punctuation and the closing ones after it.
+// punctuation and the closing ones after it. Emphasis after it is taken off only when it closes
+// the emphasis that opened the token (`tokenKey`).
 const LEADING = "([*_";
-const TRAILING = /[.,;:!?)}*_]+$/u;
-const TRAILING_ALL = /[.,;:!?)\]}*_]+$/u;
+const TRAILING = /[.,;:!?)}]+$/u;
+const TRAILING_ALL = /[.,;:!?)\]}]+$/u;
+// A label of a name read from a page that ends with "_": the name is not kept, and none is made
+// from it (the address an agent opens is not held to this).
+const UNDERSCORE_END = /_(?:\.|$)/u;
 // A whole token that is a host: labels of letters, digits and marks, the last starting with a
 // letter, an IPv4 address or localhost, with a final dot or a port or neither.
 const HOST_TOKEN =
@@ -187,6 +188,7 @@ function authorityKey(scheme: string, authority: string): string | undefined {
     }
     const name = normalName(url.hostname);
     if (!name) continue;
+    if (UNDERSCORE_END.test(name)) return undefined;
     if (web) return urlKey(url);
     return port ? `${name}:${port}` : name;
   }

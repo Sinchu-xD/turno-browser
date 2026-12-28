@@ -431,10 +431,12 @@ What it does not check: a click on a link, scripts (`browser_evaluate`, `browser
 and the tools that take no address (`browser_capture`, `browser_save_page`, `browser_pdf_save`,
 `browser_network_request`, `browser_set_storage_state`).
 
-The server keeps only the host names and ports that appear in page text, those of addresses
-written inside another address included, and nothing else: no other page text and no other part
-of an address, for each session and up to a cap, and drops them when the session ends. With the setting off it keeps
-nothing and reads no result, and results are the same as without the option. It is off by
+From page content, the server keeps only the host names and ports that appear in page text,
+those of addresses written inside another address included, and nothing else: no other page
+text and no other part of an address. Besides those, it keeps the hosts the session opened and
+the length bands a long-query line named. It keeps them for each session and up to a cap, and
+drops them when the session ends. With the setting off it keeps nothing and reads no result, and
+results are the same as without the option. It is off by
 default; `turno browser doctor` and `turno browser show <id>` say when a server has it on.
 
 ### Dialogs and calls that do not finish
