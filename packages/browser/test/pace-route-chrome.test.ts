@@ -25,6 +25,7 @@ beforeAll(async () => {
   browser = await chromium.launch({
     channel: "chrome",
     headless: true,
+    chromiumSandbox: true,
     args: ["--disable-popup-blocking"],
     env: chromeEnv(home.env),
   });

@@ -365,7 +365,12 @@ describe.skipIf(reason)(`last click with a real Chrome${reason ? ` (skipped: ${r
   let page: Page;
   beforeAll(async () => {
     home = sandbox();
-    browser = await chromium.launch({ channel: "chrome", headless: true, env: chromeEnv(home.env) });
+    browser = await chromium.launch({
+      channel: "chrome",
+      headless: true,
+      chromiumSandbox: true,
+      env: chromeEnv(home.env),
+    });
     page = await browser.newPage();
   });
   afterAll(async () => {

@@ -41,7 +41,7 @@ export function chromeUnavailable(): string | undefined {
   const home = mkdtempSync(join(tmpdir(), "turno-chrome-probe-"));
   const probe = [
     "const { chromium } = require(process.argv[1]);",
-    "chromium.launch({ channel: 'chrome', headless: true, timeout: 20000 })",
+    "chromium.launch({ channel: 'chrome', headless: true, chromiumSandbox: true, timeout: 20000 })",
     "  .then((b) => b.close()).catch((e) => { console.error(String(e.message).split('\\n')[0]); process.exit(1); });",
   ].join("\n");
   try {

@@ -199,7 +199,12 @@ describe.skipIf(reason)(`classifyPage on a real Chrome${reason ? ` (skipped: ${r
   it("reads a captcha from a frame of another origin", async () => {
     const home = sandbox();
     try {
-      const browser = await chromium.launch({ channel: "chrome", headless: true, env: chromeEnv(home.env) });
+      const browser = await chromium.launch({
+        channel: "chrome",
+        headless: true,
+        chromiumSandbox: true,
+        env: chromeEnv(home.env),
+      });
       try {
         const tab = await browser.newPage();
         const widget = "https://widget.test/";

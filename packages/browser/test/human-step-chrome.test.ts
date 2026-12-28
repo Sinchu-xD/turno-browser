@@ -90,7 +90,12 @@ describe.skipIf(reason)(`the person step's banner on a real Chrome${reason ? ` (
   let home: Sandbox | undefined;
   beforeAll(async () => {
     home = sandbox();
-    browser = await chromium.launch({ channel: "chrome", headless: true, env: chromeEnv(home.env) });
+    browser = await chromium.launch({
+      channel: "chrome",
+      headless: true,
+      chromiumSandbox: true,
+      env: chromeEnv(home.env),
+    });
     web = await site();
   });
   afterAll(async () => {

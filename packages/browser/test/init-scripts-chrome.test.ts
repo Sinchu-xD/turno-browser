@@ -56,6 +56,7 @@ describe.skipIf(reason)(`turno's init scripts on a real Chrome${reason ? ` (skip
     ctx = await chromium.launchPersistentContext(join(sb.home, "profile"), {
       channel: "chrome",
       headless: true,
+      chromiumSandbox: true,
       env: chromeEnv(sb.env),
     });
     await ctx.addInitScript('window.order = (window.order || []).concat("init");');

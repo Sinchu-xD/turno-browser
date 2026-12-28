@@ -342,6 +342,7 @@ describe.skipIf(reason !== undefined)(
       const ctx = await chromium.launchPersistentContext(identityDir("source", sb.env), {
         channel: "chrome",
         headless: true,
+        chromiumSandbox: true,
         env: chromeEnv(sb.env),
       });
       const page = await ctx.newPage();
@@ -376,6 +377,7 @@ describe.skipIf(reason !== undefined)(
       const ctx2 = await chromium.launchPersistentContext(identityDir("copy", sb.env), {
         channel: "chrome",
         headless: true,
+        chromiumSandbox: true,
         env: chromeEnv(sb.env),
       });
       const cookies = await ctx2.cookies(web.url);

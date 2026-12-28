@@ -214,7 +214,12 @@ async function relyingParty(): Promise<Rp> {
 
 /** Registers a passkey in a Chrome of the test's own, as a person's browser would, and returns it as the vault keeps it. */
 async function register(rp: Rp, sb: Sandbox): Promise<PasskeyCredential[]> {
-  const browser = await chromium.launch({ channel: "chrome", headless: true, env: chromeEnv(sb.env) });
+  const browser = await chromium.launch({
+    channel: "chrome",
+    headless: true,
+    chromiumSandbox: true,
+    env: chromeEnv(sb.env),
+  });
   try {
     const page = await (await browser.newContext()).newPage();
     await page.goto(`${rp.site}/signin`);

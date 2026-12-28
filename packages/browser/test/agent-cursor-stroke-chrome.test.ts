@@ -81,7 +81,12 @@ describe.skipIf(reason)(`the stroke with a real Chrome${reason ? ` (skipped: ${r
   let browser: Browser;
   beforeAll(async () => {
     home = sandbox();
-    browser = await chromium.launch({ channel: "chrome", headless: true, env: chromeEnv(home.env) });
+    browser = await chromium.launch({
+      channel: "chrome",
+      headless: true,
+      chromiumSandbox: true,
+      env: chromeEnv(home.env),
+    });
   });
   afterAll(async () => {
     await browser?.close();

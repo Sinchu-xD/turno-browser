@@ -262,6 +262,7 @@ describe.skipIf(reason !== undefined)(
         const ctx = await chromium.launchPersistentContext(dir, {
           executablePath: chromeExecutable(),
           headless: true,
+          chromiumSandbox: true,
           args: sessionCookieArgs(settings),
           env: chromeEnv(sb.env),
         });

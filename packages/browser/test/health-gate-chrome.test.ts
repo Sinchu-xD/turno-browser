@@ -173,7 +173,12 @@ describe.skipIf(reason !== undefined)(
     it("passes a proof rendered late after hidden copies, and still fails a signed-out page", async () => {
       const web = await site();
       onTestFinished(() => web.close());
-      const browser = await chromium.launch({ channel: "chrome", headless: true, env: chromeEnv(sb.env) });
+      const browser = await chromium.launch({
+        channel: "chrome",
+        headless: true,
+        chromiumSandbox: true,
+        env: chromeEnv(sb.env),
+      });
       onTestFinished(() => browser.close());
       const context = (await browser.newContext()) as unknown as HealthContext;
       const pages = ["/late", "/shadow", "/upper", "/hidden", "/sentence", "/footer", "/button", "/label", "/rolelink"];

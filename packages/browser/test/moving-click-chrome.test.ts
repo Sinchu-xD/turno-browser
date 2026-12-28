@@ -64,7 +64,12 @@ describe.skipIf(reason)(
     });
     beforeAll(async () => {
       home = sandbox();
-      browser = await chromium.launch({ channel: "chrome", headless: true, env: chromeEnv(home.env) });
+      browser = await chromium.launch({
+        channel: "chrome",
+        headless: true,
+        chromiumSandbox: true,
+        env: chromeEnv(home.env),
+      });
       await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
       base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     });

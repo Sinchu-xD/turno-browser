@@ -87,7 +87,12 @@ describe.skipIf(reason)(`teach mode with a real Chrome${reason ? ` (skipped: ${r
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     url = `http://127.0.0.1:${(server.address() as { port: number }).port}/order`;
-    browser = await chromium.launch({ channel: "chrome", headless: true, env: chromeEnv(sb.env) });
+    browser = await chromium.launch({
+      channel: "chrome",
+      headless: true,
+      chromiumSandbox: true,
+      env: chromeEnv(sb.env),
+    });
   });
   afterAll(async () => {
     await browser?.close();

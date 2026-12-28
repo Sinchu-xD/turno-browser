@@ -137,7 +137,12 @@ describe.skipIf(reason)(`a frame that never answers, on a real page${reason ? ` 
     for (const k of ["HOME", "XDG_CACHE_HOME"]) kept[k] = process.env[k];
     process.env.HOME = home.home;
     process.env.XDG_CACHE_HOME = join(home.home, ".cache");
-    browser = await chromium.launch({ channel: "chrome", headless: true, env: chromeEnv(home.env) });
+    browser = await chromium.launch({
+      channel: "chrome",
+      headless: true,
+      chromiumSandbox: true,
+      env: chromeEnv(home.env),
+    });
   });
   afterAll(async () => {
     await browser?.close();
