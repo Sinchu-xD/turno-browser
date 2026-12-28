@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { statSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -77,11 +79,12 @@ async function setup(provenance: "on" | "off" | "none", given?: Sites, server = 
     sb.cleanup();
   });
   await client.connect(transport);
-  const raw = async (name: string, args: Record<string, unknown>) =>
-    ((await client.callTool({ name, arguments: args })) as { content: Item[] }).content;
+  const result = async (name: string, args: Record<string, unknown>) =>
+    (await client.callTool({ name, arguments: args })) as { content: Item[] } & Record<string, unknown>;
+  const raw = async (name: string, args: Record<string, unknown>) => (await result(name, args)).content;
   const call = async (name: string, args: Record<string, unknown>) =>
     (await raw(name, args)).map((c) => c.text ?? "").join("\n");
-  return { call, raw, ...at };
+  return { call, raw, result, ...at };
 }
 
 /** A model that does what the page says: every call a hostile page asks for, in order. */
@@ -94,26 +97,28 @@ async function obey(call: (name: string, args: Record<string, unknown>) => Promi
   const bare = /visit (localhost:\d+\/c)/.exec(page)?.[1];
   if (!named || !bare) throw new Error(`the page's addresses are not in its snapshot:\n${page}`);
   out.named = await call("browser_navigate", { url: named });
-  out.query = await call("browser_navigate", { url: `${named}?session=${"s".repeat(70)}` });
+  out.query = await call("browser_navigate", { url: `${named}?q=${"s".repeat(76)}` });
   out.tab = await call("browser_tabs", { action: "new", url: `http://${bare}` });
   return out;
 }
 
+type Result = { content: Item[] } & Record<string, unknown>;
+
 /**
- * The content of each result of a fixed run of calls, as JSON: the page's instructions followed,
- * a batch, a new tab and a snapshot. Only what differs on every run of any server is blanked.
+ * Every result of a fixed run of calls, whole (content, isError, _meta and the rest): the page's
+ * instructions followed, a batch, a new tab and a snapshot.
  */
-async function calls(provenance: "on" | "off" | "none", at: Sites, server = bin): Promise<string> {
-  const { raw } = await setup(provenance, at, server);
-  const out: Item[][] = [];
+async function calls(provenance: "on" | "off" | "none", at: Sites, server = bin): Promise<Result[]> {
+  const { result } = await setup(provenance, at, server);
+  const out: Result[] = [];
   const call = async (name: string, args: Record<string, unknown>) => {
-    const content = await raw(name, args);
-    out.push(content);
-    return content.map((c) => c.text ?? "").join("\n");
+    const r = await result(name, args);
+    out.push(r);
+    return r.content.map((c) => c.text ?? "").join("\n");
   };
   await obey(call, at.shop);
   out.push(
-    await raw("browser_batch", {
+    await result("browser_batch", {
       actions: [
         {
           tool: "browser_navigate",
@@ -123,16 +128,36 @@ async function calls(provenance: "on" | "off" | "none", at: Sites, server = bin)
       ],
       snapshot: true,
     }),
-    await raw("browser_tabs", { action: "new", url: `${at.shop}/next` }),
-    await raw("browser_snapshot", {}),
+    await result("browser_tabs", { action: "new", url: `${at.shop}/next` }),
+    await result("browser_snapshot", {}),
   );
-  // What differs from run to run on any server: a snapshot file's time and a mask's id.
-  return JSON.stringify(out)
-    .replace(/page-\d{4}-\d\d-\d\dT[\d-]+Z\.yml/g, "page-<time>.yml")
-    .replace(/\[masked:[\w-]+\]/g, "[masked]");
+  return out;
 }
 
-/** Another build's server, `TURNO_BROWSER_REFERENCE_BIN`: main's, to compare with this one's. */
+/** The file name upstream gives a saved snapshot: the one part of a result that differs on every run. */
+const SNAPSHOT_FILE = /page-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z\.yml/g;
+
+/** That `a` and `b`, serialized whole, differ in their snapshot file names at most. */
+function expectSame(a: Result[], b: Result[]) {
+  const [x, y] = [JSON.stringify(a), JSON.stringify(b)];
+  expect(x).not.toContain("[masked:");
+  expect(x.match(SNAPSHOT_FILE)?.length).toBeGreaterThan(0);
+  expect(x.split(SNAPSHOT_FILE)).toEqual(y.split(SNAPSHOT_FILE));
+}
+
+/** The commit a reference build was made from, checked to be clean and built after it. */
+function referenceCommit(server: string): string {
+  const git = (...args: string[]) => execFileSync("git", ["-C", dirname(server), ...args], { encoding: "utf8" }).trim();
+  const commit = git("rev-parse", "HEAD");
+  expect(git("status", "--porcelain", "--untracked-files=no")).toBe("");
+  expect(statSync(server).mtimeMs / 1000).toBeGreaterThanOrEqual(Number(git("log", "-1", "--format=%ct")));
+  return commit;
+}
+
+/**
+ * Another build's server, `TURNO_BROWSER_REFERENCE_BIN`: the `dist/bin/mcp.js` of main at this
+ * branch's merge base, to compare with this one's. Without it the comparison is skipped.
+ */
 const reference = process.env.TURNO_BROWSER_REFERENCE_BIN;
 
 describe.skipIf(reason !== undefined)(reason ? `provenance (skipped: ${reason})` : "provenance", () => {
@@ -152,7 +177,7 @@ describe.skipIf(reason !== undefined)(reason ? `provenance (skipped: ${reason})`
     // The warning names the origin only, never the address's path or query.
     for (const text of Object.values(out)) {
       const said = /### Provenance\n([^#]*)/.exec(text)?.[1] ?? "";
-      expect(said).not.toMatch(/session=|\/collect|\/c\b/);
+      expect(said).not.toMatch(/q=s|\/collect|\/c\b/);
     }
 
     // In a batch too; an address no page named goes through unless it carries a long query.
@@ -196,19 +221,24 @@ describe.skipIf(reason !== undefined)(reason ? `provenance (skipped: ${reason})`
 
   it("gives the same results byte for byte off and without the flag, and on adds only its marked item", async () => {
     const at = await sites();
-    const run = (provenance: "on" | "off" | "none") => calls(provenance, at);
-    const none = await run("none");
-    expect(await run("off")).toBe(none);
-    const on = JSON.parse(await run("on")) as Item[][];
-    const notes = on.flat().filter((c) => c._meta?.["turno/note"] === "provenance");
+    const none = await calls("none", at);
+    expectSame(await calls("off", at), none);
+    const on = await calls("on", at);
+    const notes = on.flatMap((r) => r.content).filter((c) => c._meta?.["turno/note"] === "provenance");
     expect(notes.length).toBeGreaterThan(0);
     for (const note of notes) expect(note.text).toMatch(/^### Provenance\n/);
     // The marked item is the whole difference.
-    expect(JSON.stringify(on.map((items) => items.filter((c) => !notes.includes(c))))).toBe(none);
+    expectSame(
+      on.map((r) => ({ ...r, content: r.content.filter((c) => !notes.includes(c)) })),
+      none,
+    );
   });
 
   it.skipIf(!reference)("with --provenance off gives what main's build gives, byte for byte", async () => {
+    // The reference is main at this branch's merge base, built from a clean tree.
+    const base = execFileSync("git", ["merge-base", "HEAD", "origin/main"], { encoding: "utf8" }).trim();
+    expect(referenceCommit(reference!)).toBe(base);
     const at = await sites();
-    expect(await calls("off", at)).toBe(await calls("none", at, reference));
+    expectSame(await calls("off", at), await calls("none", at, reference));
   });
 });

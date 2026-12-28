@@ -849,14 +849,16 @@ const CALL_NOTES: ReadonlySet<string> = new Set(["Paused", ...NOTE_HEADINGS]);
  * A text result with `--out` goes to that file in UTF-8 instead of stdout.
  */
 function printResultOnly(io: Io, all: ContentItem[], isError: boolean, tool: string, out?: string): number {
-  // A marked note is a note whatever its title; an unmarked section is one only by its title.
-  const at = all.findIndex(markedNote);
-  const content = at < 0 ? all : all.filter((_, i) => i !== at);
-  const marked = at < 0 ? [] : sectionList(all[at]!.text ?? "").flatMap(([, b]) => b.split("\n"));
+  // A marked note is a note whatever its title; an unmarked section is one only by its title. The
+  // server puts its note last (`responseOf`), so only the last item is looked at.
+  const last = all[all.length - 1];
+  const note = last && markedNote(last) ? last : undefined;
+  const content = note ? all.slice(0, -1) : all;
   const whole = textOf(content);
   const parts = sections(whole);
   const list = sectionList(whole);
-  const notes = [...list.filter(([t]) => CALL_NOTES.has(t)).flatMap(([, b]) => b.split("\n")), ...marked];
+  const notes = list.filter(([t]) => CALL_NOTES.has(t)).flatMap(([, b]) => b.split("\n"));
+  if (note) for (const [, b] of sectionList(note.text ?? "")) notes.push(...b.split("\n"));
   for (const n of notes.map((l) => l.replace(/^- /, "").trim()).filter(Boolean)) io.err(`note: ${n}`);
   if (isError) {
     io.err(`error: ${errorText(parts, whole)}`);

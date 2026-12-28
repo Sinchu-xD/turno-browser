@@ -407,9 +407,11 @@ What it checks:
 - the address of `browser_navigate`, and of `browser_tabs` with a new tab's URL; inside
   `browser_batch`, each such action as it runs (an action the batch does not reach is not
   checked);
-- page content: the hosts the results this session got named, as a URL (its host and port only)
-  or as a bare host name outside a URL, read from each result as it leaves the server, after
-  vault values are masked. A bare name with no port counts for that host on any port. A host
+- page content: the hosts the results this session got named, read word by word from each
+  result as it leaves the server, after vault values are masked: the host and port of an address
+  that starts with `scheme://` or `//`, or a word that is a host name (with a port, or a path
+  after it). Other words, a query, a fragment or a relative address among them, count for
+  nothing. A bare name with no port counts for that host on any port. A host
   the model sent the browser to before a page named it does not count as page content. Each such
   host is named once;
 - a long query: more than 64 characters of query and fragment, to a host the session has not

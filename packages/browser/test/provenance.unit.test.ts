@@ -62,8 +62,9 @@ describe("hostsIn", () => {
     expect(hosts("see bücher.example today")).toEqual(["xn--bcher-kva.example"]);
     expect(hosts("https://BÜCHER.example:8443/path")).toEqual(["xn--bcher-kva.example:8443"]);
     expect(hosts("go to a.test. Then https://b.test./x")).toEqual(["a.test", "b.test:443"]);
+    // A data, script or blob address gives nothing; an address quoted inside a script is a token of its own.
     expect(hosts("data:text/plain,foo.example javascript:location='https://x.test' blob:https://a.example/id")).toEqual(
-      [],
+      ["x.test:443"],
     );
   });
 
@@ -93,7 +94,24 @@ describe("hostsIn", () => {
     ]);
     expect(read("custom://good.example/?next=query.test")).toEqual(["good.example"]);
     expect(read("app+x://good.example:9000/#frag.test")).toEqual(["good.example:9000"]);
-    expect(read("view-source:https://h.test/?q=query.test")).toEqual(["h.test:443"]);
+    // Not `scheme://` at its start: in doubt, nothing.
+    expect(read("view-source:https://h.test/?q=query.test")).toEqual([]);
+  });
+
+  it("reads no relative reference, query or fragment for a name, whatever the scheme's length", () => {
+    const read = (text: string) => [...hostsIn(new Redactor().text(text))].sort();
+    expect(read("?next=query.test#frag.test")).toEqual([]);
+    expect(read("/go?next=query.test#frag.test")).toEqual([]);
+    expect(read("//good.example/?next=query.test#frag.test")).toEqual(["good.example"]);
+    expect(read("(https://good.example/a(b)?next=query.test#frag.test)")).toEqual(["good.example:443"]);
+    expect(read(`${"x".repeat(33)}://good.example/?next=query.test`)).toEqual(["good.example"]);
+    expect(read(`${"x".repeat(100_000)}://good.example/?next=query.test`)).toEqual(["good.example"]);
+    expect(read("next=query.test&a=b.test #frag.test a=query.test")).toEqual([]);
+    expect(read("see query.test/x?y=z.test or localhost:9123/c.")).toEqual(["localhost:9123", "query.test"]);
+    // Nothing of these reaches a session's ledger either.
+    const l = new ProvenanceLedger();
+    l.saw(S, new Redactor().text("?next=query.test#frag.test (https://good.example/a(b)?next=query.test)"));
+    expect(l.check(S, ["https://query.test/", "https://frag.test/"], none)).toEqual([]);
   });
 
   it("keeps an IPv6 address's brackets, and reads a long text of discarded addresses in one walk", () => {
