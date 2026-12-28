@@ -1559,6 +1559,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
             persona: identity.id,
             ...(display && helper?.state === "ok"
               ? {
+                  actionTimeout: this.actionTimeout(),
                   player: (page: Page) =>
                     new OsPlayer(page, {
                       display,

@@ -131,6 +131,7 @@ export function budgetWatched(id: string, env: NodeJS.ProcessEnv, health?: Healt
 
 export interface HumanInputOptions {
   player?: (page: Page) => InputPlayer;
+  actionTimeout?: number;
   /** A stable name for the persona (the identity id); without it the seed or a random one. */
   persona?: string;
   /** Sites (host names) where `adaptive` starts at `full`. */
@@ -373,17 +374,47 @@ export class HumanInput {
     return player;
   }
 
-  /** A display has one focus. Keep another tab from taking it between two posts of a tool. */
+  /** X11 has one focus for all tabs. Reserve it for the whole action, including its pauses. */
   private playing = false;
-  play(run: () => Promise<unknown>): Promise<unknown> {
+  private readonly waiting = new Set<() => void>();
+  private readonly actionTimeout: number;
+
+  play<T>(run: () => Promise<T>, signal?: AbortSignal, timeout = this.actionTimeout): Promise<T> {
     if (this.makePlayer === playwrightPlayer) return run();
-    if (this.playing) return Promise.reject(new InputError("INPUT_BUSY", "Another action is using this display"));
-    this.playing = true;
-    return Promise.resolve()
-      .then(run)
-      .finally(() => {
-        this.playing = false;
+    return this.playExclusive(run, signal, timeout);
+  }
+
+  private async playExclusive<T>(run: () => Promise<T>, signal: AbortSignal | undefined, timeout: number): Promise<T> {
+    signal?.throwIfAborted();
+    if (this.playing) {
+      await new Promise<void>((resolve, reject) => {
+        const cleanup = () => {
+          this.waiting.delete(ready);
+          signal?.removeEventListener("abort", cancel);
+          clearTimeout(timer);
+        };
+        const ready = () => {
+          cleanup();
+          resolve();
+        };
+        const cancel = () => {
+          cleanup();
+          reject(signal?.reason ?? new InputError("INPUT_BUSY", "Timed out waiting for this display"));
+        };
+        const timer = setTimeout(cancel, timeout > 0 ? timeout : this.actionTimeout);
+        signal?.addEventListener("abort", cancel, { once: true });
+        this.waiting.add(ready);
       });
+    }
+    this.playing = true;
+    try {
+      signal?.throwIfAborted();
+      return await run();
+    } finally {
+      const next = this.waiting.values().next().value;
+      if (next) next();
+      else this.playing = false;
+    }
   }
 
   readonly persona: Persona;
@@ -407,6 +438,7 @@ export class HumanInput {
     options: HumanInputOptions = {},
   ) {
     this.makePlayer = options.player ?? playwrightPlayer;
+    this.actionTimeout = options.actionTimeout ?? 5000;
     const seed = settings.seed ?? randomInt(0, 2 ** 32);
     this.rng = new Rng(seed);
     this.persona = personaFor(settings.seed ?? (options.persona !== undefined ? hashSeed(options.persona) : seed));
@@ -494,7 +526,11 @@ export class HumanInput {
   }
 
   /** A trusted click inside `box` (page coordinates) at `full`, whatever the page's level (`captcha.ts`). */
-  async clickIn(page: Page, box: Box): Promise<void> {
+  clickIn(page: Page, box: Box): Promise<void> {
+    return this.play(() => this.clickBox(page, box));
+  }
+
+  private async clickBox(page: Page, box: Box) {
     const point = pickPoint(box, this.rng);
     await this.travel(page, point, Math.min(box.width, box.height), "full", undefined, box);
     const timing = clickTiming("full", this.rng);
@@ -747,7 +783,15 @@ export class HumanInput {
     }
     let attached = (await locator.count().catch(() => 0)) > 0;
     if (attached) {
-      const own = await locator.evaluate(fieldState, undefined, { timeout: PREPARE_TIMEOUT_MS }).catch(() => undefined);
+      let own = await locator.evaluate(fieldState, undefined, { timeout: PREPARE_TIMEOUT_MS }).catch(() => undefined);
+      // XTest acknowledges the display before Chrome processes the click. Give Chrome a
+      // short chance to focus this field before using the element-only typing path.
+      if (clicked && this.player(page).prepare) {
+        for (let i = 0; i < 5 && own && !own.focused; i++) {
+          await this.sleep(20);
+          own = await locator.evaluate(fieldState, undefined, { timeout: 50 }).catch(() => undefined);
+        }
+      }
       // A read that timed out because the page took the element away meanwhile: it is gone.
       if (!own) attached = (await locator.count().catch(() => 0)) > 0;
       if (attached && (!own || !clicked)) return "element";
@@ -815,8 +859,24 @@ export class HumanInput {
     return by.rest({ ...options, position: point });
   }
 
-  /** A humanized view of one of the page's locators. */
+  /** Standalone actions (vault fields and passkeys) use the same queue as stock tools.
+   * The latter already hold the display for the entire tool, including a multi-step drag. */
   wrapLocator(locator: Locator, page: Page): Locator {
+    const view = this.locatorView(locator, page);
+    if (this.makePlayer === playwrightPlayer) return view;
+    const guarded = overlay(view, {
+      click: (options?: Parameters<Locator["click"]>[0]) =>
+        this.play(() => view.click(options), undefined, options?.timeout),
+      fill: (value: string, options?: Parameters<Locator["fill"]>[1]) =>
+        this.play(() => view.fill(value, options), undefined, options?.timeout),
+      press: (key: string, options?: Parameters<Locator["press"]>[1]) =>
+        this.play(() => view.press(key, options), undefined, options?.timeout),
+    });
+    this.originals.set(guarded, locator);
+    return guarded;
+  }
+
+  private locatorView(locator: Locator, page: Page): Locator {
     const original = locator;
     type Options = Record<string, unknown> | undefined;
     const level = () => this.levelFor(page);
@@ -945,9 +1005,9 @@ export class HumanInput {
         ? {}
         : {
             down: (options?: Parameters<InputPlayer["down"]>[0]) =>
-              (this.levelFor(page) === "off" ? mouse : this.player(page)).down(options),
+              (this.levelFor(page, true) === "off" ? mouse : this.player(page)).down(options),
             up: (options?: Parameters<InputPlayer["up"]>[0]) =>
-              (this.levelFor(page) === "off" ? mouse : this.player(page)).up(options),
+              (this.levelFor(page, true) === "off" ? mouse : this.player(page)).up(options),
           }),
       move: async (x: number, y: number, options?: { steps?: number }) => {
         const l = this.levelFor(page, true);
@@ -1017,10 +1077,10 @@ export class HumanInput {
       page: view,
       targetLocator: async (params: unknown) => {
         const r = await t.targetLocator(params);
-        return { ...r, locator: this.wrapLocator(r.locator, page) };
+        return { ...r, locator: this.locatorView(r.locator, page) };
       },
       targetLocators: async (params: unknown) =>
-        (await t.targetLocators(params)).map((r) => ({ ...r, locator: this.wrapLocator(r.locator, page) })),
+        (await t.targetLocators(params)).map((r) => ({ ...r, locator: this.locatorView(r.locator, page) })),
     });
   }
 
@@ -1042,7 +1102,7 @@ export function humanizeTools<T extends UpstreamTool>(tools: readonly T[], input
     if (!HUMANIZED_TOOLS.has(tool.schema.name)) return tool;
     const handled = tool as unknown as HandledTool;
     const handle: Handle = (context, params, response, signal) =>
-      input.play(() => handled.handle(input.wrapContext(context), params, response, signal));
+      input.play(() => handled.handle(input.wrapContext(context), params, response, signal), signal);
     return { ...tool, handle };
   });
 }
