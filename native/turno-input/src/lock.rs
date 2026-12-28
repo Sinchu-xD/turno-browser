@@ -61,3 +61,32 @@ pub fn acquire(
         }
     }
 }
+
+/// Recovery can release input from a previous process. Only the server owning
+/// the private Xvfb may request it (see startVirtualDisplay in turno-browser).
+#[cfg(target_os = "linux")]
+pub fn private_display(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let Ok(folder) = std::fs::symlink_metadata(dir) else {
+        return false;
+    };
+    let Some(name) = dir.file_name() else {
+        return false;
+    };
+    let auth = dir.join("auth");
+    // SAFETY: these calls only read process identifiers.
+    let (uid, parent) = unsafe { (libc::geteuid(), libc::getppid()) };
+    folder.is_dir()
+        && folder.uid() == uid
+        && folder.mode() & 0o777 == 0o700
+        && name.as_encoded_bytes().starts_with(b"turno-xvfb-")
+        && std::env::var_os("XAUTHORITY").as_deref() == Some(auth.as_os_str())
+        && std::fs::symlink_metadata(auth).is_ok_and(|m| m.is_file() && m.uid() == uid)
+        && std::fs::read_to_string(dir.join("owner")).is_ok_and(|s| s == parent.to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn private_display(_dir: &Path) -> bool {
+    false
+}

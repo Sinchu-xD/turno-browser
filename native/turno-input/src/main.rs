@@ -198,8 +198,10 @@ fn handle(
             )?)
         }
         Request::Recover => {
-            let dir = lock_dir
-                .ok_or_else(|| Error::new(Code::Helper, "TURNO_INPUT_LOCK_DIR is not set"))?;
+            let Some(dir) = lock_dir.filter(|dir| lock::private_display(dir)) else {
+                let reason = "recovery requires the server's private Xvfb";
+                return Err(Error::new(Code::Refused, reason));
+            };
             let _lock = lock::acquire(dir, &backend.display(), Duration::ZERO, &|| Ok(()))?;
             backend.recover()?;
             json!({})

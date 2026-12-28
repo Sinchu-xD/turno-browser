@@ -4,6 +4,7 @@
 
 use std::io::IoSlice;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -34,7 +35,12 @@ struct Helper {
 
 impl Helper {
     fn start(lock_dir: &std::path::Path) -> Helper {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_turno-input"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_turno-input"));
+        let auth = lock_dir.join("auth");
+        if auth.exists() {
+            command.env("XAUTHORITY", auth);
+        }
+        let mut child = command
             .env("TURNO_INPUT_BACKEND", "x11")
             .env("TURNO_INPUT_LOCK_DIR", lock_dir)
             .stdin(Stdio::piped())
@@ -522,7 +528,16 @@ fn x11_backend_posts_types_and_watches() {
         thread::sleep(Duration::from_millis(10));
     }
     drop(interrupted);
-    let mut replacement = Helper::start(&lock_dir);
+    // Use xvfb-run's own authority file in the same directory layout as startVirtualDisplay.
+    let private = lock_dir.join(format!("turno-xvfb-{}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&private)
+        .unwrap();
+    let authority = std::env::var_os("XAUTHORITY").unwrap();
+    std::fs::hard_link(authority, private.join("auth")).unwrap();
+    std::fs::write(private.join("owner"), std::process::id().to_string()).unwrap();
+    let mut replacement = Helper::start(&private);
     replacement.request(json!({ "op": "recover" }));
     assert_nothing_held(&conn, root);
     let _ = std::fs::remove_dir_all(&lock_dir);
