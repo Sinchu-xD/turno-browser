@@ -43,7 +43,7 @@ off, and loads no MCP server (the Claude Code CLI with an empty `--strict-mcp-co
 `--safe-mode`, Codex with `--ignore-user-config`), so it can never start turno-browser again; a
 turno-browser started under it would not run a CLI either. A call stops after 90 seconds, or at
 the call's own time limit. Its default models were chosen from an informal timing made for
-[#164](https://github.com/wimo-dev/turno/pull/164) (merged 2026-11-25), one call per model on one
+[#164](https://github.com/wimo-dev/turno-browser/pull/164) (merged 2026-11-25), one call per model on one
 act step (a search results page of about 5,000 characters, under a cookie banner), with no result
 file in the repository: the Claude Code CLI answered in 1.7 s with `haiku` and safe mode (4.2 s
 without safe mode, 6.6 s with `sonnet`), and Codex in 5.1 s with `gpt-5.6-terra` (7.9 s with

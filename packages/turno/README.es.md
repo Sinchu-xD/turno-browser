@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/wimo-dev/turno/main/docs/assets/turno-cli-logo-dark.svg">
-    <img src="https://raw.githubusercontent.com/wimo-dev/turno/main/docs/assets/turno-cli-logo-light.svg" alt="turno" width="168" height="56">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/wimo-dev/turno-browser/main/docs/assets/turno-cli-logo-dark.svg">
+    <img src="https://raw.githubusercontent.com/wimo-dev/turno-browser/main/docs/assets/turno-cli-logo-light.svg" alt="turno" width="168" height="56">
   </picture>
 </p>
 
@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://turno-cli.wimo.dev/es"><b>turno-cli.wimo.dev</b></a> · <a href="https://turno-cli.wimo.dev/es/docs">Documentación</a> · <a href="https://turno-cli.wimo.dev/es/releases/cli">Versiones</a> · <a href="https://github.com/wimo-dev/turno/blob/main/packages/turno/README.md">English</a> · Español
+  <a href="https://turno-cli.wimo.dev/es"><b>turno-cli.wimo.dev</b></a> · <a href="https://turno-cli.wimo.dev/es/docs">Documentación</a> · <a href="https://turno-cli.wimo.dev/es/releases/cli">Versiones</a> · <a href="https://github.com/wimo-dev/turno-browser/blob/main/packages/turno/README.md">English</a> · Español
 </p>
 
 > **Esta página es de turno CLI.** turno browser, un navegador que tus agentes usan con tus
-> cuentas, está en la [portada del repositorio](https://github.com/wimo-dev/turno/blob/main/README.es.md)
+> cuentas, está en la [portada del repositorio](https://github.com/wimo-dev/turno-browser/blob/main/README.es.md)
 > y en [turno.wimo.dev/es](https://turno.wimo.dev/es).
 
 **¿Cambias de cuenta? La conversación sigue.** La misma sesión continúa en tu otra cuenta, con
@@ -38,11 +38,11 @@ sus agentes de código.
   `turno undo` regresa cada archivo que un comando cambió.
 
 El mismo gateway arranca cada servidor MCP una sola vez y lo comparte entre sesiones; el ahorro
-de memoria medido está en [BENCHMARKS.md](https://github.com/wimo-dev/turno/blob/main/BENCHMARKS.md). En
+de memoria medido está en [BENCHMARKS.md](https://github.com/wimo-dev/turno-browser/blob/main/BENCHMARKS.md). En
 [turno-cli.wimo.dev](https://turno-cli.wimo.dev/es) está la historia completa, con una imagen de cada
 parte que puedes probar.
 
-![turno demo: dos perfiles, un gateway, la status line, el selector y turno doctor, en un HOME desechable](https://raw.githubusercontent.com/wimo-dev/turno/main/docs/assets/demo.gif)
+![turno demo: dos perfiles, un gateway, la status line, el selector y turno doctor, en un HOME desechable](https://raw.githubusercontent.com/wimo-dev/turno-browser/main/docs/assets/demo.gif)
 
 ## Instalación
 
@@ -121,9 +121,9 @@ path = "~/code/oss"
 mcp_deny = ["mail"]     # aquí las sesiones ven todos los servidores MCP menos mail
 ```
 
-Los detalles de cada agente están en [docs/agents.md](https://github.com/wimo-dev/turno/blob/main/docs/agents.md), los del gateway en
-[docs/mcp.md](https://github.com/wimo-dev/turno/blob/main/docs/mcp.md), y la referencia completa de comandos y configuración, en el
-[README en inglés](https://github.com/wimo-dev/turno/blob/main/packages/turno/README.md#reference).
+Los detalles de cada agente están en [docs/agents.md](https://github.com/wimo-dev/turno-browser/blob/main/docs/agents.md), los del gateway en
+[docs/mcp.md](https://github.com/wimo-dev/turno-browser/blob/main/docs/mcp.md), y la referencia completa de comandos y configuración, en el
+[README en inglés](https://github.com/wimo-dev/turno-browser/blob/main/packages/turno/README.md#reference).
 
 ## Un navegador por identidad
 
@@ -169,7 +169,7 @@ tarjeta ámbar cuando te espera.
 - **Limpia lo que deja.** Mantiene 8 pestañas como máximo por navegador de sesión, pone en espera
   una pestaña sin uso a los 5 minutos y la cierra a los 15, y cierra las ventanas emergentes que
   nadie pidió. Chrome se cierra tras 15 minutos sin llamadas y vuelve a abrir en la siguiente, y
-  mcpd detiene el servidor a los 30 (ver [Browsers](https://github.com/wimo-dev/turno/blob/main/docs/mcp.md#browsers)). Cuando el agente
+  mcpd detiene el servidor a los 30 (ver [Browsers](https://github.com/wimo-dev/turno-browser/blob/main/docs/mcp.md#browsers)). Cuando el agente
   termina, Chrome se cierra con él, y un Chrome que dejó abierto una ejecución interrumpida se
   cierra en el siguiente arranque. Cuando el sistema reporta poca memoria, un modo de bajos
   recursos se activa solo: una sesión de cinco pestañas pasó de unos 875 MB a unos 385 MB
@@ -217,12 +217,12 @@ resolver captchas puede incumplir los términos de un sitio.
 **¿Está permitido usar varias cuentas?** Depende de tu plan, no de turno. turno ejecuta la CLI
 oficial de cada proveedor sin modificarla, y cada cuenta inicia sesión con el login del propio
 proveedor en su propia carpeta. El uso pensado es separar cuentas de trabajo y personales. No lo
-uses para sortear límites de uso ni salvaguardas; lee [Vendor terms](https://github.com/wimo-dev/turno/blob/main/packages/turno/README.md#vendor-terms).
+uses para sortear límites de uso ni salvaguardas; lee [Vendor terms](https://github.com/wimo-dev/turno-browser/blob/main/packages/turno/README.md#vendor-terms).
 
 **¿Dónde quedan mis credenciales?** Donde cada agente las guarda, dentro de la carpeta del perfil
 (o en el Llavero, si el agente lo usa). turno nunca lee, copia ni reenvía tokens de sesión. Los
 secretos MCP que mueves con `--move-secrets` y los tokens OAuth de servidores MCP remotos van al
-Llavero de macOS o al Secret Service de Linux. Qué guarda turno y dónde: [SECURITY.md](https://github.com/wimo-dev/turno/blob/main/SECURITY.md).
+Llavero de macOS o al Secret Service de Linux. Qué guarda turno y dónde: [SECURITY.md](https://github.com/wimo-dev/turno-browser/blob/main/SECURITY.md).
 
 **¿turno ve mis prompts?** No. Lanza el agente y se hace a un lado. Solo las llamadas a
 herramientas MCP pasan por `mcpd`, en `127.0.0.1` y con un token por perfil.
@@ -251,8 +251,8 @@ registros, uso, servidores MCP instalados), y después `turno undo` ya no tiene 
 ## Contribuir
 
 Las preguntas en español son bienvenidas en
-[Discussions](https://github.com/wimo-dev/turno/discussions), en la categoría Español.
-Lee [CONTRIBUTING.md](https://github.com/wimo-dev/turno/blob/main/CONTRIBUTING.md) antes de abrir un pull request.
+[Discussions](https://github.com/wimo-dev/turno-browser/discussions), en la categoría Español.
+Lee [CONTRIBUTING.md](https://github.com/wimo-dev/turno-browser/blob/main/CONTRIBUTING.md) antes de abrir un pull request.
 Licencia Apache 2.0.
 
 ## Documentación

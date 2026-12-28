@@ -5,7 +5,7 @@ import { NavTitle } from "@/components/nav-title";
 import { i18n } from "@/lib/i18n";
 import { OTHER_ORIGIN } from "@/lib/other-site";
 
-export const REPO = "https://github.com/wimo-dev/turno";
+export const REPO = "https://github.com/wimo-dev/turno-browser";
 export const SITE = "https://turno-cli.wimo.dev";
 
 export const translations = i18n

@@ -519,7 +519,7 @@ To verify what you installed:
   the one its `name@version` git tag points at: the same commit, or an older one when a later
   push's run released it.
 - `npm pack turno-cli@<version>`, then
-  `gh attestation verify turno-cli-<version>.tgz --repo wimo-dev/turno`, checks that tarball
+  `gh attestation verify turno-cli-<version>.tgz --repo wimo-dev/turno-browser`, checks that tarball
   against the build attestation of the release.
 - `npm audit signatures` checks the registry signatures and provenance of every package in a
   project that installs a turno package as a dependency.

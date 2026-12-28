@@ -8,7 +8,7 @@ import { expiringSoon, quarantineProblems, readQuarantine } from "./flake-quaran
 const entry = {
   file: "packages/browser/test/call-watchdog.test.ts",
   name: "call watchdog and dialogs > a test",
-  tracking: "https://github.com/wimo-dev/turno/issues/1",
+  tracking: "https://github.com/wimo-dev/turno-browser/issues/1",
   pr: null,
   added: "2026-12-13",
 };
@@ -28,7 +28,7 @@ test("an entry without a pull request expires after 7 days, naming the entry", (
 });
 
 test("an entry with a pull request does not expire", () => {
-  const pr = "https://github.com/wimo-dev/turno/pull/1";
+  const pr = "https://github.com/wimo-dev/turno-browser/pull/1";
   assert.deepEqual(quarantineProblems([{ ...entry, pr }], on("2027-02-01")), []);
 });
 
@@ -44,8 +44,8 @@ test("refuses a malformed entry", () => {
     { name: " " },
     { tracking: "backlog B1" },
     { tracking: "https://github.com/someone/else/issues/1" },
-    { tracking: ["https://github.com/wimo-dev/turno/issues/1"] },
-    { pr: ["https://github.com/wimo-dev/turno/pull/1"] },
+    { tracking: ["https://github.com/wimo-dev/turno-browser/issues/1"] },
+    { pr: ["https://github.com/wimo-dev/turno-browser/pull/1"] },
     { pr: "#1" },
     { added: "13-12-2026" },
     { added: "2026-02-30" },
@@ -53,7 +53,7 @@ test("refuses a malformed entry", () => {
   ]) {
     assert.equal(quarantineProblems([{ ...entry, ...bad }], today).length, 1, JSON.stringify(bad));
   }
-  const pr = "https://github.com/wimo-dev/turno/pull/2";
+  const pr = "https://github.com/wimo-dev/turno-browser/pull/2";
   assert.deepEqual(quarantineProblems([{ ...entry, tracking: pr, pr }], today), []);
 });
 
@@ -83,7 +83,7 @@ test("only valid unlinked entries appear in file order", (t) => {
     entry,
     { ...entry, added: "2026-02-30" },
     { ...entry, added: "2026-12-20" },
-    { ...entry, pr: "https://github.com/wimo-dev/turno/pull/1" },
+    { ...entry, pr: "https://github.com/wimo-dev/turno-browser/pull/1" },
     { ...entry, name: "last" },
   ];
   assert.deepEqual(expiringSoon(mixed, 2, today), [warning, { ...warning, name: "last" }]);
@@ -111,12 +111,12 @@ test("only bot markers count and a failed history read prevents posting", () => 
     if (args.includes("--paginate")) return JSON.stringify([comments, []]);
     posts.push(args.at(-1));
   };
-  postWarnings([warning, warning], gh, "wimo-dev/turno");
+  postWarnings([warning, warning], gh, "wimo-dev/turno-browser");
   assert.equal(posts[0].split("<!-- quarantine:").length, 2);
   const key = Buffer.from(JSON.stringify([entry.file, entry.name, warning.expiry])).toString("base64url");
   assert.ok(posts[0].includes(`<!-- quarantine:${key} -->`));
   comments.push({ user: { login: "alice" }, body: posts[0] });
-  postWarnings([warning], gh, "wimo-dev/turno");
+  postWarnings([warning], gh, "wimo-dev/turno-browser");
   assert.equal(posts.length, 2);
   comments.push({ user: { login: "github-actions[bot]" }, body: posts[0] });
   const next = [
@@ -124,11 +124,11 @@ test("only bot markers count and a failed history read prevents posting", () => 
     { ...warning, name: "second" },
     { ...warning, name: "third" },
   ];
-  postWarnings(next, gh, "wimo-dev/turno");
+  postWarnings(next, gh, "wimo-dev/turno-browser");
   assert.ok(!posts[2].includes(entry.name));
   assert.match(posts[2], /second.*third/s);
   comments.push({ user: comments[1].user, body: posts[2] });
-  postWarnings(next, gh, "wimo-dev/turno");
+  postWarnings(next, gh, "wimo-dev/turno-browser");
   assert.equal(posts.length, 3);
   let calls = 0;
   assert.throws(
@@ -139,29 +139,28 @@ test("only bot markers count and a failed history read prevents posting", () => 
           calls++;
           throw new Error("read failed");
         },
-        "wimo-dev/turno",
+        "wimo-dev/turno-browser",
       ),
     /read failed/,
   );
   assert.equal(calls, 1);
 });
 
-test("quarantine links and warning destinations support both repository names", () => {
+test("quarantine links and warning destinations use this repository", () => {
   assert.throws(() => postWarnings([warning], null, "other/turno"), /Unexpected quarantine repository/);
-  for (const repo of ["wimo-dev/turno", "wimo-dev/turno-browser"]) {
-    const base = `https://github.com/${repo}`;
-    const item = { ...entry, tracking: `${base}/issues/1`, pr: `${base}/pull/2` };
-    assert.deepEqual(quarantineProblems([item], on("2026-12-20")), []);
-    const calls = [];
-    postWarnings(
-      [warning],
-      (args) => {
-        calls.push(args);
-        return "[]";
-      },
-      repo,
-    );
-    assert.equal(calls.length, 2);
-    for (const args of calls) assert.ok(args.includes(`repos/${repo}/issues/665/comments`));
-  }
+  const repo = "wimo-dev/turno-browser";
+  const base = `https://github.com/${repo}`;
+  const item = { ...entry, tracking: `${base}/issues/1`, pr: `${base}/pull/2` };
+  assert.deepEqual(quarantineProblems([item], on("2026-12-20")), []);
+  const calls = [];
+  postWarnings(
+    [warning],
+    (args) => {
+      calls.push(args);
+      return "[]";
+    },
+    repo,
+  );
+  assert.equal(calls.length, 2);
+  for (const args of calls) assert.ok(args.includes(`repos/${repo}/issues/665/comments`));
 });

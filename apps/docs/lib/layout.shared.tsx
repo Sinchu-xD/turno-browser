@@ -1,7 +1,7 @@
 import { uiTranslations } from "fumadocs-ui/i18n";
 import { i18n } from "@/lib/i18n";
 
-export const REPO = "https://github.com/wimo-dev/turno";
+export const REPO = "https://github.com/wimo-dev/turno-browser";
 export const SITE = "https://turno.wimo.dev";
 export const SITE_NAME = "turno browser";
 /** The site of turno, the sibling tool. */

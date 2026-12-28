@@ -31,7 +31,7 @@ What was checked: the test suite, including the tests that start a real Google C
 
 ## Install without Node
 
-On a machine without Node or npm, use the standalone executable: one file that holds turno-browser and the Node.js runtime it needs. It still drives the Chrome, Edge or Brave installed on the machine, or the Chrome for Testing that `turno-browser install-browser` puts in your user cache. The GitHub release of each turno-browser version, tagged `turno-browser@<version>` on the [releases page](https://github.com/wimo-dev/turno/releases), has one archive per platform and a `SHA256SUMS` file:
+On a machine without Node or npm, use the standalone executable: one file that holds turno-browser and the Node.js runtime it needs. It still drives the Chrome, Edge or Brave installed on the machine, or the Chrome for Testing that `turno-browser install-browser` puts in your user cache. The GitHub release of each turno-browser version, tagged `turno-browser@<version>` on the [releases page](https://github.com/wimo-dev/turno-browser/releases), has one archive per platform and a `SHA256SUMS` file:
 
 | Platform | Archive |
 |---|---|
@@ -48,7 +48,7 @@ Each archive holds the executable (`turno-browser`, or `turno-browser.exe`) and 
 # The version you want, from 0.10.0 on:
 version=0.10.0
 platform=darwin-arm64
-base="https://github.com/wimo-dev/turno/releases/download/turno-browser%40$version"
+base="https://github.com/wimo-dev/turno-browser/releases/download/turno-browser%40$version"
 curl -fLO "$base/turno-browser-$platform.zip"
 curl -fLO "$base/SHA256SUMS"
 ```
@@ -69,7 +69,7 @@ On Windows, `Get-FileHash .\turno-browser-win-x64.zip -Algorithm SHA256` in Powe
 Each archive also has a build provenance attestation: a signed record that the release workflow of this repository built it. With the [GitHub CLI](https://cli.github.com):
 
 ```sh
-gh attestation verify turno-browser-darwin-arm64.zip --repo wimo-dev/turno
+gh attestation verify turno-browser-darwin-arm64.zip --repo wimo-dev/turno-browser
 ```
 
 ### Put it in place
@@ -233,7 +233,7 @@ Without `--identity` it uses the only identity there is.
 
 For Antigravity CLI, `turno-browser setup antigravity` prints the entry and the `agy mcp add` line, and `turno-browser init --agent antigravity --yes` runs `agy mcp add`. With turno, `turno mcp config --agent antigravity` prints the gateway entry.
 
-`setup` and `init` are turno-browser's own: `turno browser` does not run them ([#706](https://github.com/wimo-dev/turno/issues/706) asks whether it should). With turno, `turno browser serve <id>` gives the identity to your agents; see [With turno](#with-turno).
+`setup` and `init` are turno-browser's own: `turno browser` does not run them ([#706](https://github.com/wimo-dev/turno-browser/issues/706) asks whether it should). With turno, `turno browser serve <id>` gives the identity to your agents; see [With turno](#with-turno).
 
 ## The first call
 

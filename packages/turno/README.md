@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/wimo-dev/turno/main/docs/assets/turno-cli-logo-dark.svg">
-    <img src="https://raw.githubusercontent.com/wimo-dev/turno/main/docs/assets/turno-cli-logo-light.svg" alt="turno" width="168" height="56">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/wimo-dev/turno-browser/main/docs/assets/turno-cli-logo-dark.svg">
+    <img src="https://raw.githubusercontent.com/wimo-dev/turno-browser/main/docs/assets/turno-cli-logo-light.svg" alt="turno" width="168" height="56">
   </picture>
 </p>
 
@@ -11,17 +11,17 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/turno-cli"><img alt="npm" src="https://img.shields.io/npm/v/turno-cli?color=2457F5"></a>
-  <a href="https://github.com/wimo-dev/turno/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/wimo-dev/turno/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/wimo-dev/turno/blob/main/LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <a href="https://github.com/wimo-dev/turno-browser/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/wimo-dev/turno-browser/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/wimo-dev/turno-browser/blob/main/LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/wimo-dev/turno"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/wimo-dev/turno/badge"></a>
 </p>
 
 <p align="center">
-  <a href="https://turno-cli.wimo.dev"><b>turno-cli.wimo.dev</b></a> · <a href="https://turno-cli.wimo.dev/docs">Docs</a> · <a href="https://turno-cli.wimo.dev/releases/cli">Releases</a> · English · <a href="https://github.com/wimo-dev/turno/blob/main/packages/turno/README.es.md">Español</a>
+  <a href="https://turno-cli.wimo.dev"><b>turno-cli.wimo.dev</b></a> · <a href="https://turno-cli.wimo.dev/docs">Docs</a> · <a href="https://turno-cli.wimo.dev/releases/cli">Releases</a> · English · <a href="https://github.com/wimo-dev/turno-browser/blob/main/packages/turno/README.es.md">Español</a>
 </p>
 
 > **This page is about turno CLI.** turno browser, a browser your agents use with your accounts,
-> is on the [repository's front page](https://github.com/wimo-dev/turno#readme) and at
+> is on the [repository's front page](https://github.com/wimo-dev/turno-browser#readme) and at
 > [turno.wimo.dev](https://turno.wimo.dev).
 
 **Switching accounts? Keep talking.** The same session continues on your other account, with
@@ -48,7 +48,7 @@ The same gateway starts each MCP server once and shares it between sessions; the
 memory saving is in [Benchmark](#benchmark). [turno-cli.wimo.dev](https://turno-cli.wimo.dev) tells the
 whole story, with a small working picture of each part.
 
-![turno demo: two profiles, one gateway, the status line, the picker and turno doctor, in a throwaway HOME](https://raw.githubusercontent.com/wimo-dev/turno/main/docs/assets/demo.gif)
+![turno demo: two profiles, one gateway, the status line, the picker and turno doctor, in a throwaway HOME](https://raw.githubusercontent.com/wimo-dev/turno-browser/main/docs/assets/demo.gif)
 
 ## Install
 
@@ -109,7 +109,7 @@ Linux. Nothing leaves your machine: no account, no telemetry, no proxy for model
   that process between sessions where it is safe (`shared`, `project` or `session` scope) and
   stops it when idle, sooner when memory is low. It speaks MCP 2025-11-25 and 2026-07-28 on the
   same endpoint, and `turno mcp log`, `top` and `savings` show its calls, memory and saving. See
-  [docs/mcp.md](https://github.com/wimo-dev/turno/blob/main/docs/mcp.md).
+  [docs/mcp.md](https://github.com/wimo-dev/turno-browser/blob/main/docs/mcp.md).
 - **Four agents, one setup.** The same profiles, folder rules and gateway for:
 
   | Agent | Profile | Gateway entries | Example |
@@ -121,7 +121,7 @@ Linux. Nothing leaves your machine: no account, no telemetry, no proxy for model
 
   A profile is one account of one agent. opencode, Gemini CLI, Goose, Crush, Droid and Kiro can
   use the gateway too: `turno mcp config --agent <name>` prints their entries. See
-  [docs/agents.md](https://github.com/wimo-dev/turno/blob/main/docs/agents.md).
+  [docs/agents.md](https://github.com/wimo-dev/turno-browser/blob/main/docs/agents.md).
 - **A status line** for Claude Code with the account, its 5 h and weekly usage, context, branch
   and cost, with Nerd Font icons it installs for you (or Unicode where there is none).
 - **Easy to check, easy to undo.** `turno doctor` names each problem and its fix (`--fix`
@@ -172,7 +172,7 @@ terminal or editor at `turno auto` (or the `turno-auto` launcher) and every fold
 its account. Launchers go in `~/.local/bin`; when it is not on your `PATH`, `turno profile add`
 prints the line to add, and `turno work` works meanwhile. `turno auto` never switches accounts
 in silence: a missing profile or a broken `config.toml` stops it with the command that fixes it
-([docs/accounts.md](https://github.com/wimo-dev/turno/blob/main/docs/accounts.md)).
+([docs/accounts.md](https://github.com/wimo-dev/turno-browser/blob/main/docs/accounts.md)).
 
 ## Benchmark
 
@@ -187,7 +187,7 @@ memory of every process involved, Apple M3 with 16 GB, Node 26, 2026-11-16:
 
 Started the way most server READMEs suggest (`npx -y <package>`), 4 sessions take
 3,123 MiB in 52 processes. Reproduce it with `node bench/mcp-ram.mjs --sessions 8`;
-method and caveats in [BENCHMARKS.md](https://github.com/wimo-dev/turno/blob/main/BENCHMARKS.md).
+method and caveats in [BENCHMARKS.md](https://github.com/wimo-dev/turno-browser/blob/main/BENCHMARKS.md).
 
 ## How it compares
 
@@ -214,7 +214,7 @@ usage limits or safeguards; see [Vendor terms](#vendor-terms).
 **Where are my credentials?** Where each agent keeps them, inside that profile's folder (or the
 Keychain where the agent uses it). turno never reads, copies or forwards login tokens. MCP
 secrets you move with `--move-secrets`, and the OAuth tokens of remote MCP servers, go to the
-macOS Keychain or the Linux Secret Service. What turno stores where: [SECURITY.md](https://github.com/wimo-dev/turno/blob/main/SECURITY.md).
+macOS Keychain or the Linux Secret Service. What turno stores where: [SECURITY.md](https://github.com/wimo-dev/turno-browser/blob/main/SECURITY.md).
 
 **Does turno see my prompts or model traffic?** No. It launches the agent and gets out of the
 way. Only MCP tool calls go through `mcpd`, on `127.0.0.1`, with a bearer token per profile.
@@ -334,7 +334,7 @@ port = 47821
 
 A rule may carry a `profile`, a server set (`mcp = [...]` keeps only those servers, `mcp_deny`
 removes some), or both. With `system = ""` there is no default account, so `turno auto` needs a
-rule ([docs/accounts.md](https://github.com/wimo-dev/turno/blob/main/docs/accounts.md)). `turno config --help` lists every key.
+rule ([docs/accounts.md](https://github.com/wimo-dev/turno-browser/blob/main/docs/accounts.md)). `turno config --help` lists every key.
 
 ### MCP gateway
 
@@ -368,7 +368,7 @@ Each variant per profile runs separately, so two profiles can reach two accounts
 service. A remote server with `auth = "oauth"` or secret headers goes through mcpd, so no agent
 logs in to it on its own. `turno mcp install` installs each `package` at an exact version,
 without install scripts (`--allow-scripts` to run them) and with a lockfile per server; until
-then npx runs it, with a warning in the server's log. Details: [docs/mcp.md](https://github.com/wimo-dev/turno/blob/main/docs/mcp.md).
+then npx runs it, with a warning in the server's log. Details: [docs/mcp.md](https://github.com/wimo-dev/turno-browser/blob/main/docs/mcp.md).
 
 ### Browser with real profiles
 
@@ -411,7 +411,7 @@ card when it waits for you.
 - **It cleans up after itself.** At most 8 tabs per session's browser, an unused tab is parked
   after 5 minutes and closed after 15, and popups nobody asked for are closed. Chrome closes
   after 15 minutes without a tool call and opens again on the next one, and mcpd stops the
-  server after 30 (see [Browsers](https://github.com/wimo-dev/turno/blob/main/docs/mcp.md#browsers)). When the agent ends, Chrome closes with
+  server after 30 (see [Browsers](https://github.com/wimo-dev/turno-browser/blob/main/docs/mcp.md#browsers)). When the agent ends, Chrome closes with
   it, and a Chrome that a killed run left open is closed on the next start. Under memory
   pressure a low-resource mode turns on by itself: a five-tab session went from about 875 MB to
   about 385 MB while the agent worked (measured 2026-11-30).
@@ -456,11 +456,11 @@ delegate a task to a service account (a Linear workspace, a mail connector) that
 profile is signed into. Reads run with only the account's read tools; writes, and by default
 every call to a mail or messaging account, need your confirmation. Every call and its decision
 go to a hash-chained audit log (`turno identity log`, `--verify` checks the chain). Details:
-[docs/accounts.md](https://github.com/wimo-dev/turno/blob/main/docs/accounts.md).
+[docs/accounts.md](https://github.com/wimo-dev/turno-browser/blob/main/docs/accounts.md).
 
 ### Status line
 
-![The turno status line with Nerd Font icons and with Unicode icons](https://raw.githubusercontent.com/wimo-dev/turno/main/docs/assets/statusline.png)
+![The turno status line with Nerd Font icons and with Unicode icons](https://raw.githubusercontent.com/wimo-dev/turno-browser/main/docs/assets/statusline.png)
 
 ```sh
 # font + statusLine in the shared settings.json
@@ -472,7 +472,7 @@ turno ui install --terminal current
 Row 1: profile and plan, 5 h and weekly usage of that account with time to reset, context, and
 a warning when the folder belongs to another profile. Row 2: project and worktree, branch, lines
 changed, model and effort, and the API-equivalent cost of the conversation including subagents.
-Details: [docs/ui.md](https://github.com/wimo-dev/turno/blob/main/docs/ui.md).
+Details: [docs/ui.md](https://github.com/wimo-dev/turno-browser/blob/main/docs/ui.md).
 
 ### Claude Code plugin
 
@@ -482,7 +482,7 @@ claude.ai artifact (with its files and assets) from one profile's account to ano
 that records when a profile reaches its usage limit, so `turno status` can show it:
 
 ```
-/plugin marketplace add wimo-dev/turno
+/plugin marketplace add wimo-dev/turno-browser
 /plugin install turno@turno
 ```
 
@@ -540,11 +540,11 @@ Previews (`--dry-run`, `turno mcp import` without `--write`) stay offline. There
 
 ## Contributing
 
-Issues labeled [good first issue](https://github.com/wimo-dev/turno/labels/good%20first%20issue)
-are a good start. Read [CONTRIBUTING.md](https://github.com/wimo-dev/turno/blob/main/CONTRIBUTING.md), the
-[Code of Conduct](https://github.com/wimo-dev/turno/blob/main/CODE_OF_CONDUCT.md) and the [AI policy](https://github.com/wimo-dev/turno/blob/main/AI_POLICY.md). Questions and ideas go
-to [Discussions](https://github.com/wimo-dev/turno/discussions) (there is an Español
-category). Security issues: [SECURITY.md](https://github.com/wimo-dev/turno/blob/main/SECURITY.md).
+Issues labeled [good first issue](https://github.com/wimo-dev/turno-browser/labels/good%20first%20issue)
+are a good start. Read [CONTRIBUTING.md](https://github.com/wimo-dev/turno-browser/blob/main/CONTRIBUTING.md), the
+[Code of Conduct](https://github.com/wimo-dev/turno-browser/blob/main/CODE_OF_CONDUCT.md) and the [AI policy](https://github.com/wimo-dev/turno-browser/blob/main/AI_POLICY.md). Questions and ideas go
+to [Discussions](https://github.com/wimo-dev/turno-browser/discussions) (there is an Español
+category). Security issues: [SECURITY.md](https://github.com/wimo-dev/turno-browser/blob/main/SECURITY.md).
 
 ```sh
 pnpm install && pnpm build
@@ -556,13 +556,13 @@ pnpm test:e2e
 
 ## License
 
-Apache License 2.0 ([LICENSE](https://github.com/wimo-dev/turno/blob/main/LICENSE), [NOTICE](https://github.com/wimo-dev/turno/blob/main/NOTICE)). The bundled fonts keep their own
-licenses ([packages/fonts/LICENSE.txt](https://github.com/wimo-dev/turno/blob/main/packages/fonts/LICENSE.txt)); dependencies are listed in
-[THIRD_PARTY_NOTICES.md](https://github.com/wimo-dev/turno/blob/main/THIRD_PARTY_NOTICES.md).
+Apache License 2.0 ([LICENSE](https://github.com/wimo-dev/turno-browser/blob/main/LICENSE), [NOTICE](https://github.com/wimo-dev/turno-browser/blob/main/NOTICE)). The bundled fonts keep their own
+licenses ([packages/fonts/LICENSE.txt](https://github.com/wimo-dev/turno-browser/blob/main/packages/fonts/LICENSE.txt)); dependencies are listed in
+[THIRD_PARTY_NOTICES.md](https://github.com/wimo-dev/turno-browser/blob/main/THIRD_PARTY_NOTICES.md).
 
 ## Documentation
 
 [turno-cli.wimo.dev](https://turno-cli.wimo.dev) is the site: a landing page that tells the story in
 eight parts, and the [docs](https://turno-cli.wimo.dev/docs) in three areas: guides by problem and
 concepts, the reference generated from the code, and one troubleshooting page per `turno doctor`
-finding, with a filter. English and Spanish. Its source is in [apps/cli-site](https://github.com/wimo-dev/turno/blob/main/apps/cli-site).
+finding, with a filter. English and Spanish. Its source is in [apps/cli-site](https://github.com/wimo-dev/turno-browser/blob/main/apps/cli-site).

@@ -12,7 +12,7 @@ const yml = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url)
  */
 function runner(
   expr,
-  { event, variable, input, repository = "wimo-dev/turno", headRepo = repository, author = "someone" },
+  { event, variable, input, repository = "wimo-dev/turno-browser", headRepo = repository, author = "someone" },
 ) {
   const js = expr
     .replace(/'[^']*'/g, (literal) => literal.toLowerCase())
@@ -44,7 +44,7 @@ test("ci.yml: the macOS runner by variable, by the run-by-hand input, never the 
   const gh = "macos-latest";
   const renamed = { event: "pull_request", variable: "air", repository: "wimo-dev/turno-browser" };
   assert.equal(runner(expr, renamed), air);
-  assert.equal(runner(expr, { ...renamed, headRepo: "wimo-dev/turno" }), gh);
+  assert.equal(runner(expr, { ...renamed, headRepo: "someone/turno" }), gh);
   for (const event of ["push", "merge_group", "schedule", "pull_request"]) {
     for (const [variable, want] of [
       [undefined, gh],
@@ -59,7 +59,7 @@ test("ci.yml: the macOS runner by variable, by the run-by-hand input, never the 
     // The input is read on a run by hand only.
     assert.equal(runner(expr, { event, input: "air" }), gh, `${event} ignores the input`);
   }
-  assert.equal(runner(expr, { event: "pull_request", variable: "air", headRepo: "Wimo-Dev/Turno" }), air);
+  assert.equal(runner(expr, { event: "pull_request", variable: "air", headRepo: "Wimo-Dev/Turno-Browser" }), air);
   assert.equal(runner(expr, { event: "pull_request", variable: "air", input: "air", headRepo: "fork/turno" }), gh);
   for (const author of ["dependabot[bot]", "Dependabot[bot]"])
     assert.equal(runner(expr, { event: "pull_request", variable: "air", author }), gh, author);

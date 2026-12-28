@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { approveVersionRuns, BOT, VERSION_BRANCH, versionRun, waiting } from "./approve-version-runs.mjs";
 
-const HOME_REPO = "wimo-dev/turno";
+const HOME_REPO = "wimo-dev/turno-browser";
 const head = "a".repeat(40);
 /** A run of the version pull request as the API shows it while it waits for approval. */
 const run = (fields) => ({
@@ -21,8 +21,8 @@ const run = (fields) => ({
   ...fields,
 });
 
-test("version runs must belong to the active repository under either name", () => {
-  for (const repo of ["wimo-dev/turno", "wimo-dev/turno-browser", "someone/turno"]) {
+test("version runs must belong to the active repository", () => {
+  for (const repo of [HOME_REPO, "someone/turno"]) {
     const candidate = run({ head_repository: { full_name: repo } });
     assert.equal(versionRun(candidate, repo), repo !== "someone/turno");
     assert.equal(versionRun(candidate, HOME_REPO), repo === HOME_REPO);
@@ -153,7 +153,7 @@ test("release.yml: the approve job runs after version, only in this repository, 
   assert.match(job, /\n {4}needs: version\n/);
   assert.match(
     job,
-    /\n {4}if: needs\.version\.outputs\.has-changesets == 'true' && \(github\.repository == 'wimo-dev\/turno' \|\| github\.repository == 'wimo-dev\/turno-browser'\)\n/,
+    /\n {4}if: needs\.version\.outputs\.has-changesets == 'true' && github\.repository == 'wimo-dev\/turno-browser'\n/,
   );
   const permissions = /\n {4}permissions:\n((?: {6}.*\n)+)/.exec(job)[1].trim().split("\n");
   assert.deepEqual(

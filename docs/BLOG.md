@@ -36,7 +36,7 @@ tags: [debugging]
 product: browser
 releases: ["turno-browser@0.12.1"]
 measured: 2026-11-28
-method: https://github.com/wimo-dev/turno/blob/main/BENCHMARKS.md
+method: https://github.com/wimo-dev/turno-browser/blob/main/BENCHMARKS.md
 environment: Apple M3 MacBook, macOS 27.2.1, Chrome 158
 stat:
   value: 2x
@@ -188,7 +188,7 @@ when it was taken. `env`, `runs` and `reproduce` (an `https://` URL or a site pa
   env="Apple M3, macOS 27.2.1, Chrome 158"
   runs="median of 5"
   measured="2026-11-28"
-  reproduce="https://github.com/wimo-dev/turno/blob/main/BENCHMARKS.md"
+  reproduce="https://github.com/wimo-dev/turno-browser/blob/main/BENCHMARKS.md"
 />
 ```
 
