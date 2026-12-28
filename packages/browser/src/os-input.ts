@@ -195,7 +195,7 @@ export class OsPlayer implements InputPlayer {
         const helper = (this.options.helper ?? nativeHelper)();
         if (helper.state !== "ok") {
           this.disabled = true;
-          this.options.log(`turno-input unavailable: ${helper.reason}; using CDP for this page`);
+          this.options.log(`turno-input unavailable: ${helper.reason}. Using CDP for this page.`);
           return fallback();
         }
         this.client = connect(helper.path, this.options.display);
@@ -216,7 +216,7 @@ export class OsPlayer implements InputPlayer {
           return this.post(events, fallback);
         }
         this.disabled = true;
-        this.options.log("turno-input exited twice; using CDP for this page");
+        this.options.log("turno-input exited twice. Using CDP for this page.");
         return fallback();
       }
       if (e instanceof InputError && e.code === "INPUT_TAKEN_OVER") await this.options.takenOver?.(this.page);
@@ -288,8 +288,12 @@ export class OsPlayer implements InputPlayer {
     await this.post([{ type: "up", button: options.button ?? "left" }], () => this.cdp.up(options));
   }
   async wheel(dx: number, dy: number) {
-    // planWheel splits a scroll into steps of about 100 CSS pixels.
-    const notches = (delta: number) => Math.sign(delta) * Math.round(Math.abs(delta) / 100);
+    if (!this.disabled) await this.page.bringToFront();
+    // planWheel splits a scroll into steps of about 100 CSS pixels. Even a short scroll
+    // needs one whole notch on the dominant axis.
+    const size = Math.max(Math.abs(dx), Math.abs(dy));
+    const notches = (delta: number) =>
+      Math.sign(delta) * Math.round(Math.abs(delta) / (size && size < 50 ? size : 100));
     await this.post([{ type: "wheel", dx: notches(dx), dy: notches(dy) }], () => this.cdp.wheel(dx, dy));
   }
 

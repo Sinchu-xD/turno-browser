@@ -373,6 +373,19 @@ export class HumanInput {
     return player;
   }
 
+  /** A display has one focus. Keep another tab from taking it between two posts of a tool. */
+  private playing = false;
+  play(run: () => Promise<unknown>): Promise<unknown> {
+    if (this.makePlayer === playwrightPlayer) return run();
+    if (this.playing) return Promise.reject(new InputError("INPUT_BUSY", "Another action is using this display"));
+    this.playing = true;
+    return Promise.resolve()
+      .then(run)
+      .finally(() => {
+        this.playing = false;
+      });
+  }
+
   readonly persona: Persona;
   private readonly rng: Rng;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -509,6 +522,7 @@ export class HumanInput {
     const player = this.player(page);
     if (player.prepare) await player.prepare();
     const steps = planMove(from, to, targetWidth, level, this.rng, this.persona);
+    if (player.prepare && !steps.length) await player.move(to.x, to.y);
     if (box && steps.length)
       pointerPlans.set(page.mouse, {
         from,
@@ -681,7 +695,7 @@ export class HumanInput {
     twice = false,
   ) {
     const player = this.player(page);
-    if (!player.prepare || options.trial || options.modifiers) {
+    if (!player.prepare || options.trial || (Array.isArray(options.modifiers) && options.modifiers.length)) {
       return twice ? locator.dblclick(options) : locator.click(options);
     }
     await locator.click({ ...options, trial: true });
@@ -1028,7 +1042,7 @@ export function humanizeTools<T extends UpstreamTool>(tools: readonly T[], input
     if (!HUMANIZED_TOOLS.has(tool.schema.name)) return tool;
     const handled = tool as unknown as HandledTool;
     const handle: Handle = (context, params, response, signal) =>
-      handled.handle(input.wrapContext(context), params, response, signal);
+      input.play(() => handled.handle(input.wrapContext(context), params, response, signal));
     return { ...tool, handle };
   });
 }

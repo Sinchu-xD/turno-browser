@@ -2,9 +2,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "patchright-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HumanInput } from "../src/human-input.js";
+import { HumanInput, humanizeTools } from "../src/human-input.js";
 import { OsPlayer, osInputEnabled, screenPoint } from "../src/os-input.js";
 import { writeIdentitySettings } from "../src/settings.js";
+import type { UpstreamTool } from "../src/upstream.js";
 import { cli, fakeIo, real } from "./cli/helpers.js";
 import { type Sandbox, sandbox } from "./helpers/sandbox.js";
 
@@ -61,6 +62,10 @@ const mode = fs.readFileSync(dir + "/mode", "utf8");
 require("node:readline").createInterface({input: process.stdin}).on("line", line => {
   const {id, op, events} = JSON.parse(line);
   fs.appendFileSync(dir + "/requests", line + "\\n");
+  if (op === "post" && mode === "once") {
+    fs.writeFileSync(dir + "/mode", "");
+    process.exit(1);
+  }
   if (op === "post" && mode === "exit") process.exit(1);
   if (op === "post" && mode.startsWith("INPUT_"))
     return console.log(JSON.stringify({id, ok:false, code:mode, message:"test error"}));
@@ -130,6 +135,7 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
       await view.mouse.move(59, 74);
       expect(calibrations()).toBe(3);
       await view.mouse.wheel(100, -200);
+      await view.mouse.wheel(0, 30);
       await view.keyboard.press("Enter", { delay: 24 });
       await view.keyboard.type("A");
       await view.keyboard.press("ControlOrMeta+a");
@@ -146,6 +152,7 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     const events = posts.flatMap((r) => r.events);
     expect(events).toContainEqual({ type: "move", x: 108, y: 354 });
     expect(events).toContainEqual({ type: "wheel", dx: 1, dy: -2 });
+    expect(events).toContainEqual({ type: "wheel", dx: 0, dy: 1 });
     expect(events).toContainEqual({ type: "char", ch: "A" });
     expect(posts.map((r) => r.events)).toContainEqual([
       { type: "key", key: "Enter", down: true },
@@ -215,6 +222,46 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
       await player.close();
     }
     expect(requests().some((r) => r.op === "post")).toBe(false);
+  });
+
+  it("keeps the page on X11 when the second helper works", async () => {
+    const { player, view, requests, keyboard, log } = setup("once");
+    try {
+      await view.keyboard.type("ab");
+    } finally {
+      await player.close();
+    }
+    expect(requests().map((r) => r.op)).toEqual([
+      "hello",
+      "watch",
+      "post",
+      "hello",
+      "watch",
+      "post",
+      "post",
+      "releaseAll",
+    ]);
+    expect(keyboard.press).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("keeps overlapping input tools from moving focus between posts", async () => {
+    const { input, player } = setup();
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    const tool = { schema: { name: "browser_type" }, handle: (_ctx: object) => promise };
+    const [wrapped] = humanizeTools([tool as unknown as UpstreamTool], input) as unknown as [typeof tool];
+    const first = wrapped.handle({});
+    try {
+      await expect(wrapped.handle({})).rejects.toMatchObject({ code: "INPUT_BUSY" });
+    } finally {
+      resolve();
+      await first;
+      await player.close();
+    }
+    await wrapped.handle({});
   });
 
   it("restarts once, then logs once and keeps the page on CDP", async () => {

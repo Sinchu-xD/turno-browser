@@ -26,7 +26,7 @@ export class InputError extends Error {
     readonly code: InputCode,
     message: string,
   ) {
-    super(message);
+    super(`[${code}] ${message}`);
   }
 
   static fromReply(code: InputCode): InputError {

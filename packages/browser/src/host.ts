@@ -1546,6 +1546,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
         display.display === identity.env.DISPLAY &&
         display.xauthority === identity.env.XAUTHORITY &&
         launched.engine === "chrome" &&
+        config.browser.browserName === "chromium" &&
         !launched.userBrowser &&
         config.browser.launchOptions?.headless !== true;
       const helper = osInput ? nativeHelper() : undefined;
