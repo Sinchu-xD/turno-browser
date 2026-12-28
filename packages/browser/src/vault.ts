@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { browserPaths, writePrivateFile, replaceFileSync } from "turno-core/paths";
 import { type SecretStore, requireSecretStore } from "turno-core/secrets";
 import { IdentityError, assertIdentityId, identityDir } from "./ids.js";
-import { type TotpParams, parseTotpSecret } from "./totp.js";
+import { type TotpParams, parseTotpSecret, totp } from "./totp.js";
 import { names } from "./names.js";
 import { Redactor, variantsOf } from "./redact.js";
 import type { IdentityPolicy } from "./policy.js";
@@ -1215,6 +1215,7 @@ interface SiteValues {
   password?: string;
   /** The private keys of its passkeys. */
   keys?: string[];
+  totpValues?: string[];
   /** Its extra fields, by name. */
   fields?: Record<string, string>;
   /** Those of `fields` that are a choice, not a secret. */
@@ -1270,12 +1271,17 @@ export class VaultValues {
     this.usernames = [...new Set(sites.map((s) => (s.username ?? "").trim().toLowerCase()).filter(Boolean))];
     // An extra field (a PIN, an account code) is matched like a password.
     this.passwords = [
-      ...new Set(sites.flatMap((s) => [s.password ?? "", ...Object.values(s.fields ?? {})]).filter(Boolean)),
+      ...new Set(
+        sites
+          .flatMap((s) => [s.password ?? "", ...Object.values(s.fields ?? {}), ...(s.totpValues ?? [])])
+          .filter(Boolean),
+      ),
     ];
     for (const s of sites) {
       if (s.username) this.redactor.addName(s.username, `${s.site} username`);
       if (s.password) this.redactor.add(s.password, `${s.site} password`);
       for (const key of s.keys ?? []) this.redactor.add(key, `${s.site} passkey`);
+      for (const value of s.totpValues ?? []) this.redactor.add(value, `${s.site} one-time code`);
       redactFields(this.redactor, s.site, s.fields, s.choices);
       if (!s.username) continue;
       const variants = [...new Set(variantsOf(s.username.trim()).map((v) => v.toLowerCase()))];
@@ -1293,6 +1299,35 @@ export class VaultValues {
     const trimmed = typed.trim();
     if (this.usernames.includes(trimmed.toLowerCase())) return true;
     return this.passwords.some((v) => v === typed || v === trimmed || (v.length >= MIN_INNER && typed.includes(v)));
+  }
+
+  /** Which exported literals contain or can be joined to recover known values. */
+  literalFragments(literals: readonly string[], extra: readonly string[]): Set<number> {
+    const values = new Set([
+      ...this.sites.flatMap((site) => [site.username ?? "", ...(site.keys ?? [])]),
+      ...this.passwords,
+      ...extra,
+    ]);
+    const joined = literals.join("");
+    const hits = new Set<number>();
+    let offset = 0;
+    const ranges = literals.map((literal) => {
+      const start = offset;
+      offset += literal.length;
+      return { start, end: offset };
+    });
+    for (const value of values) {
+      if (value.length < MIN_INNER) continue;
+      for (const [index, literal] of literals.entries()) {
+        if (literal.length >= MIN_INNER && (value.includes(literal) || literal.includes(value))) hits.add(index);
+      }
+      for (let at = joined.indexOf(value); at !== -1; at = joined.indexOf(value, at + 1)) {
+        for (const [index, range] of ranges.entries()) {
+          if (range.start < at + value.length && range.end > at) hits.add(index);
+        }
+      }
+    }
+    return hits;
   }
 
   /** True when a name or selector a flow would keep shows one of these values (a user name in any case). */
@@ -1313,6 +1348,7 @@ export class VaultValues {
       if (s.username) redactor.addName(s.username, `${s.site} username`);
       if (s.password) redactor.add(s.password, `${s.site} password`);
       for (const key of s.keys ?? []) redactor.add(key, `${s.site} passkey`);
+      for (const value of s.totpValues ?? []) redactor.add(value, `${s.site} one-time code`);
       redactFields(redactor, s.site, s.fields, s.choices);
     }
   }
@@ -1333,7 +1369,10 @@ export class VaultValues {
  * item is missing or not a credential is left out; one whose read fails is left out too, and the
  * result is then not `complete`. No vault, an unreadable index or no secret store gives none.
  */
-export async function vaultValues(id: string, options: VaultOptions = {}): Promise<VaultValues> {
+export async function vaultValues(
+  id: string,
+  options: VaultOptions & { includeTotp?: boolean } = {},
+): Promise<VaultValues> {
   const env = options.env ?? process.env;
   const sites = vaultSummary(id, env)?.sites ?? [];
   if (!sites.length) return VaultValues.none;
@@ -1350,6 +1389,7 @@ export async function vaultValues(id: string, options: VaultOptions = {}): Promi
     /* listed by the summary above: an index read again a moment later reads the same */
   }
   const values: SiteValues[] = [];
+  const now = Date.now();
   let problem: string | undefined;
   for (const site of sites) {
     let raw: string | undefined;
@@ -1360,12 +1400,22 @@ export async function vaultValues(id: string, options: VaultOptions = {}): Promi
       continue;
     }
     const credential = raw === undefined ? undefined : credentialOf(raw);
+    const code = options.includeTotp ? credential?.totp : undefined;
     if (credential)
       values.push({
         site,
         ...(credential.username ? { username: credential.username } : {}),
         ...(credential.password ? { password: credential.password } : {}),
         ...(credential.passkeys?.length ? { keys: credential.passkeys.map((p) => p.privateKey) } : {}),
+        ...(code
+          ? {
+              totpValues: [
+                code.secret,
+                code.secret.toLowerCase(),
+                ...[-2, -1, 0, 1, 2].map((offset) => totp(code, now + offset * code.period * 1_000)),
+              ],
+            }
+          : {}),
         ...(credential.fields ? { fields: credential.fields } : {}),
         ...(choicesOf[site]?.length ? { choices: choicesOf[site] } : {}),
       });
