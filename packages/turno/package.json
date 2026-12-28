@@ -22,11 +22,11 @@
   "homepage": "https://turno-cli.wimo.dev",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/wimo-dev/turno.git",
+    "url": "git+https://github.com/wimo-dev/turno-browser.git",
     "directory": "packages/turno"
   },
   "bugs": {
-    "url": "https://github.com/wimo-dev/turno/issues"
+    "url": "https://github.com/wimo-dev/turno-browser/issues"
   },
   "type": "module",
   "engines": {
