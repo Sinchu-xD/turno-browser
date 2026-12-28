@@ -76,6 +76,10 @@ pub trait Backend {
     fn stopper(&self) -> Box<dyn Fn() + Send + Sync>;
     /// Releases every key and button the helper holds down.
     fn release_all(&mut self) -> Result<()>;
+    /// Clear input left down by a previous player on a private display.
+    fn recover(&mut self) -> Result<()> {
+        self.release_all()
+    }
     fn open_settings(&mut self, pane: Pane) -> Result<()>;
 }
 

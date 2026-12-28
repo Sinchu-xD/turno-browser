@@ -118,7 +118,10 @@ fn now_ms() -> u64 {
 }
 
 impl X11 {
-    pub fn open(out: Out) -> std::result::Result<X11, String> {
+    pub fn open(
+        out: Out,
+        disconnected: impl FnOnce() + Send + 'static,
+    ) -> std::result::Result<X11, String> {
         let display = std::env::var("DISPLAY").map_err(|_| "DISPLAY is not set".to_string())?;
         let (conn, screen) = RustConnection::connect(None)
             .map_err(|e| format!("cannot open display {display}: {e}"))?;
@@ -189,7 +192,11 @@ impl X11 {
         });
         let escape = escape_keycode(&inner.conn)?;
         let watcher = Arc::clone(&inner);
-        thread::spawn(move || watcher.watch_loop(escape));
+        thread::spawn(move || {
+            watcher.watch_loop(escape);
+            watcher.request_stop(Stop::Exit);
+            disconnected();
+        });
         Ok(X11 {
             inner,
             display: lock_name(&display),
@@ -290,7 +297,7 @@ impl X11 {
                     };
                     vec![Step::Fake(kind, code, 0, 0)]
                 }
-                OsEvent::Char { ch } => {
+                OsEvent::Char { ch, hold_ms } => {
                     let keysym = char_keysym(ch).ok_or_else(|| {
                         Error::new(
                             Code::Untypable,
@@ -299,12 +306,13 @@ impl X11 {
                     })?;
                     let (code, shifted) = self.keycode_for(&mut keymap, keysym, ch, &in_plan)?;
                     in_plan.push(code);
-                    let press = [
-                        Step::Fake(xproto::KEY_PRESS_EVENT, code, 0, 0),
-                        Step::Fake(xproto::KEY_RELEASE_EVENT, code, 0, 0),
-                    ];
+                    let mut press = vec![Step::Fake(xproto::KEY_PRESS_EVENT, code, 0, 0)];
+                    if hold_ms > 0 {
+                        press.push(Step::Sleep(Duration::from_millis(hold_ms)));
+                    }
+                    press.push(Step::Fake(xproto::KEY_RELEASE_EVENT, code, 0, 0));
                     match (shifted, shift) {
-                        (false, _) => press.to_vec(),
+                        (false, _) => press,
                         (true, Some(shift)) => {
                             let mut steps = vec![Step::Fake(xproto::KEY_PRESS_EVENT, shift, 0, 0)];
                             steps.extend(press);
@@ -637,7 +645,7 @@ impl Inner {
                 Err(e) => {
                     // Every later request would fail on this connection too.
                     eprintln!("turno-input: the X11 connection closed: {e}");
-                    std::process::exit(1);
+                    return;
                 }
             };
             let (source, sequence, kind, key) = match &event {
@@ -928,6 +936,23 @@ impl Backend for X11 {
 
     fn release_all(&mut self) -> Result<()> {
         self.inner.release_all()
+    }
+
+    fn recover(&mut self) -> Result<()> {
+        // A killed player leaves no held list. On the server's private Xvfb the
+        // server can still tell us which keycodes (including remapped ones) are down.
+        let inner = &self.inner;
+        let keys = ask(inner.conn.query_keymap())?.keys;
+        for code in inner.conn.setup().min_keycode..=inner.conn.setup().max_keycode {
+            if keys[usize::from(code / 8)] & (1 << (code % 8)) != 0 {
+                inner.fake(xproto::KEY_RELEASE_EVENT, code, 0, 0)?;
+            }
+        }
+        // QueryPointer only reports buttons 1 through 5. Include both horizontal notches.
+        for button in 1..=7 {
+            inner.fake(xproto::BUTTON_RELEASE_EVENT, button, 0, 0)?;
+        }
+        Ok(())
     }
 
     fn open_settings(&mut self, _pane: Pane) -> Result<()> {

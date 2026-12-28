@@ -90,7 +90,11 @@ pub enum OsEvent {
     Up { button: Button },
     Wheel { dx: i32, dy: i32 },
     Key { key: Key, down: bool },
-    Char { ch: char },
+    Char {
+        ch: char,
+        #[serde(default, rename = "holdMs")]
+        hold_ms: u64,
+    },
     Sleep { ms: u64 },
 }
 
@@ -144,6 +148,7 @@ pub enum Request {
     Watch(WatchArgs),
     Confirm(ConfirmArgs),
     ReleaseAll,
+    Recover,
     OpenSettings(OpenSettingsArgs),
 }
 
@@ -177,6 +182,7 @@ pub fn parse(line: &str) -> (Option<u64>, Result<Request>) {
         "frontmost" => Ok(Request::Frontmost),
         "watch" => args(&value).map(Request::Watch),
         "confirm" => args(&value).map(Request::Confirm),
+        "recover" => Ok(Request::Recover),
         "releaseAll" => Ok(Request::ReleaseAll),
         "openSettings" => args(&value).map(Request::OpenSettings),
         other => Err(Error::new(Code::Refused, format!("unknown op {other:?}"))),

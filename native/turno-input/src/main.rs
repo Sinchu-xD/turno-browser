@@ -30,11 +30,16 @@ impl Out {
     }
 }
 
-fn open_backend(out: Out) -> std::result::Result<Box<dyn Backend>, String> {
+fn open_backend(
+    out: Out,
+    #[cfg(target_os = "linux")] tx: mpsc::Sender<Input>,
+) -> std::result::Result<Box<dyn Backend>, String> {
     match std::env::var("TURNO_INPUT_BACKEND").ok().as_deref() {
         Some("record") => Ok(Box::new(Record::default())),
         #[cfg(target_os = "linux")]
-        None | Some("x11") => Ok(Box::new(x11::X11::open(out)?)),
+        None | Some("x11") => Ok(Box::new(x11::X11::open(out, move || {
+            let _ = tx.send(Input::Disconnected);
+        })?)),
         Some(other) => Err(format!("unknown backend {other:?}")),
         #[cfg(not(target_os = "linux"))]
         None => {
@@ -53,6 +58,8 @@ enum Input {
     ReadError(std::io::Error),
     /// SIGTERM, SIGINT or SIGHUP.
     Signal(i32),
+    #[cfg(target_os = "linux")]
+    Disconnected,
 }
 
 /// The backend's stopper, for the signal thread, which starts before the backend opens.
@@ -65,7 +72,11 @@ fn main() {
     #[cfg(unix)]
     forward_signals(tx.clone(), Arc::clone(&stopper));
     let out = Out(Arc::new(Mutex::new(std::io::stdout())));
-    let mut backend = match open_backend(out.clone()) {
+    let mut backend = match open_backend(
+        out.clone(),
+        #[cfg(target_os = "linux")]
+        tx.clone(),
+    ) {
         Ok(backend) => backend,
         Err(e) => {
             eprintln!("turno-input: {e}");
@@ -87,6 +98,8 @@ fn main() {
                 let refused = Error::new(Code::Refused, "the line is not UTF-8");
                 out.send(&protocol::answer(None, Err(refused)));
             }
+            #[cfg(target_os = "linux")]
+            Ok(Input::Disconnected) => break 1,
             Ok(Input::Signal(signal)) => break 128 + signal,
             Ok(Input::ReadError(e)) => {
                 eprintln!("turno-input: cannot read stdin: {e}");
@@ -183,6 +196,13 @@ fn handle(
                 &args.message,
                 Duration::from_millis(args.timeout_ms)
             )?)
+        }
+        Request::Recover => {
+            let dir = lock_dir
+                .ok_or_else(|| Error::new(Code::Helper, "TURNO_INPUT_LOCK_DIR is not set"))?;
+            let _lock = lock::acquire(dir, &backend.display(), Duration::ZERO, &|| Ok(()))?;
+            backend.recover()?;
+            json!({})
         }
         Request::ReleaseAll => {
             backend.release_all()?;
