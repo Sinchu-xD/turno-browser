@@ -15,6 +15,9 @@ updates:
       # TypeScript 7 does not expose the compiler API used by both site generators.
       - dependency-name: "typescript"
         versions: [">=7.0.0 <8.0.0"]
+      # Knip 6.57.0 reports 18 unused exports and 3 unused types.
+      - dependency-name: "knip"
+        versions: [">6.44.2"]
     groups:
       dependencies:
         patterns: ["*"]
