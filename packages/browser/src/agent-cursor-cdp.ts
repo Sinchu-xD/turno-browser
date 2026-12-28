@@ -107,7 +107,7 @@ export class BrowserDrawnCursor extends AgentCursor {
   private stepPage: Page | undefined;
 
   constructor(options: AgentCursorOptions) {
-    super({ ...options, maxGlideMs: 0 });
+    super({ ...options, maxGlideMs: 0, plainLabel: !options.stroke });
     this.blocked = options.blocked;
     this.ownOrigin = options.ownOrigin;
     this.light = options.light === true;
@@ -256,10 +256,12 @@ export class BrowserDrawnCursor extends AgentCursor {
     return false;
   }
 
-  override async track(page: Page, to: Point): Promise<void> {
+  override async track(page: Page, to: Point, seek?: Seek): Promise<void> {
     if (!this.draws(page)) return;
-    if (await this.arrowless(page)) this.remember(page, this.ownerOf(page), to);
-    else await super.track(page, to);
+    if (await this.arrowless(page)) {
+      this.remember(page, this.ownerOf(page), to);
+      if (seek) await this.seek(page, seek);
+    } else await super.track(page, to, seek);
   }
 
   override async place(page: Page, to: Point): Promise<void> {
