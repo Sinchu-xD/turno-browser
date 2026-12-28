@@ -74,6 +74,41 @@ describe("hostsIn", () => {
     expect([...hostsIn(many)]).toHaveLength(PER_RESULT_CAP);
   });
 
+  it("ends an address where it really ends, and reads none of its parts as a bare name, after a fresh redactor", () => {
+    const read = (text: string) => [...hostsIn(new Redactor().text(text))].sort();
+    expect(read("see https://good.example/a'b?token=query.test now")).toEqual(["good.example:443"]);
+    expect(read("https://good.example/a'b?next=query.test#frag.test")).toEqual(["good.example:443"]);
+    expect(read(JSON.stringify(["https://a.test", "https://b.test/?next=query.test"]))).toEqual([
+      "a.test:443",
+      "b.test:443",
+    ]);
+    expect(read(`{"url":"https://c.test/?u=query.test","next":"https://d.test#frag.test"}`)).toEqual([
+      "c.test:443",
+      "d.test:443",
+    ]);
+    expect(read("go to 'https://e.test/x' or (https://f.test/y?z=query.test) and [https://g.test]")).toEqual([
+      "e.test:443",
+      "f.test:443",
+      "g.test:443",
+    ]);
+    expect(read("custom://good.example/?next=query.test")).toEqual(["good.example"]);
+    expect(read("app+x://good.example:9000/#frag.test")).toEqual(["good.example:9000"]);
+    expect(read("view-source:https://h.test/?q=query.test")).toEqual(["h.test:443"]);
+  });
+
+  it("keeps an IPv6 address's brackets, and reads a long text of discarded addresses in one walk", () => {
+    expect(hosts("https://[::1]/ and (http://[::1]) and https://[::1]:8888/x")).toEqual([
+      "[::1]:443",
+      "[::1]:80",
+      "[::1]:8888",
+    ]);
+    expect([...hostsIn(`${"data:, ".repeat(300_000)}a.test`, 1)]).toEqual(["a.test"]);
+    expect([...hostsIn(`${"https://x.test/?a=b.test ".repeat(50_000)}a.test`)]).toEqual([
+      "x.test:443",
+      ...Array.from({ length: PER_RESULT_CAP - 1 }, () => "x.test:443"),
+    ]);
+  });
+
   it("reads hosts from the result as it leaves: a vault value that looks like a domain is masked by then", () => {
     const redactor = new Redactor();
     redactor.add("pass.word.test", "password");

@@ -850,8 +850,9 @@ const CALL_NOTES: ReadonlySet<string> = new Set(["Paused", ...NOTE_HEADINGS]);
  */
 function printResultOnly(io: Io, all: ContentItem[], isError: boolean, tool: string, out?: string): number {
   // A marked note is a note whatever its title; an unmarked section is one only by its title.
-  const marked = all.filter(markedNote).flatMap((c) => sectionList(c.text ?? "").flatMap(([, b]) => b.split("\n")));
-  const content = all.filter((c) => !markedNote(c));
+  const at = all.findIndex(markedNote);
+  const content = at < 0 ? all : all.filter((_, i) => i !== at);
+  const marked = at < 0 ? [] : sectionList(all[at]!.text ?? "").flatMap(([, b]) => b.split("\n"));
   const whole = textOf(content);
   const parts = sections(whole);
   const list = sectionList(whole);

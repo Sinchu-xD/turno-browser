@@ -521,11 +521,14 @@ interface CallState {
   launches?: Set<LaunchWait>;
   expired?: () => boolean;
   /**
-   * With `--provenance on`, a `browser_batch`'s warnings, added as each of its actions is
-   * dispatched (`provenance.ts`): an action that does not run adds nothing.
+   * With `--provenance on`, the warnings of a navigation, a new tab or a batch's actions, added
+   * as each is dispatched to the browser (`provenance.ts`): one that does not run adds nothing.
    */
   provenance?: string[];
 }
+
+/** The calls whose addresses are checked with `--provenance on`, a batch's actions included. */
+const PROVENANCE_CALLS: ReadonlySet<string> = new Set(["browser_navigate", "browser_tabs", "browser_batch"]);
 
 /** A launch's wait for a slot under TURNO_BROWSER_MAX_BROWSERS (`Date.now()`). */
 interface LaunchWait {
@@ -627,16 +630,12 @@ function isServerNote(part: ToolResult["content"][number]): boolean {
   return typeof meta === "object" && meta !== null && "turno/note" in meta;
 }
 
-/**
- * Upstream joins the text parts of a result into one (`mergeTextParts`). A text part with a
- * `turno/note` in its `_meta` (the server's provenance note, `provenance.ts`) stays a part of its own, so a
- * reader can tell it from what the tool returned.
- */
+/** Upstream joins the text parts of a result into one (`mergeTextParts`). */
 export function mergeTextParts(result: ToolResult): ToolResult {
   const content: ToolResult["content"] = [];
   const texts: string[] = [];
   for (const part of result.content) {
-    if (part.type === "text" && !isServerNote(part)) {
+    if (part.type === "text") {
       texts.push((part as { text: string }).text);
       continue;
     }
@@ -2721,14 +2720,15 @@ class SessionBackend extends EventEmitter implements ServerBackend {
         trace,
         this.sealed(errorResult(refused, !!(args._meta as { json?: boolean } | undefined)?.json)),
       );
-    // Checked as the call opens its address, against what the session was shown before it, and a
-    // batch's actions as each is dispatched (`provenance.ts`). With --provenance off nothing here
-    // runs: no ledger, no read of the arguments or the result.
+    // The addresses a navigation, a new tab or a batch's actions open are checked as each is
+    // dispatched to the browser (`dispatchedProvenance`), against what the session was shown
+    // before; a call stopped before that (cancelled, answered, refused for the pace) adds nothing.
+    // With --provenance off nothing here runs: no ledger, no read of the arguments or the result.
     let destinations: string[] | undefined;
     if (this.host.provenance) {
+      destinations = [];
       const store = calls.getStore();
-      if (name === "browser_batch" && store) store.provenance = destinations = [];
-      else destinations = this.provenanceWarnings(session ?? DIRECT_SESSION, name, args);
+      if (store && PROVENANCE_CALLS.has(name)) store.provenance = destinations;
     }
     let result = await this.callLive(name, args, signal, session, sample, progress, trace);
     this.pending("the checks turno runs on the page after the call");
@@ -4255,7 +4255,11 @@ class SessionBackend extends EventEmitter implements ServerBackend {
                 this.backendCall(
                   options.step,
                   launched.userBrowser ? undefined : () => backendContext(backend)?.currentTab()?.page,
-                  () => this.marked(name, args, () => backend.callTool(name, args, signal)),
+                  () =>
+                    this.marked(name, args, () => {
+                      this.dispatchedProvenance(key, name, args);
+                      return backend.callTool(name, args, signal);
+                    }),
                 ),
               ),
             ),
@@ -4417,7 +4421,11 @@ class SessionBackend extends EventEmitter implements ServerBackend {
                         const current = tabs.current();
                         return current && !sharing.othersPage(key, current) ? current : undefined;
                       },
-                      () => this.marked(name, args, () => backend.callTool(name, args, signal)),
+                      () =>
+                        this.marked(name, args, () => {
+                          this.dispatchedProvenance(key, name, args);
+                          return backend.callTool(name, args, signal);
+                        }),
                     ),
                   ),
                 ),
@@ -5076,9 +5084,6 @@ class SessionBackend extends EventEmitter implements ServerBackend {
         // A step that answers a dialog with text it would drop fails as the call does.
         const why = name === "browser_handle_dialog" ? this.textRefusal(name, args, pageOrNone()) : undefined;
         if (why) return Promise.resolve(this.host.redactor.result(errorResult(why, json)));
-        // A batch's action that opens an address, checked as it is dispatched (`provenance.ts`).
-        const pending = options.asked ? calls.getStore()?.provenance : undefined;
-        if (pending) pending.push(...this.provenanceWarnings(session ?? DIRECT_SESSION, name, args));
         return this.callStock(
           name,
           args,
@@ -5153,6 +5158,30 @@ class SessionBackend extends EventEmitter implements ServerBackend {
     if (said) return result;
     const note = agentTabClosedNote(unchosen.index);
     return withNote(result, `### Note\n${note}`, json, "agentTabClosed", note);
+  }
+
+  /**
+   * With `--provenance on`, a navigation or a new tab the browser is now sent to, the call's own
+   * or a batch's action: its warnings join the call's, and the ledger takes it (`provenance.ts`).
+   * Only a call that checks addresses (`PROVENANCE_CALLS`) has a list to add to.
+   */
+  private dispatchedProvenance(session: string, name: string, args: Record<string, unknown>): void {
+    if (!this.host.provenance) return;
+    const pending = calls.getStore()?.provenance;
+    if (pending) pending.push(...this.provenanceWarnings(session, name, args));
+  }
+
+  /**
+   * The result as the client gets it: text parts joined as upstream does (`mergeTextParts`). With
+   * `--provenance on`, the note item stays apart, after them, so a reader can tell it from what
+   * the tool returned.
+   */
+  responseOf(result: ToolResult): ToolResult {
+    if (!this.host.provenance) return mergeTextParts(result);
+    const at = result.content.findIndex(isServerNote);
+    if (at < 0) return mergeTextParts(result);
+    const merged = mergeTextParts({ ...result, content: result.content.filter((_, i) => i !== at) });
+    return { ...merged, content: [...merged.content, result.content[at]!] };
   }
 
   /**
@@ -6306,7 +6335,7 @@ function createServer(host: Host, shared?: SharedBackend): Server {
         client,
         progressFor(meta?.progressToken, extra.sendNotification),
       );
-      return mergeTextParts(result) as CallToolResult;
+      return b.responseOf(result) as CallToolResult;
     } catch (error) {
       let text: string;
       try {

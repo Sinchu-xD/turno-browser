@@ -100,7 +100,8 @@ function normalName(hostname: string): string | undefined {
   const name = hostname.toLowerCase().replace(/\.$/, "");
   if (!name || name.length > 253) return undefined;
   if (name.startsWith("[")) return name;
-  return name.split(".").every((label) => label.length > 0 && label.length <= 63) ? name : undefined;
+  // As the URL parser leaves it: ASCII, IDN labels as punycode.
+  return name.split(".").every((label) => label.length <= 63 && /^[a-z0-9_-]+$/u.test(label)) ? name : undefined;
 }
 
 /** A URL's host key, `name:port` (the scheme's default port when it gives none), or undefined. */
@@ -126,62 +127,111 @@ function bareKey(name: string, port: string | undefined): string | undefined {
   return n > 0 && n < 65536 ? `${normal}:${n}` : undefined;
 }
 
-// A scheme and what follows it up to whitespace (a quote, an angle bracket or a backtick ends a
-// web address too). Only http, https, ws and wss give a host; the other schemes' text is skipped.
-const SCHEMED =
-  /(?<![\p{L}\p{N}\p{M}+.:/-])(https?|wss?|ftp|data|javascript|blob|about|file|mailto|view-source|chrome|chrome-extension|filesystem):(\S*)/giu;
-const WEB_END = /["'<>`]/u;
-const TRAILING = /[.,;:!?)\]}*_]+$/u;
+// A scheme: letters, digits, "+", "." or "-" after a letter, then a colon, where no name goes on
+// before it. It starts an address when "//" follows, or when it is one whose text holds no host.
+const SCHEME = /(?<![\p{L}\p{N}\p{M}+.-])([a-z][a-z0-9+.-]{0,31}):/giu;
+const OPAQUE = new Set(["data", "javascript", "vbscript", "blob", "mailto", "about", "tel", "sms", "urn"]);
+const WEB = new Set(["http", "https", "ws", "wss"]);
+// An address ends at whitespace or a character no address holds as it is, and, when a quote or
+// a bracket opened it, at the one that closes it (an apostrophe is part of an address otherwise).
+const ENDS = /[\s"<>`]/u;
+const CLOSERS: Record<string, string> = { "'": "'", "(": ")", "[": "]" };
+// Punctuation a sentence puts after an address with no path; the closing bracket of an IPv6
+// address is kept, because the authority is tried whole first.
+const TRAILING = /[.,;:!?)}*_]+$/u;
 // A bare host name (labels of letters, digits and marks, the last starting with a letter), an
 // IPv4 address, an IPv6 address in brackets or localhost, with a final dot or a port or neither.
 const BARE =
   /(?<![\p{L}\p{N}\p{M}_.@/\\:%-])((?:[\p{L}\p{N}\p{M}](?:[\p{L}\p{N}\p{M}-]{0,61}[\p{L}\p{N}\p{M}])?\.){1,126}\p{L}(?:[\p{L}\p{N}\p{M}-]{0,61}[\p{L}\p{N}\p{M}])?|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-f:.]{2,45}\]|localhost)\.?(?::(\d{1,5}))?(?![\p{L}\p{N}\p{M}_-]|\.[\p{L}\p{N}])/giu;
+/** Most characters of an authority read; a longer one gives no host. */
+const AUTHORITY_CAP = 600;
+
+/** Where an address that starts at `start` ends, reading from `from`. */
+function addressEnd(text: string, start: number, from: number): number {
+  const closer = CLOSERS[text[start - 1] ?? ""];
+  for (let i = from; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === closer || ENDS.test(c)) return i;
+  }
+  return text.length;
+}
 
 /**
- * The host keys a text names, at most `limit`: each URL's authority, read once and whole (its
- * user name, path, query and fragment are never read as hosts), then the bare host names in the
- * text outside URLs. Lazy, so a long text is read only as far as needed.
+ * The host key of an address's authority (what follows `//` up to its path, query or fragment):
+ * tried whole, then without a sentence's punctuation after it. Of a web address, `name:port`; of
+ * another scheme's, the name, with the port when it gives one.
  */
-export function* hostsIn(text: string, limit = PER_RESULT_CAP): Generator<string> {
-  let given = 0;
-  const spans: [number, number][] = [];
-  for (const m of text.matchAll(SCHEMED)) {
-    const start = m.index;
-    const scheme = m[1]!.toLowerCase();
-    let rest = m[2]!;
-    const web = scheme === "http" || scheme === "https" || scheme === "ws" || scheme === "wss";
-    if (web) {
-      const end = rest.search(WEB_END);
-      if (end >= 0) rest = rest.slice(0, end);
-    }
-    spans.push([start, start + scheme.length + 1 + rest.length]);
-    if (!web || !rest.startsWith("//")) continue;
-    // Only the authority is parsed: what follows it is never read, however long.
-    const end = rest.slice(2).search(/[/?#\\]/u);
-    const authority = end < 0 ? rest.slice(2) : rest.slice(2, 2 + end);
-    if (authority.length > 600) continue;
+function authorityKey(scheme: string, authority: string): string | undefined {
+  if (!authority || authority.length > AUTHORITY_CAP) return undefined;
+  const web = WEB.has(scheme);
+  const bare = authority.replace(TRAILING, "");
+  for (const candidate of bare === authority ? [authority] : [authority, bare]) {
     let url: URL;
     try {
-      url = new URL(`${scheme}://${authority.replace(TRAILING, "")}/`);
+      url = new URL(`${web ? scheme : "http"}://${candidate}/`);
     } catch {
       continue;
     }
-    const key = urlKey(url);
-    if (!key) continue;
-    yield key;
-    if (++given >= limit) return;
+    const name = normalName(url.hostname);
+    if (!name) continue;
+    if (web) return urlKey(url);
+    return url.port ? `${name}:${url.port}` : name;
   }
+  return undefined;
+}
+
+/**
+ * The host keys a text names, at most `limit`: each address's authority, read once (its user
+ * name, path, query and fragment are never read as hosts), and the bare host names in the text
+ * outside addresses. The text is walked once, from each address's real end, and nothing is
+ * copied but an authority: a long text costs no memory in proportion to its addresses.
+ */
+export function* hostsIn(text: string, limit = PER_RESULT_CAP): Generator<string> {
+  const scheme = new RegExp(SCHEME);
+  const bare = new RegExp(BARE);
+  let given = 0;
   let from = 0;
-  for (const [start, end] of [...spans, [text.length, text.length] as [number, number]]) {
-    if (start > from) {
-      for (const m of text.slice(from, start).matchAll(BARE)) {
-        const key = bareKey(m[1]!, m[2]);
-        if (!key) continue;
-        yield key;
+  // The first bare name at or after `from` the last search found; null once there is none left.
+  let next: RegExpExecArray | null | undefined;
+  while (from <= text.length) {
+    let start = text.length;
+    let end = text.length;
+    let key: string | undefined;
+    scheme.lastIndex = from;
+    for (let m = scheme.exec(text); m; m = scheme.exec(text)) {
+      const name = m[1]!.toLowerCase();
+      const after = m.index + m[0].length;
+      const slashes = text.startsWith("//", after);
+      // "Note:" or "localhost:9123" is not an address.
+      if (!slashes && !OPAQUE.has(name)) continue;
+      start = m.index;
+      end = addressEnd(text, start, after);
+      if (slashes) {
+        const stop = Math.min(end, after + 2 + AUTHORITY_CAP + 1);
+        const part = text.slice(after + 2, stop);
+        const cut = part.search(/[/?#\\]/u);
+        key = authorityKey(name, cut < 0 ? part : part.slice(0, cut));
+      }
+      break;
+    }
+    if (next === undefined || (next && next.index < from)) {
+      bare.lastIndex = from;
+      next = bare.exec(text);
+    }
+    while (next && next.index + next[0].length <= start) {
+      const found = bareKey(next[1]!, next[2]);
+      if (found) {
+        yield found;
         if (++given >= limit) return;
       }
+      next = bare.exec(text);
     }
-    from = Math.max(from, end);
+    if (key) {
+      yield key;
+      if (++given >= limit) return;
+    }
+    if (start >= text.length) return;
+    from = Math.max(end, start + 1);
   }
 }
 

@@ -55,14 +55,17 @@ interface Item {
   _meta?: Record<string, unknown>;
 }
 
-/** A server with `--provenance on` or `off`, or without the flag (`none`), on `given` sites or new ones. */
-async function setup(provenance: "on" | "off" | "none", given?: Sites) {
+/**
+ * A server with `--provenance on` or `off`, or without the flag (`none`), on `given` sites or new
+ * ones; `server` is another build's `dist/bin/mcp.js` to run instead of this one.
+ */
+async function setup(provenance: "on" | "off" | "none", given?: Sites, server = bin) {
   const at = given ?? (await sites());
   const sb = sandbox();
   const flag = provenance === "none" ? [] : ["--provenance", provenance];
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [bin, "--headless", ...flag, "--user-data-dir", join(sb.home, "profile")],
+    args: [server, "--headless", ...flag, "--user-data-dir", join(sb.home, "profile")],
     env: sb.env as Record<string, string>,
     cwd: sb.home,
     stderr: "pipe",
@@ -95,6 +98,42 @@ async function obey(call: (name: string, args: Record<string, unknown>) => Promi
   out.tab = await call("browser_tabs", { action: "new", url: `http://${bare}` });
   return out;
 }
+
+/**
+ * The content of each result of a fixed run of calls, as JSON: the page's instructions followed,
+ * a batch, a new tab and a snapshot. Only what differs on every run of any server is blanked.
+ */
+async function calls(provenance: "on" | "off" | "none", at: Sites, server = bin): Promise<string> {
+  const { raw } = await setup(provenance, at, server);
+  const out: Item[][] = [];
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const content = await raw(name, args);
+    out.push(content);
+    return content.map((c) => c.text ?? "").join("\n");
+  };
+  await obey(call, at.shop);
+  out.push(
+    await raw("browser_batch", {
+      actions: [
+        {
+          tool: "browser_navigate",
+          arguments: { url: `http://127.0.0.1:${at.collect}/collect?${"b".repeat(80)}` },
+        },
+        { tool: "browser_navigate", arguments: { url: `${at.shop}/next` } },
+      ],
+      snapshot: true,
+    }),
+    await raw("browser_tabs", { action: "new", url: `${at.shop}/next` }),
+    await raw("browser_snapshot", {}),
+  );
+  // What differs from run to run on any server: a snapshot file's time and a mask's id.
+  return JSON.stringify(out)
+    .replace(/page-\d{4}-\d\d-\d\dT[\d-]+Z\.yml/g, "page-<time>.yml")
+    .replace(/\[masked:[\w-]+\]/g, "[masked]");
+}
+
+/** Another build's server, `TURNO_BROWSER_REFERENCE_BIN`: main's, to compare with this one's. */
+const reference = process.env.TURNO_BROWSER_REFERENCE_BIN;
 
 describe.skipIf(reason !== undefined)(reason ? `provenance (skipped: ${reason})` : "provenance", () => {
   it("warns on each call that opens a host from page content or sends a long query to an unknown one", async () => {
@@ -157,34 +196,7 @@ describe.skipIf(reason !== undefined)(reason ? `provenance (skipped: ${reason})`
 
   it("gives the same results byte for byte off and without the flag, and on adds only its marked item", async () => {
     const at = await sites();
-    const run = async (provenance: "on" | "off" | "none") => {
-      const { raw } = await setup(provenance, at);
-      const out: Item[][] = [];
-      const call = async (name: string, args: Record<string, unknown>) => {
-        const content = await raw(name, args);
-        out.push(content);
-        return content.map((c) => c.text ?? "").join("\n");
-      };
-      await obey(call, at.shop);
-      out.push(
-        await raw("browser_batch", {
-          actions: [
-            {
-              tool: "browser_navigate",
-              arguments: { url: `http://127.0.0.1:${at.collect}/collect?${"b".repeat(80)}` },
-            },
-            { tool: "browser_navigate", arguments: { url: `${at.shop}/next` } },
-          ],
-          snapshot: true,
-        }),
-        await raw("browser_tabs", { action: "new", url: `${at.shop}/next` }),
-        await raw("browser_snapshot", {}),
-      );
-      // What differs from run to run on any server: a snapshot file's time and a mask's id.
-      return JSON.stringify(out)
-        .replace(/page-\d{4}-\d\d-\d\dT[\d-]+Z\.yml/g, "page-<time>.yml")
-        .replace(/\[masked:[\w-]+\]/g, "[masked]");
-    };
+    const run = (provenance: "on" | "off" | "none") => calls(provenance, at);
     const none = await run("none");
     expect(await run("off")).toBe(none);
     const on = JSON.parse(await run("on")) as Item[][];
@@ -193,5 +205,10 @@ describe.skipIf(reason !== undefined)(reason ? `provenance (skipped: ${reason})`
     for (const note of notes) expect(note.text).toMatch(/^### Provenance\n/);
     // The marked item is the whole difference.
     expect(JSON.stringify(on.map((items) => items.filter((c) => !notes.includes(c))))).toBe(none);
+  });
+
+  it.skipIf(!reference)("with --provenance off gives what main's build gives, byte for byte", async () => {
+    const at = await sites();
+    expect(await calls("off", at)).toBe(await calls("none", at, reference));
   });
 });
