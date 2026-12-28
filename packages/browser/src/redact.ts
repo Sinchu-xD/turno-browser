@@ -95,10 +95,19 @@ function escapeRegExp(v: string): string {
   return v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** The text with each UTF-16 code unit that lacks its pair replaced by U+FFFD. */
+export function wellFormed(value: string): string {
+  return value.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+}
+
 /** The forms a value takes in page text, request bodies and JSON. */
 export function variantsOf(value: string): string[] {
-  const out = new Set([value]);
-  const uri = encodeURIComponent(value);
+  // A UTF-16 code unit without its pair has no percent form: encodeURIComponent throws on it, and
+  // a browser, URLSearchParams and a text request body write U+FFFD in its place. The value with
+  // U+FFFD is one of its forms, and the percent forms are built from it.
+  const whole = wellFormed(value);
+  const out = new Set([value, whole]);
+  const uri = encodeURIComponent(whole);
   out.add(uri);
   out.add(uri.replace(/%20/g, "+"));
   // URLSearchParams also escapes these, which encodeURIComponent leaves.
@@ -232,12 +241,21 @@ function entry(
   perChar: boolean,
   rest: { label: string; mark?: string; until?: number },
 ): Entry {
-  const variants = variantsOf(value).sort((a, b) => b.length - a.length);
-  // Without a letter or a digit there is no anchor, and the expression would run on every text.
-  const pattern =
-    perChar && [...value].length <= MAX_PER_CHAR && /[A-Za-z0-9]/.test(value)
-      ? patternOf(value, variants, word)
-      : undefined;
+  // A value whose forms cannot be built is still masked as it stands, and the values after it
+  // are added as usual: one bad value never stops a read or leaves the others in clear.
+  let variants: string[];
+  let pattern: RegExp | undefined;
+  try {
+    variants = variantsOf(value).sort((a, b) => b.length - a.length);
+    // Without a letter or a digit there is no anchor, and the expression would run on every text.
+    pattern =
+      perChar && [...value].length <= MAX_PER_CHAR && /[A-Za-z0-9]/.test(value)
+        ? patternOf(value, variants, word)
+        : undefined;
+  } catch {
+    variants = [value];
+    pattern = undefined;
+  }
   return {
     ...rest,
     word,
