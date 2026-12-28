@@ -63,6 +63,11 @@ interface StepArg {
   maybe?: boolean;
   /** The field's document when it was found or pinned. */
   doc?: unknown;
+  /**
+   * The top-level document's own origin, read in its isolated world right before the step: what
+   * the step goes by when it cannot read that origin itself.
+   */
+  top?: string;
   name: string;
 }
 
@@ -101,7 +106,11 @@ function step(el: Element, a: StepArg): Step {
     const last = ancestors?.length ? ancestors[ancestors.length - 1] : undefined;
     top = last && last !== "null" ? last : undefined;
   }
-  if (top !== undefined && !a.origins.includes(top))
+  // The browser lists an ancestor as "null" when the frame's embedder sends no referrer, and for
+  // an opaque top: then the origin read before the step decides, and with none known, nothing goes in.
+  top ??= a.top;
+  if (top === undefined || top === "null") return { reason: "the top-level page's origin could not be read" };
+  if (!a.origins.includes(top))
     return { reason: `the page moved to ${top}, not one of the site's origins (${a.origins.join(", ")})` };
   const tag = el.tagName;
   const field = el as HTMLInputElement;
@@ -323,7 +332,16 @@ export class SecretField {
   }
 
   private async raw(mode: StepArg["mode"], extra: Partial<StepArg> = {}): Promise<Step> {
-    const arg = { mode, kind: this.kind, origins: [...this.origins], name: this.name, ...extra, doc: this.doc };
+    const top = extra.top ?? (await this.mainOrigin());
+    const arg = {
+      mode,
+      kind: this.kind,
+      origins: [...this.origins],
+      name: this.name,
+      ...extra,
+      ...(top !== undefined ? { top } : {}),
+      doc: this.doc,
+    };
     // The document handle travels inside the argument; one from a document since replaced cannot.
     const result = (await this.handle.evaluate(step, arg as never, ISOLATED).catch(() => undefined)) as
       | Step
@@ -336,16 +354,27 @@ export class SecretField {
 
   /** Runs one step and records a write it began; throws `FieldMoved` when its check failed. */
   private async run(mode: StepArg["mode"], extra: Partial<StepArg> = {}): Promise<Step> {
-    await this.top();
-    const result = await this.raw(mode, extra);
+    const top = await this.top();
+    const result = await this.raw(mode, { ...extra, top });
     if (result.wrote) this.written = true;
     else if (result.unanswered && (mode === "insert" || mode === "select") && !this.written) this.written = "maybe";
     if (result.reason) throw new FieldMoved(`${result.reason}; nothing more was filled`);
     return result;
   }
 
-  /** The top-level document's own origin, read in its isolated world, and the page's address. */
-  private async top(): Promise<void> {
+  /** The top-level document's own origin, read in its isolated world; undefined when it cannot be read. */
+  private async mainOrigin(): Promise<string | undefined> {
+    return await this.page
+      .mainFrame()
+      .evaluate(() => self.origin, undefined, ISOLATED)
+      .catch(() => undefined);
+  }
+
+  /**
+   * Checks the page's address and the top-level document's own origin; returns that origin, for
+   * the step to go by when it cannot read it itself.
+   */
+  private async top(): Promise<string> {
     const where = `the site's origins (${this.origins.join(", ")})`;
     let byUrl: string;
     try {
@@ -355,14 +384,12 @@ export class SecretField {
     }
     if (!this.origins.includes(byUrl))
       throw new FieldMoved(`the page moved to ${byUrl}, not one of ${where}; nothing more was filled`);
-    const own = await this.page
-      .mainFrame()
-      .evaluate(() => self.origin, undefined, ISOLATED)
-      .catch(() => undefined);
-    if (own === undefined || !this.origins.includes(own))
-      throw new FieldMoved(
-        `the page moved to ${own === undefined ? "another document" : own === "null" ? "an opaque origin" : own}, not one of ${where}; nothing more was filled`,
-      );
+    const own = await this.mainOrigin();
+    if (own === undefined || own === "null")
+      throw new FieldMoved("the top-level page's origin could not be read; nothing more was filled");
+    if (!this.origins.includes(own))
+      throw new FieldMoved(`the page moved to ${own}, not one of ${where}; nothing more was filled`);
+    return own;
   }
 
   /** Each frame above the field has the focus on the frame that holds it, so keys reach the field's frame. */

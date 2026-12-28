@@ -85,6 +85,10 @@ describe.skipIf(reason)(
           // The page turns the password field into a text field as it takes the focus.
           "/reveal-focus": `<title>Sign in</title><input id="p" type="password">
           <script>const p = document.getElementById("p"); p.addEventListener("focus", () => { p.type = "text"; });</script>`,
+          // The site's sign-in frame, embedded with no referrer: the frame cannot list its top's origin.
+          "/embed": `<title>Embed</title><meta name="referrer" content="no-referrer">
+          <iframe id="f" referrerpolicy="no-referrer" src="${site}/inner"></iframe>`,
+          "/opaque": `<title>Sign in</title><input id="p" type="password">`,
           // A field that holds three characters of its own and never takes a value.
           "/disabled": `<title>Sign in</title><input id="p" type="password" value="abc" disabled>`,
           // The field's frame is taken out of the page as the field takes the value.
@@ -97,7 +101,9 @@ describe.skipIf(reason)(
             constructor() { super(); this.attachShadow({ mode: "open" }).innerHTML = '<input id="p" type="password">'; } });</script>`,
         };
         const html = pages[path];
-        res.writeHead(html ? 200 : 404, { "content-type": "text/html" });
+        // A page the browser sandboxes as a whole: its own origin is opaque, whatever its address.
+        const sandboxed = path === "/opaque" ? { "content-security-policy": "sandbox allow-scripts" } : {};
+        res.writeHead(html ? 200 : 404, { "content-type": "text/html", ...sandboxed });
         res.end(html ?? "");
       });
       await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -320,6 +326,44 @@ describe.skipIf(reason)(
       expect(await length(reloaded.mainFrame(), "#p")).toBe(0);
       await page.close();
       await reloaded.close();
+    });
+
+    it("goes by the top-level page's own origin, read before each step, and refuses an opaque one", async () => {
+      /** The page at `top` and its frame of the site, embedded with no referrer. */
+      const embedded = async (top: string) => {
+        const page = await browser.newPage();
+        await page.goto(`${top}/embed`, { waitUntil: "load" });
+        const frame = page.frames().find((f) => f.url() === `${site}/inner`)!;
+        await frame.waitForLoadState("load");
+        return { page, frame };
+      };
+      // Another site's page around the site's frame: nothing goes in.
+      const away = await embedded(other);
+      await expect(
+        SecretField.pin(away.frame.locator("#p"), away.page, [site], "password", "password").then((f) =>
+          f.fill(SECRET),
+        ),
+      ).rejects.toThrow(/the page moved to http:\/\/localhost:\d+/);
+      expect(await length(away.frame, "#p")).toBe(0);
+      // The top is one of the site's origins: read before the step, it lets the value in.
+      const both = await SecretField.pin(away.frame.locator("#p"), away.page, [site, other], "password", "password");
+      await both.fill(SECRET);
+      expect(await holds(away.frame, "#p")).toBe(true);
+      // The site's own page around it: filled.
+      const home = await embedded(site);
+      const field = await SecretField.pin(home.frame.locator("#p"), home.page, [site], "password", "password");
+      await field.fill(SECRET);
+      expect(await holds(home.frame, "#p")).toBe(true);
+      // A top-level page of the site's address whose own origin is opaque: nothing goes in.
+      const opaque = await fresh("/opaque");
+      expect(await opaque.mainFrame().evaluate(() => self.origin)).toBe("null");
+      await expect(pin(opaque, opaque.mainFrame(), "#p")).rejects.toThrow(
+        /^the top-level page's origin could not be read; nothing more was filled$/,
+      );
+      expect(await length(opaque.mainFrame(), "#p")).toBe(0);
+      await away.page.close();
+      await home.page.close();
+      await opaque.close();
     });
 
     it("leaves a field it never wrote into as it was", async () => {
