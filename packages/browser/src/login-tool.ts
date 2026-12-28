@@ -517,7 +517,9 @@ export function loginTool(): TurnoTool {
         for (const extra of extras.found) docs.set(extra.locator, await SecretField.documentOf(extra.locator));
         for (const found of fields.values()) docs.set(found, await SecretField.documentOf(found));
         if ([...docs.values()].some((d) => d === undefined))
-          throw new VaultError("a field found on the page left it before anything was filled; take a new snapshot");
+          throw new VaultError(
+            "a field found on the page could not be found again before anything was filled; nothing was filled",
+          );
         /** Every field this call wrote to, or started to: emptied when the fill stops. */
         const touched: SecretField[] = [];
         /**

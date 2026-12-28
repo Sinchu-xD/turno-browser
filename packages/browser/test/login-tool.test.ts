@@ -181,6 +181,18 @@ async function site(): Promise<{ url: string; posted: string[]; seen: string[]; 
           document.getElementById("state").textContent = "phone " + (p ? p.value.length : 0); });</script>`,
       ]),
     ),
+    // A phone number as the username, which the page formats as it takes it.
+    "/masked": `<title>Sign in</title><form method="post" action="/session">
+        <label>Phone <input name="username" type="tel"></label>
+        <label>Password <input name="password" type="password"></label><button>Sign in</button></form>
+      <script>const u = document.forms[0].username; u.addEventListener("input", () => {
+        const d = u.value.replace(/\\D/g, ""); u.value = d.length > 3 ? d.slice(0, 3) + " " + d.slice(3) : d; });</script>`,
+    // A one-time code over six boxes: the first one spreads what it takes over the others.
+    "/split-code": `<title>Two-step</title><form method="post" action="/session">
+        ${[0, 1, 2, 3, 4, 5].map((i) => `<input name="otp${i}" autocomplete="one-time-code" inputmode="numeric">`).join("")}
+        <button>Verify</button></form>
+      <script>const boxes = [...document.forms[0].querySelectorAll("input")]; boxes[0].addEventListener("input", () => {
+        const d = boxes[0].value.replace(/\\D/g, ""); if (d.length > 1) [...d].slice(0, 6).forEach((c, i) => { boxes[i].value = c; }); });</script>`,
     // The sign-in form only in a sandboxed frame of the site's own address.
     "/sandboxed": `<title>Sign in</title><iframe sandbox="allow-scripts allow-forms" src="/sandboxed-form"></iframe>`,
     "/sandboxed-form": `<form method="post" action="/session"><label>Email <input name="email" type="email" autocomplete="username"></label>
@@ -1437,6 +1449,45 @@ describe.skipIf(reason !== undefined)(
         expect(snap.text, path).toContain("phone 0");
       }
       expect(web.posted).toEqual([]);
+    }, 180_000);
+
+    it("signs in where the page formats what a field takes: a masked username, a code over six boxes", async () => {
+      const web = await site();
+      onTestFinished(() => web.close());
+      addIdentity("masked", sb.env);
+      await vaultAdd(
+        "masked",
+        "local",
+        { urls: [`${web.url}/masked`], username: "5512345678", password: PASSWORD },
+        { env: sb.env },
+      );
+      vaultSetSubmit("masked", "auto", { env: sb.env });
+      const masked = await start("masked");
+      await call(masked, "browser_navigate", { url: `${web.url}/masked` });
+      const signed = await call(masked, "browser_login", { site: "local" });
+      expect(signed.error, signed.text).toBe(false);
+      assertClean(signed.text);
+      expect(web.posted).toHaveLength(1);
+      const sent = new URLSearchParams(web.posted[0]);
+      expect(sent.get("username")).toBe("551 2345678");
+      expect(sent.get("password") === PASSWORD, "the form got the password").toBe(true);
+
+      addIdentity("split", sb.env);
+      await vaultAdd(
+        "split",
+        "local",
+        { urls: [`${web.url}/split-code`], username: USERNAME, password: PASSWORD, totp: TOTP_SECRET },
+        { env: sb.env },
+      );
+      vaultSetSubmit("split", "auto", { env: sb.env });
+      const split = await start("split");
+      await call(split, "browser_navigate", { url: `${web.url}/split-code` });
+      const coded = await call(split, "browser_login", { site: "local" });
+      expect(coded.error, coded.text).toBe(false);
+      expect(coded.text).toMatch(/Filled the one-time code/);
+      expect(web.posted).toHaveLength(2);
+      const boxes = new URLSearchParams(web.posted[1]);
+      expect([0, 1, 2, 3, 4, 5].map((i) => boxes.get(`otp${i}`)).join("")).toMatch(/^\d{6}$/);
     }, 180_000);
 
     it("fills nothing in a sandboxed frame of the site's address", async () => {

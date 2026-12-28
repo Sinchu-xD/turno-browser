@@ -89,6 +89,16 @@ describe.skipIf(reason)(
           "/embed": `<title>Embed</title><meta name="referrer" content="no-referrer">
           <iframe id="f" referrerpolicy="no-referrer" src="${site}/inner"></iframe>`,
           "/opaque": `<title>Sign in</title><input id="p" type="password">`,
+          // Pages that format what a field takes: a mask, a code spread over six boxes, a maximum length.
+          "/mask": `<title>Sign in</title><input id="u" type="tel">
+          <script>const u = document.getElementById("u"); u.addEventListener("input", () => {
+            const d = u.value.replace(/\\D/g, ""); u.value = d.length > 3 ? d.slice(0, 3) + " " + d.slice(3) : d; });</script>`,
+          "/split": `<title>Code</title>${[0, 1, 2, 3, 4, 5].map((i) => `<input id="c${i}" inputmode="numeric">`).join("")}
+          <script>const boxes = [...document.querySelectorAll("input")]; boxes[0].addEventListener("input", () => {
+            const d = boxes[0].value.replace(/\\D/g, ""); if (d.length > 1) [...d].slice(0, 6).forEach((c, i) => { boxes[i].value = c; }); });</script>`,
+          "/short": `<title>Code</title><input id="c" maxlength="4">`,
+          // Another field that already holds the same text as the one written.
+          "/twin": `<title>Sign in</title><input id="u"><input id="confirm">`,
           // A field that holds three characters of its own and never takes a value.
           "/disabled": `<title>Sign in</title><input id="p" type="password" value="abc" disabled>`,
           // The field's frame is taken out of the page as the field takes the value.
@@ -364,6 +374,31 @@ describe.skipIf(reason)(
       await away.page.close();
       await home.page.close();
       await opaque.close();
+    });
+
+    it("fills a field whose page formats what it takes", async () => {
+      const page = await fresh("/mask");
+      await (await pin(page, page.mainFrame(), "#u", "username")).fill("5512345678");
+      expect(await page.locator("#u").inputValue()).toBe("551 2345678");
+      const split = await fresh("/split");
+      await (await pin(split, split.mainFrame(), "#c0", "one-time code")).fill("123456");
+      const boxes = await split.locator("input").evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value));
+      expect(boxes.join("")).toBe("123456");
+      const short = await fresh("/short");
+      await (await pin(short, short.mainFrame(), "#c", "one-time code")).fill("123456");
+      expect(await length(short.mainFrame(), "#c")).toBe(4);
+      for (const p of [page, split, short]) await p.close();
+    });
+
+    it("never takes a field that held the value before the write for one put in the written field's place", async () => {
+      const page = await fresh("/twin");
+      await page.locator("#confirm").fill(SECRET); // the person's own field, before the fill
+      const field = await pin(page, page.mainFrame(), "#u", "username");
+      await field.fill(SECRET);
+      await page.evaluate(() => document.getElementById("u")!.remove());
+      expect(await field.clear()).toBe("removed");
+      expect(await holds(page.mainFrame(), "#confirm")).toBe(true);
+      await page.close();
     });
 
     it("leaves a field it never wrote into as it was", async () => {

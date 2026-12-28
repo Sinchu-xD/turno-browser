@@ -77,10 +77,17 @@ interface StepArg {
  */
 export function step(el: Element, a: StepArg): Step {
   // This tool's own record, in the isolated world the page cannot reach: the fields it began to
-  // write, and the field the page put in the place of one it took out.
+  // write, the fields that held the value already before it wrote one, a select's option before
+  // its choice, and the field the page put in the place of one it took out.
   const key = Symbol.for("turno.fill");
-  const own = globalThis as unknown as Record<symbol, { wrote: WeakSet<Element>; moved: WeakMap<Element, Element> }>;
-  own[key] ??= { wrote: new WeakSet(), moved: new WeakMap() };
+  interface Notes {
+    wrote: WeakSet<Element>;
+    held: WeakMap<Element, Element[]>;
+    before: WeakMap<Element, number>;
+    moved: WeakMap<Element, Element>;
+  }
+  const own = globalThis as unknown as Record<symbol, Notes>;
+  own[key] ??= { wrote: new WeakSet(), held: new WeakMap(), before: new WeakMap(), moved: new WeakMap() };
   const record = own[key];
   const doc = el.ownerDocument;
   const home = (a.doc as Document | undefined) ?? doc;
@@ -114,20 +121,34 @@ export function step(el: Element, a: StepArg): Step {
     return { reason: `the page moved to ${top}, not one of the site's origins (${a.origins.join(", ")})` };
   const tag = el.tagName;
   const field = el as HTMLInputElement;
+  /** The text fields of the field's document, open shadow roots included, that hold `value`, but the field. */
+  const holding = (value: string): Element[] => {
+    const found: Element[] = [];
+    const walk = (root: Document | ShadowRoot) => {
+      for (const f of root.querySelectorAll("input, textarea"))
+        if (f !== el && (f as HTMLInputElement).value === value) found.push(f);
+      for (const host of root.querySelectorAll("*")) if (host.shadowRoot) walk(host.shadowRoot);
+    };
+    walk(home);
+    return found;
+  };
 
   if (a.mode === "clear") {
     if (a.maybe && !record.wrote.has(el)) return { untouched: true };
+    const index = a.index ?? record.before.get(el);
+    if (tag === "SELECT" && index === undefined && !removed)
+      return { reason: `the option the ${a.name} field had before is not known` };
     /** Empties a text field (whatever its type now) or puts a select back; true when that held. */
     const empty = (target: Element): boolean => {
       if (target.tagName === "SELECT") {
         const select = target as HTMLSelectElement;
-        if (a.index === undefined) return true;
-        if (select.selectedIndex !== a.index) {
-          select.selectedIndex = a.index;
+        if (index === undefined) return false;
+        if (select.selectedIndex !== index) {
+          select.selectedIndex = index;
           select.dispatchEvent(new Event("input", { bubbles: true }));
           select.dispatchEvent(new Event("change", { bubbles: true }));
         }
-        return select.selectedIndex === a.index;
+        return select.selectedIndex === index;
       }
       if (target.tagName !== "INPUT" && target.tagName !== "TEXTAREA") return false;
       const input = target as HTMLInputElement;
@@ -140,20 +161,16 @@ export function step(el: Element, a: StepArg): Step {
     };
     if (!removed) return { empty: empty(el) };
     // The page took the field out (it may put it back): empty it, then the one field of the
-    // document that holds what was written in its place, if there is exactly one.
+    // document that holds what was written in its place, if there is exactly one, and it did not
+    // hold that already before this tool wrote (a field the person filled with the same text).
     empty(el);
     let other = record.moved.get(el);
     if (!other) {
-      if (tag === "SELECT" || !a.value) return { gone: "removed" };
-      const holding: Element[] = [];
-      const walk = (root: Document | ShadowRoot) => {
-        for (const f of root.querySelectorAll("input, textarea"))
-          if (f !== el && (f as HTMLInputElement).value === a.value) holding.push(f);
-        for (const host of root.querySelectorAll("*")) if (host.shadowRoot) walk(host.shadowRoot);
-      };
-      walk(home);
-      if (holding.length !== 1) return { gone: "removed" };
-      other = holding[0]!;
+      const before = record.held.get(el);
+      if (tag === "SELECT" || !a.value || !before) return { gone: "removed" };
+      const now = holding(a.value).filter((f) => !before.includes(f));
+      if (now.length !== 1) return { gone: "removed" };
+      other = now[0]!;
       record.moved.set(el, other);
     }
     if (!other.isConnected || other.ownerDocument !== home) return { gone: "removed" };
@@ -210,6 +227,7 @@ export function step(el: Element, a: StepArg): Step {
     const option =
       [...select.options].find((o) => o.value === a.value) ?? [...select.options].find((o) => o.label === a.value);
     if (!option) return { reason: `the ${a.name} field has no option for the stored value` };
+    if (!record.wrote.has(el)) record.before.set(el, before);
     record.wrote.add(el);
     option.selected = true;
     select.dispatchEvent(new Event("input", { bubbles: true }));
@@ -223,12 +241,18 @@ export function step(el: Element, a: StepArg): Step {
   if (!el.isConnected || el.ownerDocument !== home) return { gone: "removed", reason: left };
   if (!fits()) return { reason: misfit };
   if (!holds()) return { reason: `the focus left the ${a.name} field` };
+  // Before the first write: the other fields that hold the value already are never taken for
+  // one the page puts in this field's place.
+  if (a.value && !record.held.has(el)) record.held.set(el, holding(a.value));
   if (a.mode === "focus") return {};
   const value = a.value ?? "";
   if (field.value === "" && value === "") return {};
   record.wrote.add(el);
   const took = value ? doc.execCommand("insertText", false, value) : doc.execCommand("delete", false);
-  if (!took || field.value.length !== value.length)
+  // A page may format what it took (a mask, a code spread over several boxes, a maximum length):
+  // the write failed only when the field refused it, left its document, changed its kind, or
+  // holds nothing of a value that had some.
+  if (!took || !el.isConnected || el.ownerDocument !== home || !fits() || (value !== "" && field.value === ""))
     return { wrote: true, reason: `the ${a.name} field did not take the value` };
   return { wrote: true };
 }
@@ -443,7 +467,7 @@ export class SecretField {
 
   /** Focuses the field and selects what it holds, so typing replaces it, and checks the focus. */
   async focus(options?: Record<string, unknown>): Promise<void> {
-    await this.whenReady("focus", {}, timeoutOf(options));
+    await this.whenReady("focus", this.value !== undefined ? { value: this.value } : {}, timeoutOf(options));
     await this.framesHoldFocus();
   }
 
