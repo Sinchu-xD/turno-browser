@@ -82,7 +82,7 @@ import { NEAREST_MS, nearestSetting } from "./nearest.js";
 import { enabledDriverPatches, settingEnv } from "./driver-patches/hook.js";
 import { DRIVER_PATCHES } from "./driver-patches/index.js";
 import { driverPatchOutcomes, serverDriverPatches, unavailableReason } from "./driver-patches/report.js";
-import { type NativeHelper, nativeHelper, nativePackageName } from "./native.js";
+import { type NativeHelper, nativeHelper, nativePackageName, nativeTarget } from "./native.js";
 
 /**
  * `turno browser doctor`: what a browser identity needs to work, one check per row,
@@ -504,7 +504,14 @@ function codeHelperCheck(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Doc
  */
 function nativeCheck(platform: NodeJS.Platform, native: () => NativeHelper = nativeHelper): DoctorCheck[] {
   if (platform !== "linux") return [];
-  const n = native();
+  let n: NativeHelper;
+  try {
+    n = native();
+  } catch (err) {
+    // nativeHelper reports what it finds; anything it throws is still the refused row, never a crash.
+    const target = nativeTarget(platform, process.arch) ?? "linux-x64";
+    n = { state: "mismatch", target, reason: (err as Error).message };
+  }
   if (n.state === "ok")
     return [
       {
