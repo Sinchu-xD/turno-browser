@@ -118,6 +118,10 @@ it.skipIf(reason)(
     await view.mouse.move(250, 200);
     await view.mouse.down();
     try {
+      await expect(human.wrapLocator(page.locator("#field"), page).hover()).rejects.toMatchObject({
+        code: "INPUT_REFUSED",
+      });
+      expect(player.dragging).toBe(true);
       await other.bringToFront();
       await view.mouse.move(262, 205);
       await expect.poll(() => page.locator("body").getAttribute("data-drag")).toBe("262,205");

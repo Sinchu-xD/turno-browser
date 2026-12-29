@@ -81,6 +81,14 @@ require("node:readline").createInterface({input: process.stdin}).on("line", line
   if (op === "recover" && mode === "die-recover") process.exit(1);
   if (op === "post" && events.some(e=>e.type==="up") && fs.existsSync(dir+"/refuseUp"))
     return console.log(JSON.stringify({id, ok:false, code:"INPUT_REFUSED"}));
+  if (op === "post" && fs.existsSync(dir+"/killPost")) {
+    fs.unlinkSync(dir+"/killPost");
+    console.log(JSON.stringify({event:"kill"}));
+  }
+  if (op === "post" && fs.existsSync(dir+"/takeOver")) {
+    fs.unlinkSync(dir+"/takeOver");
+    return console.log(JSON.stringify({id, ok:false, code:"INPUT_TAKEN_OVER"}));
+  }
   if (op === "post" && mode === "refuse-recover") process.exit(1);
   if (op === "post" && mode === "once") {
     fs.writeFileSync(dir + "/mode", "");
@@ -98,6 +106,8 @@ require("node:readline").createInterface({input: process.stdin}).on("line", line
     : { posted:events?.length };
   if (process.env.XAUTHORITY !== dir + "/auth") process.exit(2);
   console.log(JSON.stringify({id, ok:true, result}));
+  if (op === "post" && mode === "kill-held" && events.some(e=>e.type==="down"))
+    setTimeout(()=>console.log(JSON.stringify({event:"kill"})),20);
   if (op === "post" && mode === "exit-held" && events.some(e=>e.type==="down")) {
     fs.writeFileSync(dir + "/mode", "");
     setTimeout(()=>process.exit(1),20);
@@ -482,14 +492,13 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
       const count = requests().filter((r) => r.op === "post").length;
       const move = () => view.mouse.move(120, 90);
       const up = () => view.mouse.up();
-      for (const step of first === "move" ? [move, up] : [up, move]) {
-        await expect(step()).rejects.toMatchObject({
-          code: "INPUT_REFUSED",
-          message: expect.stringContaining("Start a new drag"),
-        });
-      }
+      await expect(first === "move" ? move() : up()).rejects.toMatchObject({
+        code: "INPUT_REFUSED",
+        message: expect.stringMatching(/exited.*Start a new drag/),
+      });
       expect(requests().filter((r) => r.op === "post")).toHaveLength(count);
       expect(requests().filter((r) => r.op === "recover")).toHaveLength(1);
+      if (first === "move") await up();
       await view.mouse.move(130, 100);
       await view.mouse.down();
       await view.mouse.up();
@@ -676,6 +685,159 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     }
   });
 
+  it.each(["hover", "click", "dblclick", "setChecked", "dragTo"] as const)(
+    "refuses locator %s during a native drag without changing the button owner",
+    async (method) => {
+      const { player, page, view, input, requests, mouse } = setup();
+      const locator = {
+        [method]: vi.fn(),
+        scrollIntoViewIfNeeded: vi.fn(),
+        boundingBox: async () => ({ x: 300, y: 300, width: 80, height: 30 }),
+      };
+      const target = input.wrapLocator(locator as unknown as Locator, page);
+      try {
+        await view.mouse.move(100, 100);
+        await view.mouse.down();
+        const action =
+          method === "setChecked"
+            ? target.setChecked(true)
+            : method === "dragTo"
+              ? target.dragTo(target)
+              : target[method]();
+        await expect(action).rejects.toMatchObject({
+          code: "INPUT_REFUSED",
+          message: expect.stringMatching(/release.*button/i),
+        });
+        expect(locator[method]).not.toHaveBeenCalled();
+        expect(player.dragging).toBe(true);
+        await withHumanizeLevel("off", () => view.mouse.move(340, 315));
+        await view.mouse.up();
+        expect(mouse.up).not.toHaveBeenCalled();
+        expect(mouse.move).not.toHaveBeenCalled();
+        expect(requests().at(-1).events).toEqual([{ type: "up", button: "left" }]);
+        expect(player.dragging).toBe(false);
+      } finally {
+        await player.close();
+      }
+    },
+  );
+
+  it("uses the held native button for the wheel under auto", async () => {
+    const { player, page, mouse, requests } = setup();
+    const input = new HumanInput({ level: "auto", seed: 1 }, { player: () => player, sleep: async () => {} });
+    const view = input.wrapTab({ page }).page;
+    try {
+      await view.mouse.click(100, 100);
+      await view.mouse.down();
+      await view.mouse.wheel(0, 120);
+      expect(requests().at(-1).events).toEqual([{ type: "wheel", dx: 0, dy: 1 }]);
+      expect(mouse.move).not.toHaveBeenCalled();
+      expect(mouse.wheel).not.toHaveBeenCalled();
+      expect(player.dragging).toBe(true);
+      await view.mouse.up();
+    } finally {
+      await player.close();
+    }
+  });
+
+  it.each(["wheel", "down", "key", "kill"] as const)(
+    "ends a held drag on %s interruption and reports it once",
+    async (kind) => {
+      const display = { display: ":42", xauthority: join(sb.home, "auth") };
+      const b = setup("", display);
+      const a = setup(kind === "kill" ? "kill-held" : "", display);
+      try {
+        await a.view.mouse.move(100, 100);
+        await a.view.mouse.down();
+        if (kind === "kill") {
+          await expect.poll(() => a.player.dragging).toBe(false);
+        } else {
+          sb.write("takeOver", "1");
+          const task =
+            kind === "key"
+              ? a.player.press("a")
+              : kind === "down"
+                ? a.view.mouse.down({ button: "right" })
+                : a.view.mouse.wheel(0, 120);
+          await expect(task).rejects.toMatchObject({ code: "INPUT_TAKEN_OVER" });
+          expect(a.takenOver).toHaveBeenCalledOnce();
+        }
+        expect(a.player.dragging).toBe(false);
+        await b.player.prepare();
+        await expect(a.view.mouse.up()).rejects.toMatchObject({
+          code: "INPUT_REFUSED",
+          message: expect.stringMatching(kind === "kill" ? /Escape.*Start a new drag/ : /person.*Start a new drag/),
+        });
+        await a.view.mouse.move(150, 120);
+        expect(a.mouse.up).not.toHaveBeenCalled();
+      } finally {
+        await a.player.close();
+        await b.player.close();
+      }
+    },
+  );
+
+  it.each(["light", "off"] as const)(
+    "a coordinate click at %s ends a native drag without a lost button warning",
+    async (level) => {
+      const { player, page, mouse } = setup();
+      const input = new HumanInput(
+        { level: "light", seed: 1 },
+        { player: () => player, session: () => "old", sleep: async () => {} },
+      );
+      const view = input.wrapTab({ page }).page;
+      try {
+        await view.mouse.move(100, 100);
+        await view.mouse.down();
+        await withHumanizeLevel(level, () => view.mouse.click(130, 110));
+        expect(player.dragging).toBe(false);
+        expect(mouse.click).not.toHaveBeenCalled();
+        expect(input.endSession("old")).toBeUndefined();
+        await view.mouse.move(180, 170);
+        await view.mouse.down();
+        await view.mouse.up();
+        expect(input.endSession("old")).toBeUndefined();
+      } finally {
+        await player.close();
+      }
+    },
+  );
+
+  it("does not restore a button from a late reply after double Escape", async () => {
+    const { player, view, takenOver } = setup();
+    try {
+      await view.mouse.move(100, 100);
+      sb.write("killPost", "1");
+      await expect(view.mouse.down()).rejects.toMatchObject({ code: "INPUT_TAKEN_OVER" });
+      expect(player.dragging).toBe(false);
+      expect(takenOver).toHaveBeenCalledOnce();
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("releases every drag for the session that ended", async () => {
+    const a = setup();
+    const b = setup();
+    const input = new HumanInput(
+      { level: "light", seed: 1 },
+      { player: (page) => (page === a.page ? a.player : b.player), session: () => "one", sleep: async () => {} },
+    );
+    try {
+      for (const { page } of [a, b]) {
+        const view = input.wrapTab({ page }).page;
+        await view.mouse.move(90, 80);
+        await view.mouse.down();
+      }
+      await input.endSession("one");
+      expect(a.player.dragging).toBe(false);
+      expect(b.player.dragging).toBe(false);
+    } finally {
+      await a.player.close();
+      await b.player.close();
+    }
+  });
+
   it("refocuses the drag tab for every move and release without probing again", async () => {
     const display = { display: ":42", xauthority: join(sb.home, "auth") };
     const a = setup("", display);
@@ -768,7 +930,7 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     }
   });
 
-  it("reports both the next move and up after a session releases its drag", async () => {
+  it("reports the session release once and accepts the next drag", async () => {
     const { player, page } = setup();
     const input = new HumanInput(
       { level: "light", seed: 2 },
@@ -779,7 +941,6 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
       await view.mouse.move(90, 80);
       await view.mouse.down();
       await input.endSession("old");
-      await expect(view.mouse.move(140, 120)).rejects.toMatchObject({ code: "INPUT_REFUSED" });
       await expect(view.mouse.up()).rejects.toMatchObject({ code: "INPUT_REFUSED" });
       await view.mouse.move(150, 150);
       await view.mouse.down();
@@ -885,7 +1046,7 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
       await input.play(async () => {}); // Wait for the helper reply before acting outside the queue.
       const reason = why === "session" ? /button was released.*session/ : /button was released.*10 minutes/;
       await expect(view.mouse.move(520, 315)).rejects.toThrow(reason);
-      await expect(view.mouse.up()).rejects.toThrow(reason);
+      await view.mouse.up();
       await b.player.prepare();
       expect(b.page.bringToFront).toHaveBeenCalled();
     } finally {
