@@ -74,7 +74,10 @@ const mode = fs.readFileSync(dir + "/mode", "utf8");
 require("node:readline").createInterface({input: process.stdin}).on("line", line => {
   const {id, op, events} = JSON.parse(line);
   fs.appendFileSync(dir + "/requests", line + "\\n");
+  if (op === "recover" && mode === "refuse-recover")
+    return console.log(JSON.stringify({id, ok:false, code:"INPUT_REFUSED"}));
   if (op === "recover" && mode === "die-recover") process.exit(1);
+  if (op === "post" && mode === "refuse-recover") process.exit(1);
   if (op === "post" && mode === "once") {
     fs.writeFileSync(dir + "/mode", "");
     process.exit(1);
@@ -420,6 +423,125 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     }
   });
 
+  it.each(["down", "up", "wheel"])(
+    "restores the tab and its point before %s after another tab clicks",
+    async (kind) => {
+      const display = { display: ":42", xauthority: join(sb.home, "auth") };
+      const a = setup("", display);
+      const b = setup("", display);
+      try {
+        await a.view.mouse.move(500, 300);
+        await b.view.mouse.click(120, 80);
+        vi.mocked(a.page.bringToFront).mockClear();
+        const start = a.requests().length;
+        if (kind === "wheel") await a.view.mouse.wheel(0, 120);
+        else if (kind === "down") await a.view.mouse.down();
+        else await a.view.mouse.up();
+        expect(a.page.bringToFront).toHaveBeenCalled();
+        const events = a
+          .requests()
+          .slice(start)
+          .flatMap((r) => r.events ?? []);
+        expect(events.slice(-2)).toEqual([{ type: "move", x: 1024, y: 824 }, expect.objectContaining({ type: kind })]);
+        if (kind === "down") await a.view.mouse.up();
+      } finally {
+        await a.player.close();
+        await b.player.close();
+      }
+    },
+  );
+
+  it.each(["timeout", "session"])("releases an abandoned drag on %s while the tab stays open", async (why) => {
+    const display = { display: ":42", xauthority: join(sb.home, "auth") };
+    const a = setup("", display);
+    const b = setup("", display);
+    const input = new HumanInput(
+      { level: "light", seed: 1 },
+      {
+        player: () => a.player,
+        session: () => "one",
+        actionTimeout: why === "timeout" ? 80 : 5000,
+        sleep: async () => {},
+      },
+    );
+    const view = input.wrapTab({ page: a.page }).page;
+    try {
+      await view.mouse.move(500, 300);
+      await view.mouse.down();
+      if (why === "session") {
+        await input.endSession("other");
+        await expect(b.player.prepare()).rejects.toMatchObject({ code: "INPUT_BUSY" });
+        await input.endSession("one");
+      } else await new Promise((resolve) => setTimeout(resolve, 180));
+      expect(a.requests().at(-1).op).toBe("releaseAll");
+      await b.player.prepare();
+      expect(b.page.bringToFront).toHaveBeenCalled();
+    } finally {
+      await a.player.close();
+      await b.player.close();
+    }
+  });
+
+  it("lets a page already using CDP act during another tab's drag", async () => {
+    const display = { display: ":42", xauthority: join(sb.home, "auth") };
+    const a = setup("", display);
+    const b = setup("miss", display);
+    try {
+      await b.player.prepare();
+      await a.view.mouse.move(500, 300);
+      await a.view.mouse.down();
+      await b.player.click(50, 70);
+      await b.player.press("a");
+      expect(b.mouse.click).toHaveBeenCalledOnce();
+      expect(b.keyboard.press).toHaveBeenCalledOnce();
+    } finally {
+      await a.player.close();
+      await b.player.close();
+    }
+  });
+
+  it.each([false, true])("aims within the visible part of a tall element, fully outside = %s", async (outside) => {
+    const { input, player, page, requests } = setup();
+    const box = { x: 45, y: outside ? 800 : 360, width: 140, height: 3000 };
+    const locator = { click: vi.fn(), scrollIntoViewIfNeeded: vi.fn(), boundingBox: async () => box };
+    try {
+      await input.wrapLocator(locator as unknown as Locator, page).click();
+      expect(locator.click).toHaveBeenCalledOnce();
+      const click = locator.click.mock.calls[0]![0];
+      if (outside) expect(click?.trial).toBeFalsy();
+      else {
+        expect(click.trial).toBe(true);
+        expect(click.position.y).toBeGreaterThanOrEqual(0);
+        expect(click.position.y).toBeLessThan(68);
+        const events = requests().flatMap((r) => r.events ?? []);
+        expect(events).toContainEqual({ type: "down", button: "left" });
+      }
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("clears refused recovery once and leaves other tabs on X11", async () => {
+    const display = { display: ":42", xauthority: join(sb.home, "auth") };
+    const a = setup("refuse-recover", display);
+    try {
+      await expect(a.player.press("a")).rejects.toMatchObject({ code: "INPUT_HELPER" });
+      await a.player.press("b");
+      expect(a.keyboard.press).toHaveBeenCalledOnce();
+      const b = setup("", display);
+      try {
+        await b.player.press("c");
+      } finally {
+        await b.player.close();
+      }
+      expect(a.requests().filter((r) => r.op === "recover")).toHaveLength(1);
+      expect(a.log).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/recovery.*refused.*CDP/i));
+      expect(b.keyboard.press).not.toHaveBeenCalled();
+    } finally {
+      await a.player.close();
+    }
+  });
+
   it("keeps a drag on one transport if a later call changes level", async () => {
     const { input, player, view, mouse, requests } = setup();
     try {
@@ -541,17 +663,52 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     }
   });
 
-  it("bounds the CDP fallback itself without sending a chord twice", async () => {
-    const { player, input, keyboard } = setup();
-    keyboard.press.mockReturnValueOnce(new Promise(() => {}));
+  it.each(["chord", "click", "off click"])("holds the queue until a delayed CDP %s settles", async (kind) => {
+    const { player, input, keyboard, mouse, view } = setup("miss");
+    const order: string[] = [];
+    let release!: () => void;
+    let start!: () => void;
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    const target = kind === "chord" ? keyboard.press : mouse.click;
+    target.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          start();
+          release = () => {
+            order.push("sent");
+            resolve();
+          };
+        }),
+    );
+    const result = input
+      .play(
+        () =>
+          kind === "chord"
+            ? player.press("ControlOrMeta+a")
+            : kind === "click"
+              ? player.click(55, 60)
+              : withHumanizeLevel("off", () => view.mouse.click(55, 60)),
+        undefined,
+        100,
+      )
+      .then(
+        () => order.push("done"),
+        () => order.push("failed"),
+      );
+    await started;
+    const next = input.play(async () => order.push("next"), undefined, 1000);
     try {
-      const result = input.play(() => player.press("ControlOrMeta+a"), undefined, 120).catch((e) => e);
-      await input.play(async () => {}, undefined, 700);
-      expect(await result).toBeInstanceOf(Error);
-      expect(keyboard.press).toHaveBeenCalledOnce();
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(order).toEqual([]);
     } finally {
+      release();
+      await Promise.all([result, next]);
       await player.close();
     }
+    expect(order).toEqual(["sent", "done", "next"]);
+    expect(target).toHaveBeenCalledOnce();
   });
 
   it("recovers an interrupted post before another action arrives", async () => {
@@ -767,7 +924,9 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     } finally {
       await player.close();
     }
-    expect(requests().filter((r) => r.op === "hello")).toHaveLength(2);
+    expect(requests().filter((r) => r.op === "hello")).toHaveLength(3);
+    expect(requests().filter((r) => r.op === "recover")).toHaveLength(2);
+    expect(requests().filter((r) => r.op === "post")).toHaveLength(2);
     expect(keyboard.press.mock.calls.map((c) => c[0])).toEqual(["c"]);
     expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/exited.*CDP/));
   });

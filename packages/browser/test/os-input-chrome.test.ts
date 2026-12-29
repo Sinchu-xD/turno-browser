@@ -90,6 +90,18 @@ it.skipIf(reason)(
     await view.keyboard.type("éllo 42");
     await expect.poll(() => page.locator("#field").inputValue()).toBe("Héllo 42");
     expect(await page.locator("body").getAttribute("data-key")).toBe("2");
+    await page.evaluate(() => {
+      document.body.dataset.click = "";
+    });
+    const other = await context.newPage();
+    await other.goto(`http://127.0.0.1:${addr.port}`);
+    const second = new OsPlayer(other, { display, helper, log });
+    onTestFinished(() => second.close());
+    await second.click(50, 55);
+    await view.mouse.down();
+    await view.mouse.up();
+    await expect.poll(() => page.locator("body").getAttribute("data-click")).toBe("field,223,205");
+    await second.click(50, 55);
     await player.wheel(0, 120);
     await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0);
     // Wait for Chrome's scroll animation to finish before measuring the notch.
