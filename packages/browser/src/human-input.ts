@@ -497,11 +497,13 @@ export class HumanInput {
       signal?.throwIfAborted();
       // Pending CDP input belongs to one tab. Until it settles, keep the
       // shared X11 pointer and keyboard idle and address other tabs directly.
+      const modalAbort = new AbortController();
       return await displayAction.run(
         {
           timeout: timeout > 0 ? timeout : this.actionTimeout,
           cdp: this.pending.size > 0,
-          signal,
+          modalAbort,
+          signal: signal ? AbortSignal.any([signal, modalAbort.signal]) : modalAbort.signal,
           pending: this.pending,
         },
         run,
@@ -1259,7 +1261,12 @@ export class HumanInput {
         } finally {
           if (pending) {
             const action = displayAction.getStore();
-            if (action) action.modal = true;
+            if (action) {
+              action.modal = true;
+              // Chrome may hold the click until the dialog is dismissed.
+              // Isolate its target just as for an interrupted CDP command.
+              action.modalAbort?.abort();
+            }
             await pending.catch(() => {});
           }
         }

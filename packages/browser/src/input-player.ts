@@ -7,6 +7,7 @@ export const displayAction = new AsyncLocalStorage<{
   timeout: number;
   cdp: boolean;
   modal?: boolean;
+  modalAbort?: AbortController;
   signal?: AbortSignal;
   pending: Set<Page>;
 }>();
@@ -14,8 +15,8 @@ export const displayAction = new AsyncLocalStorage<{
 export function checkInputPage(page: Page) {
   const action = displayAction.getStore();
   if (!action) return;
-  if (action.signal?.aborted) throw new InputError("INPUT_REFUSED", "The input action was cancelled");
   if (action.modal) throw new InputError("INPUT_REFUSED", "A dialog interrupted input on this page");
+  if (action.signal?.aborted) throw new InputError("INPUT_REFUSED", "The input action was cancelled");
   if (action.pending.has(page))
     throw new InputError("INPUT_BUSY", "A cancelled input on this page is still unconfirmed");
 }
