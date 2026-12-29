@@ -99,19 +99,26 @@ try {
 function checkNative(stage, target) {
   const browser = join(stage, "node_modules", "turno-browser");
   const file = join(browser, "dist", "native.json");
-  const want = existsSync(file) ? JSON.parse(readFileSync(file, "utf8"))["turno-input"]?.[target] : undefined;
-  if (!want) {
-    console.log(`${target}: this turno-browser records no turno-input`);
-    return;
-  }
+  if (!existsSync(file)) return;
+  const manifest = JSON.parse(readFileSync(file, "utf8"));
   const name = `turno-browser-native-${target}`;
-  const bin = [join(stage, "node_modules", name), join(browser, "node_modules", name)]
-    .map((dir) => join(dir, "bin", "turno-input"))
-    .find((f) => existsSync(f));
-  if (!bin) fail(`${target}: npm did not install ${name}, which turno-browser records`);
-  if (sha256(readFileSync(bin)) !== want.sha256)
-    fail(`${target}: ${bin} does not have the SHA-256 turno-browser records`);
-  console.log(`${target}: turno-input ${statSync(bin).size} bytes, sha256 ${want.sha256}`);
+  const dir = [join(browser, "node_modules", name), join(stage, "node_modules", name)].find((d) =>
+    existsSync(join(d, "package.json")),
+  );
+  for (const [key, path] of [
+    ["turno-input", "bin/turno-input"],
+    ["turno-native", "turno-native.node"],
+  ]) {
+    const want = manifest[key]?.[target];
+    if (!want) continue;
+    if (!dir) fail(`${target}: npm did not install ${name}, which turno-browser records`);
+    const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+    if (pkg.name !== name || pkg.version !== want.version) fail(`${target}: wrong native package version`);
+    const bin = join(dir, path);
+    if (sha256(readFileSync(bin)) !== want.sha256)
+      fail(`${target}: ${bin} does not have the SHA-256 turno-browser records`);
+    console.log(`${target}: ${key} ${statSync(bin).size} bytes, sha256 ${want.sha256}`);
+  }
 }
 
 function fail(message) {

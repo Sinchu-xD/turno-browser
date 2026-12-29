@@ -40,3 +40,5 @@ native/turno-input/target/
 # Staged by the release workflow from its native build: the binary and its crate licenses
 packages/browser-native-*/bin/
 packages/browser-native-*/THIRD_PARTY_LICENSES.txt
+
+packages/browser-native-*/turno-native.node

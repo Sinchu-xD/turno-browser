@@ -49,6 +49,12 @@ for (const dir of readdirSync(join(root, "packages"))) {
   const report = JSON.parse(out.slice(out.indexOf("{")));
   const files = report.files.map((f) => f.path);
   const has = new Set(files);
+  if (
+    pkg.name.startsWith("turno-browser-native-") &&
+    existsSync(join(cwd, "turno-native.node")) &&
+    !has.has("turno-native.node")
+  )
+    fail(pkg.name, "staged redactor addon missing from tarball");
   const need = [
     ...Object.values(typeof pkg.bin === "string" ? { x: pkg.bin } : (pkg.bin ?? {})),
     pkg.main,

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// The turno-input binaries in the npm packages turno-browser-native-<target> (release.yml).
+// The input helpers and redactor addons in the npm packages turno-browser-native-<target> (release.yml).
+//   node scripts/native-dist.mjs addon               stage the locally built redactor for tests
 //   node scripts/native-dist.mjs stage <folder>      copy each target's build into its package
 //   node scripts/native-dist.mjs manifest <dir>      write <dir>/dist/native.json (turno-browser's prepack)
 //   node scripts/native-dist.mjs manifest <dir> --require   the same, failing unless every target is staged
 // <folder> holds one folder per target, turno-input-<target>/, as the native job uploads it:
-// turno-input, turno-input.sha256 (its digest, hex) and THIRD_PARTY_LICENSES.txt. stage checks
+// turno-input, turno-native.node, their .sha256 files and THIRD_PARTY_LICENSES.txt. stage checks
 // the digest, the size and that it is a 64-bit ELF for that target's machine, then writes
 // bin/turno-input (mode 755) and the licenses into packages/browser-native-<target>/. A target
 // whose package is already on npm at that version (a release that stopped after publishing it,
@@ -25,6 +26,7 @@ export const TARGETS = ["linux-x64", "linux-arm64"];
 export const BROWSER = "turno-browser";
 /** The same limit as every package (pack-check.mjs). */
 export const MAX_BYTES = 20 * 1024 * 1024;
+const ADDON = "turno-native.node";
 const root = fileURLToPath(new URL("..", import.meta.url));
 
 export const packageName = (target) => `${BROWSER}-native-${target}`;
@@ -82,9 +84,11 @@ export function stage(from, base = root, { published = npmTarball } = {}) {
     const { version } = readJson(join(dir, "package.json"));
     const tarball = published(packageName(target), version);
     let bin;
+    let addon;
     let licenses;
     let source;
     if (tarball) {
+      addon = fromTarball(tarball, ADDON)?.bytes;
       bin = fromTarball(tarball, "bin/turno-input")?.bytes;
       licenses = fromTarball(tarball, "THIRD_PARTY_LICENSES.txt")?.bytes;
       if (!bin || !licenses)
@@ -96,12 +100,25 @@ export function stage(from, base = root, { published = npmTarball } = {}) {
       bin = readFileSync(join(src, "turno-input"));
       const want = readFileSync(join(src, "turno-input.sha256"), "utf8").trim().split(/\s+/)[0];
       if (sha256(bin) !== want) throw new Error(`${target}: turno-input does not have the digest its build recorded`);
+      addon = readFileSync(join(src, ADDON));
+      if (
+        sha256(addon) !==
+        readFileSync(join(src, `${ADDON}.sha256`), "utf8")
+          .trim()
+          .split(/\s+/)[0]
+      )
+        throw new Error(`${target}: ${ADDON} does not have the digest its build recorded`);
       licenses = readFileSync(join(src, "THIRD_PARTY_LICENSES.txt"));
       source = "this build";
     }
     const problem = binaryProblem(bin, target);
     if (problem) throw new Error(`${target}: turno-input is ${problem}`);
+    const issue = addon ? binaryProblem(addon, target) : "missing";
+    if (issue) throw new Error(`${target}: ${ADDON} is ${issue}`);
+    if (bin.length + addon.length + licenses.length > MAX_BYTES)
+      throw new Error(`${target}: native files exceed 20 MiB`);
     mkdirSync(join(dir, "bin"), { recursive: true });
+    writeFileSync(join(dir, ADDON), addon);
     writeFileSync(join(dir, "bin", "turno-input"), bin);
     chmodSync(join(dir, "bin", "turno-input"), 0o755);
     writeFileSync(join(dir, "THIRD_PARTY_LICENSES.txt"), licenses);
@@ -109,19 +126,27 @@ export function stage(from, base = root, { published = npmTarball } = {}) {
   }
 }
 
-/** native.json for the staged binaries: { "turno-input": { <target>: { version, sha256 } } }. */
+/** The prepack records each staged binary independently. Local builds can have just one. */
 export function manifestFor(base = root, { require = false } = {}) {
-  const entries = {};
+  const manifest = { "turno-input": {}, "turno-native": {} };
   for (const target of TARGETS) {
     const dir = packageDir(target, base);
-    const bin = join(dir, "bin", "turno-input");
-    if (!existsSync(bin)) {
-      if (require) throw new Error(`${packageName(target)} has no staged bin/turno-input`);
-      continue;
+    for (const [key, file] of [
+      ["turno-input", "bin/turno-input"],
+      ["turno-native", ADDON],
+    ]) {
+      const bin = join(dir, file);
+      if (!existsSync(bin)) {
+        if (require) throw new Error(`${packageName(target)} has no staged ${file}`);
+        continue;
+      }
+      const bytes = readFileSync(bin);
+      const problem = binaryProblem(bytes, target);
+      if (problem) throw new Error(`${target}: ${file} is ${problem}`);
+      manifest[key][target] = { version: readJson(join(dir, "package.json")).version, sha256: sha256(bytes) };
     }
-    entries[target] = { version: readJson(join(dir, "package.json")).version, sha256: sha256(readFileSync(bin)) };
   }
-  return { "turno-input": entries };
+  return manifest;
 }
 
 /** Extract one file of a tarball: its bytes and mode, or undefined when it is not there. */
@@ -162,7 +187,15 @@ export function checkPacked(out, plan, { published = npmTarball } = {}) {
     if (problem) problems.push(`${p.tarball}: bin/turno-input is ${problem}`);
     if (!fromTarball(tarball, "THIRD_PARTY_LICENSES.txt"))
       problems.push(`${p.tarball} has no THIRD_PARTY_LICENSES.txt`);
-    natives.set(target, { version: p.version, sha256: sha256(bin.bytes), where: "the plan packs" });
+    const addon = fromTarball(tarball, ADDON)?.bytes;
+    const issue = addon ? binaryProblem(addon, target) : "missing";
+    if (issue) problems.push(`${p.tarball}: ${ADDON} is ${issue}`);
+    natives.set(target, {
+      addon: addon && sha256(addon),
+      version: p.version,
+      sha256: sha256(bin.bytes),
+      where: "the plan packs",
+    });
   }
   const browser = plan.find((p) => p.name === BROWSER);
   if (!browser) {
@@ -176,12 +209,14 @@ export function checkPacked(out, plan, { published = npmTarball } = {}) {
     if (!needed.includes(t))
       problems.push(`${browser.tarball} does not depend on ${packageName(t)}, which the plan packs`);
   const file = fromTarball(join(out, browser.tarball), "dist/native.json");
-  const recorded = file ? (JSON.parse(file.bytes.toString("utf8"))["turno-input"] ?? {}) : undefined;
+  const native = file && JSON.parse(file.bytes.toString("utf8"));
+  const recorded = native?.["turno-input"];
   if (!recorded) return [...problems, `${browser.tarball} has no dist/native.json`];
   for (const target of TARGETS) {
     const got = recorded[target];
+    const addon = native["turno-native"]?.[target];
     if (!needed.includes(target)) {
-      if (got) problems.push(`${browser.tarball} records ${target}, a package it does not depend on`);
+      if (got || addon) problems.push(`${browser.tarball} records ${target}, a package it does not depend on`);
       continue;
     }
     const version = optional[packageName(target)];
@@ -189,8 +224,14 @@ export function checkPacked(out, plan, { published = npmTarball } = {}) {
     if (!want) {
       const tarball = published(packageName(target), version);
       const bin = tarball && fromTarball(tarball, "bin/turno-input");
-      if (bin) want = { version, sha256: sha256(bin.bytes), where: "npm has" };
+      const library = tarball && fromTarball(tarball, ADDON)?.bytes;
+      if (bin) want = { addon: library && sha256(library), version, sha256: sha256(bin.bytes), where: "npm has" };
     }
+    if (
+      want &&
+      (!want.addon || addon?.sha256 !== want.addon || addon.version !== want.version || version !== want.version)
+    )
+      problems.push(`${browser.tarball}: ${target} ${ADDON} missing or mismatched`);
     if (!want) problems.push(`${packageName(target)}@${version} is neither in the plan nor on npm with its binary`);
     else if (!got) problems.push(`${browser.tarball} does not record ${target}`);
     else if (got.sha256 !== want.sha256 || got.version !== want.version || want.version !== browser.version)
@@ -203,18 +244,25 @@ export function checkPacked(out, plan, { published = npmTarball } = {}) {
 
 function main(argv) {
   const [cmd, arg, ...rest] = argv;
+  if (cmd === "addon") {
+    const target = `${process.platform}-${process.arch}`;
+    if (!TARGETS.includes(target)) throw new Error("the redactor builds on Linux x64 and arm64 only");
+    const bytes = readFileSync(join(root, "native", "target", "release", "libturno_native.so"));
+    const issue = binaryProblem(bytes, target);
+    if (issue) throw new Error(`${target}: ${ADDON} is ${issue}`);
+    writeFileSync(join(packageDir(target), ADDON), bytes);
+    return main(["manifest", join(root, "packages", "browser")]);
+  }
   if (cmd === "stage" && arg) return stage(resolve(arg));
   if (cmd === "manifest" && arg) {
     const manifest = manifestFor(root, { require: rest.includes("--require") });
     mkdirSync(join(resolve(arg), "dist"), { recursive: true });
     writeFileSync(join(resolve(arg), "dist", "native.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-    const n = Object.keys(manifest["turno-input"]).length;
-    console.log(
-      `dist/native.json: ${n ? `turno-input for ${Object.keys(manifest["turno-input"]).join(", ")}` : "no turno-input staged"}`,
-    );
+    for (const [key, entries] of Object.entries(manifest))
+      console.log(`dist/native.json: ${key} for ${Object.keys(entries).join(", ") || "no targets"}`);
     return;
   }
-  console.error("usage: native-dist.mjs stage <folder> | manifest <package dir> [--require]");
+  console.error("usage: native-dist.mjs addon | stage <folder> | manifest <package dir> [--require]");
   process.exit(2);
 }
 

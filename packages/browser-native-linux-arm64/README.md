@@ -9,8 +9,9 @@ on a matching machine.
 - `bin/turno-input`: a static binary (musl, no shared libraries) built from
   `native/turno-input` in the turno repository by the release workflow, with provenance. It posts
   input events through X11 for turno-browser.
+- `turno-native.node` provides the optional one-pass redactor for `TURNO_BROWSER_NATIVE=on`.
 - `THIRD_PARTY_LICENSES.txt`: the license texts of the Rust standard library and of every crate
-  linked into the binary.
+  linked into the binaries.
 
 turno-browser accepts the binary only when its SHA-256 equals the one recorded in turno-browser's own
 package at release time, and only from a package whose version equals turno-browser's.
