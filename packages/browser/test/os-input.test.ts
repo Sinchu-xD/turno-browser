@@ -489,9 +489,43 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
         });
       }
       expect(requests().filter((r) => r.op === "post")).toHaveLength(count);
+      expect(requests().filter((r) => r.op === "recover")).toHaveLength(1);
       await view.mouse.move(130, 100);
       await view.mouse.down();
       await view.mouse.up();
+      expect(requests().filter((r) => r.op === "recover")).toHaveLength(1);
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("stops a locator drag when the helper exits during its pause", async () => {
+    const { player, page, requests } = setup("exit-held");
+    const input = new HumanInput(
+      { level: "light", seed: 1 },
+      {
+        player: () => player,
+        sleep: async () => {
+          if (player.dragging) await expect.poll(() => player.dragging).toBe(false);
+        },
+      },
+    );
+    const locator = {
+      scrollIntoViewIfNeeded: vi.fn(),
+      boundingBox: async () => ({ x: 50, y: 70, width: 80, height: 30 }),
+    } as unknown as Locator;
+    const target = { boundingBox: async () => ({ x: 350, y: 260, width: 80, height: 30 }) } as unknown as Locator;
+    try {
+      await expect(input.wrapLocator(locator, page).dragTo(target)).rejects.toMatchObject({
+        code: "INPUT_REFUSED",
+        message: expect.stringContaining("Start a new drag"),
+      });
+      expect(
+        requests()
+          .filter((r) => r.op === "post")
+          .at(-1)
+          .events.at(-1).type,
+      ).toBe("down");
       expect(requests().filter((r) => r.op === "recover")).toHaveLength(1);
     } finally {
       await player.close();
