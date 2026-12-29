@@ -201,6 +201,82 @@ pub fn scan_html(html: Utf16String) -> i32 {
     }
 }
 
+fn kind_of(at: i32) -> Option<u8> {
+    if (0..7).contains(&at) {
+        Some(at as u8)
+    } else {
+        None
+    }
+}
+
+/// Whether a box of this kind may be clicked; a kind the table does not know is an error.
+#[napi(js_name = "sizeGate")]
+pub fn size_gate(kind: i32, rect: Float64Array) -> bool {
+    let r: Rect = [rect[0], rect[1], rect[2], rect[3]];
+    kind_of(kind).is_some_and(|k| turno_captcha_core::geometry::size_gate(k, r) == Some(true))
+}
+
+/// Whether a reCAPTCHA box is the badge in the bottom right corner.
+#[napi(js_name = "isBadge")]
+pub fn is_badge(rect: Float64Array, viewport_x: f64, viewport_y: f64) -> bool {
+    let r: Rect = [rect[0], rect[1], rect[2], rect[3]];
+    turno_captcha_core::geometry::is_badge(r, [viewport_x, viewport_y])
+}
+
+/// The point to click inside an anchor box, `[x, y]`, or `null` when the box fails its gate.
+#[napi(js_name = "anchorPoint")]
+pub fn anchor_point(kind: i32, rect: Float64Array) -> Option<Float64Array> {
+    let r: Rect = [rect[0], rect[1], rect[2], rect[3]];
+    kind_of(kind)
+        .and_then(|k| turno_captcha_core::geometry::anchor_point(k, r))
+        .map(|p| vec![p[0], p[1]].into())
+}
+
+/// The screen point for a viewport point: `fit` is the fourteen numbers of `WindowFit` (window
+/// x, y, w, h; inner w, h; offset x, y; visual scale; zoom; dpr; os scale; bottom chrome), `points`
+/// are x, y pairs.
+#[napi(js_name = "toScreen")]
+pub fn to_screen(fit: Float64Array, points: Float64Array) -> Result<Float64Array> {
+    if fit.len() != 13 || !points.len().is_multiple_of(2) {
+        return Err(Error::from_reason("NATIVE_INPUT"));
+    }
+    let f = turno_captcha_core::geometry::WindowFit {
+        window: [fit[0], fit[1], fit[2], fit[3]],
+        inner: [fit[4], fit[5]],
+        visual_offset: [fit[6], fit[7]],
+        visual_scale: fit[8],
+        zoom: fit[9],
+        device_pixel_ratio: fit[10],
+        os_scale: fit[11],
+        bottom_chrome: fit[12],
+    };
+    let mut out = Vec::with_capacity(points.len());
+    for pair in points.as_chunks::<2>().0 {
+        let p = turno_captcha_core::geometry::to_screen(&f, [pair[0], pair[1]]);
+        out.extend_from_slice(&p);
+    }
+    Ok(out.into())
+}
+
+/// The fitted screen offset, `[x, y]`, or `null` without a whole observation row.
+#[napi(js_name = "fitTransform")]
+pub fn fit_transform(fit: Float64Array, observations: Float64Array) -> Option<Float64Array> {
+    if fit.len() != 13 {
+        return None;
+    }
+    let f = turno_captcha_core::geometry::WindowFit {
+        window: [fit[0], fit[1], fit[2], fit[3]],
+        inner: [fit[4], fit[5]],
+        visual_offset: [fit[6], fit[7]],
+        visual_scale: fit[8],
+        zoom: fit[9],
+        device_pixel_ratio: fit[10],
+        os_scale: fit[11],
+        bottom_chrome: fit[12],
+    };
+    turno_captcha_core::geometry::fit_transform(&observations, &f).map(|o| vec![o[0], o[1]].into())
+}
+
 /// The persona of a seed, as the twin draws it: speed (three decimals), key pace and bend.
 #[napi(js_name = "personaFor")]
 pub fn persona_for(seed: u32) -> Persona {

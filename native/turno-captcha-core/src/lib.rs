@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 pub mod detect;
+pub mod geometry;
 pub mod plan;
 pub mod rng;
 
