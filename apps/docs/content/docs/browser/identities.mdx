@@ -155,7 +155,11 @@ turno-browser set app --geolocation none                # the system's again
 
 ## OS input
 
-`turno-browser set <id> --os-input on` sets `osInput` in `identity.json` (format 21). On Linux, when the server starts its own Xvfb for headed Chrome, humanized pointer and keyboard actions use the verified `turno-input` helper. Key combinations and characters the layout cannot type use Chrome's DevTools connection. If the helper exits during a request, that action stops because some events may already have run. The next action gets one restart. After a second exit, or if Chrome cannot measure the pointer position, the page uses the DevTools connection for subsequent actions. The setting is off by default. Use `--os-input off` to remove it or set `TURNO_BROWSER_OS_INPUT=on` or `off` for a server. The server also accepts `true`, `yes`, `1`, `false`, `no` and `0`, ignoring case. On Linux, `turno-browser doctor` reports invalid overrides and which identities can use OS input.
+`turno-browser set <id> --os-input on` sets `osInput` in `identity.json` (format 21). On Linux, when the server starts its own Xvfb for headed Chrome, humanized pointer and keyboard actions use the verified `turno-input` helper. Key combinations, text containing literal control characters such as tabs, and characters the layout cannot type use Chrome's DevTools connection.
+
+If the helper exits while playing input, the action stops because some events may already have run. The server restarts the helper immediately to release held keys and buttons. After a second exit during playback, the server makes one last attempt to release them and uses the DevTools connection for subsequent actions on that page. The page also uses that connection if recovery is refused or Chrome cannot measure the pointer position.
+
+The setting is off by default. Use `--os-input off` to remove it or set `TURNO_BROWSER_OS_INPUT=on` or `off` for a server. The server also accepts `true`, `yes`, `1`, `false`, `no` and `0`, ignoring case. On Linux, `turno-browser doctor` reports invalid overrides and which identities can use OS input.
 
 ## Window color
 
