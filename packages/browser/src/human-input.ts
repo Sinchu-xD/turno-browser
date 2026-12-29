@@ -563,6 +563,7 @@ export class HumanInput {
     level: "light" | "full",
     by?: Deadline,
     box?: Box,
+    prepared = false,
   ): Promise<void> {
     if (level === "full" && this.seen.get(page) !== page.url()) await this.pause(readingPause(this.rng), by);
     this.seen.set(page, page.url());
@@ -585,7 +586,7 @@ export class HumanInput {
       from = { x: vp.width * this.rng.range(0.3, 0.7), y: vp.height * this.rng.range(0.3, 0.7) };
     }
     const player = this.player(page);
-    if (player.prepare) await player.prepare();
+    if (!prepared && player.prepare) await player.prepare();
     const steps = planMove(from, to, targetWidth, level, this.rng, this.persona);
     if (player.prepare && !steps.length) await player.move(to.x, to.y);
     if (box && steps.length)
@@ -686,8 +687,12 @@ export class HumanInput {
       if (by.spent()) return undefined;
       const box = await locator.boundingBox({ timeout: by.wait() });
       if (!box || box.width < 1 || box.height < 1) return undefined;
-      const point = pickPoint(box, this.rng);
-      await this.travel(page, point, Math.min(box.width, box.height), level, by, box);
+      const player = this.player(page);
+      const visible = player.visibleBox ? await player.visibleBox(box) : box;
+      if (!visible) return undefined;
+      // Positions for locator actions stay relative to the original box.
+      const point = pickPoint(visible, this.rng);
+      await this.travel(page, point, Math.min(visible.width, visible.height), level, by, box, !!player.visibleBox);
       return { point, box };
     } catch (error) {
       if (error instanceof InputError) throw error;

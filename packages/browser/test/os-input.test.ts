@@ -602,7 +602,9 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     const { player, view, requests } = setup();
     try {
       await withHumanizeLevel(level, () => view.mouse.wheel(0, 600));
-      const steps = requests().flatMap((r) => r.events ?? []);
+      const steps = requests()
+        .flatMap((r) => r.events ?? [])
+        .filter((e) => e.type === "wheel");
       expect(steps.reduce((sum, e) => sum + e.dy, 0)).toBe(5);
     } finally {
       await player.close();

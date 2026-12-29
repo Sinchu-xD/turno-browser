@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { createInterface } from "node:readline";
 import type { CDPSession, Page } from "patchright-core";
 import { settingEnv } from "./driver-patches/hook.js";
-import type { Point } from "./humanize.js";
+import type { Box, Point } from "./humanize.js";
 import {
   InputError,
   type InputPlayer,
@@ -266,6 +266,7 @@ const sleep = (ms = 0): OsEvent => ({ type: "sleep", ms: Math.max(0, Math.round(
 export class OsPlayer implements InputPlayer {
   private readonly cdp: InputPlayer;
   private client?: ReturnType<typeof connect>;
+  private pointer?: Point;
   private restarted = false;
   private disabled = false;
   private session?: CDPSession;
@@ -446,25 +447,53 @@ export class OsPlayer implements InputPlayer {
     this.mapping = { key, metrics, offset: { x: probe.x - measured.x, y: probe.y - measured.y } };
   }
 
+  private viewport() {
+    if (!this.mapping) throw new InputError("INPUT_HELPER", "Missing turno-input calibration");
+    const { metrics: m, offset } = this.mapping;
+    const origin = screenPoint(m, { x: m.offsetLeft, y: m.offsetTop });
+    const left = origin.x + offset.x;
+    const top = origin.y + offset.y;
+    const scale = m.devicePixelRatio * m.scale;
+    // The physical bounds are half-open. Use the same intersection for curves and element targets.
+    const screen = {
+      left: Math.max(0, left),
+      top: Math.max(0, top),
+      right: Math.min(XVFB_SIZE.width, left + Math.round(m.width * scale)),
+      bottom: Math.min(XVFB_SIZE.height, top + Math.round(m.height * scale)),
+    };
+    return {
+      screen,
+      x: m.offsetLeft + (screen.left - left) / scale,
+      y: m.offsetTop + (screen.top - top) / scale,
+      width: (screen.right - screen.left) / scale,
+      height: (screen.bottom - screen.top) / scale,
+    };
+  }
+
+  async visibleBox(box: Box): Promise<Box | undefined> {
+    await this.prepare();
+    if (this.usingCdp) return undefined;
+    const view = this.viewport();
+    const x = Math.max(box.x, view.x);
+    const y = Math.max(box.y, view.y);
+    const width = Math.min(box.x + box.width, view.x + view.width) - x;
+    const height = Math.min(box.y + box.height, view.y + view.height) - y;
+    return width >= 1 && height >= 1 ? { x, y, width, height } : undefined;
+  }
+
   private position(x: number, y: number, intermediate: boolean): OsEvent {
     if (!this.mapping) throw new InputError("INPUT_HELPER", "Missing turno-input calibration");
     const { metrics, offset } = this.mapping;
     const point = screenPoint(metrics, { x, y });
     const target = { x: point.x + offset.x, y: point.y + offset.y };
     if (intermediate) {
-      // Intersect the calibrated viewport and Xvfb in physical pixels. The far edge is exclusive.
-      const origin = screenPoint(metrics, { x: metrics.offsetLeft, y: metrics.offsetTop });
-      const left = origin.x + offset.x;
-      const top = origin.y + offset.y;
-      const scale = metrics.devicePixelRatio * metrics.scale;
-      const right = Math.min(XVFB_SIZE.width, left + Math.round(metrics.width * scale));
-      const bottom = Math.min(XVFB_SIZE.height, top + Math.round(metrics.height * scale));
-      if (right <= Math.max(0, left) || bottom <= Math.max(0, top))
+      const { left, top, right, bottom } = this.viewport().screen;
+      if (right <= left || bottom <= top)
         throw new InputError("INPUT_REFUSED", "The viewport is outside the virtual screen");
       return {
         type: "move",
-        x: Math.max(0, left, Math.min(target.x, right - 1)),
-        y: Math.max(0, top, Math.min(target.y, bottom - 1)),
+        x: Math.max(left, Math.min(target.x, right - 1)),
+        y: Math.max(top, Math.min(target.y, bottom - 1)),
       };
     }
     if (
@@ -482,8 +511,9 @@ export class OsPlayer implements InputPlayer {
     return this.moveTo(x, y, true);
   }
 
-  move(x: number, y: number) {
-    return this.moveTo(x, y, false);
+  async move(x: number, y: number) {
+    await this.moveTo(x, y, false);
+    this.pointer = { x, y };
   }
 
   private async moveTo(x: number, y: number, intermediate: boolean) {
@@ -499,29 +529,49 @@ export class OsPlayer implements InputPlayer {
 
   async click(x: number, y: number, options: Parameters<InputPlayer["click"]>[2] = {}) {
     await this.prepare();
-    if (this.usingCdp) return this.cdp.click(x, y, options);
+    if (this.usingCdp) {
+      await this.cdp.click(x, y, options);
+      this.pointer = { x, y };
+      return;
+    }
     const { button = "left", clickCount = 1, delay } = options;
     const events = [this.position(x, y, false)];
     for (let i = 0; i < clickCount; i++) events.push({ type: "down", button }, sleep(delay), { type: "up", button });
     await this.post(events, () => this.cdp.click(x, y, options));
+    this.pointer = { x, y };
+  }
+
+  private async pointerPost(event: OsEvent, fallback: () => Promise<void>) {
+    // A tab switch or a movement outside this player can change both focus and
+    // the display pointer. Restore the page's point under the same X11 lock.
+    if (this.client?.dragging) return this.post([event], fallback);
+    if (this.usingCdp || (!this.pointer && event.type !== "wheel")) return fallback();
+    await this.prepare();
+    const cdp = async () => {
+      if (this.pointer) await this.cdp.move(this.pointer.x, this.pointer.y);
+      await fallback();
+    };
+    if (this.usingCdp) return cdp();
+    const view = this.viewport();
+    const point = this.pointer ?? { x: view.x + view.width / 2, y: view.y + view.height / 2 };
+    await this.post([this.position(point.x, point.y, false), event], cdp);
   }
 
   async down(options: Parameters<InputPlayer["down"]>[0] = {}) {
-    await this.post([{ type: "down", button: options.button ?? "left" }], () => this.cdp.down(options));
+    await this.pointerPost({ type: "down", button: options.button ?? "left" }, () => this.cdp.down(options));
   }
   async up(options: Parameters<InputPlayer["up"]>[0] = {}) {
-    await this.post([{ type: "up", button: options.button ?? "left" }], () => this.cdp.up(options));
+    await this.pointerPost({ type: "up", button: options.button ?? "left" }, () => this.cdp.up(options));
   }
   // Headed Chrome on Xvfb scrolls 120 CSS pixels per notch (os-input-chrome.test.ts).
   readonly wheelPixels = 120;
 
   async wheel(dx: number, dy: number) {
-    await this.focus();
     // Even a short scroll needs one whole notch on the dominant axis.
     const size = Math.max(Math.abs(dx), Math.abs(dy));
     const notches = (delta: number) =>
       Math.sign(delta) * Math.round(Math.abs(delta) / (size && size < this.wheelPixels / 2 ? size : this.wheelPixels));
-    await this.post([{ type: "wheel", dx: notches(dx), dy: notches(dy) }], () => this.cdp.wheel(dx, dy));
+    await this.pointerPost({ type: "wheel", dx: notches(dx), dy: notches(dy) }, () => this.cdp.wheel(dx, dy));
   }
 
   async press(key: string, options?: { delay?: number }) {
