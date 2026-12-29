@@ -1,0 +1,246 @@
+/**
+ * A GeeTest v4 slide puzzle, answered with this browser's own pointer.
+ *
+ * The puzzle never shows a widget until it is opened: its first challenge comes from
+ * `gcaptcha4.geetest.com/load` when the page asks for it, and each answer goes to `/verify`. The
+ * page's traffic is read as it happens (Captain reads the same two bodies): the challenge type
+ * picks the answer, `bg` and `slice` are the images the piece is cut from, and `result` in the
+ * `/verify` answer says whether it passed.
+ *
+ * Only the `slide` type is answered here. It is the one with a measured answer (the piece's
+ * outline in the background, `captcha-core/image.ts` in Rust), and it is the one the person turns
+ * on with `captchaLocal.geetest`; every other type of the same widget is `geetest-beta` and is
+ * handed to the solver.
+ */
+
+import type { BrowserContext, Page } from "patchright-core";
+import type { CaptchaSolver } from "./captcha.js";
+import { taskApiSolver } from "./captcha.js";
+import { bestX, slideDistance } from "./captcha-core/image.js";
+import type { HumanInput } from "./human-input.js";
+import { personaFor } from "./humanize.js";
+import { decodeGray, drag, outlineAnswer } from "./native-core.js";
+import { type CaptchaSettings, allowedEndpoint } from "./opt-in-settings.js";
+
+/** What a `/load` body told the page: the challenge it is, and the images it draws. */
+export interface GeetestChallenge {
+  /** `slide` and the beta types (`nine`, `icon`, `winlinze`, `canvas`, `ai`...). */
+  type: string;
+  /** The lot the next `/verify` answers to. */
+  lotNumber?: string;
+  /** The background and the piece, as the bodies the page downloaded. */
+  bg?: Uint8Array;
+  slice?: Uint8Array;
+  /** Where the piece sits in the frame, in CSS px, when the page says so. */
+  pieceTop?: number;
+}
+
+export type GeetestVerdict = { state: "passed" } | { state: "failed" } | { state: "asked-again" };
+
+/**
+ * Reads one network answer: the bodies this solver cares about, from their URL and body. `load`
+ * is a challenge (or a failure the page will report), `verify` is the verdict, and anything else
+ * is not a captcha answer at all.
+ */
+export function readGeetest(
+  body: string,
+  url: string,
+): { kind: "load"; challenge: GeetestChallenge } | { kind: "verify"; verdict: GeetestVerdict } | undefined {
+  const jsonp = /\{[\s\S]*\}/.exec(body)?.[0];
+  if (!jsonp) return undefined;
+  let root: Record<string, unknown>;
+  try {
+    root = JSON.parse(jsonp) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  if (/\/verify\b/.test(url)) {
+    const data = (root.data ?? {}) as Record<string, unknown>;
+    const result = typeof data.result === "string" ? data.result : typeof root.result === "string" ? root.result : "";
+    if (result === "success") return { kind: "verify", verdict: { state: "passed" } };
+    if (result === "fail" || result === "forbidden") return { kind: "verify", verdict: { state: "failed" } };
+    return { kind: "verify", verdict: { state: "asked-again" } };
+  }
+  if (/\/load\b/.test(url)) {
+    const data = (root.data ?? root) as Record<string, unknown>;
+    // Without a type this is not the challenge an answer goes to: the page's other traffic is
+    // not read as one.
+    if (typeof data.captcha_type !== "string" || data.captcha_type === "") return undefined;
+    const type = data.captcha_type;
+    const lot = typeof data.lot_number === "string" ? data.lot_number : undefined;
+    return { kind: "load", challenge: { type, ...(lot ? { lotNumber: lot } : {}) } };
+  }
+  return undefined;
+}
+
+/** The two image bodies of a `/load` answer, decoded from the `data.bg` and `data.slice` base64. */
+export function geetestImages(load: Record<string, unknown>): { bg?: Uint8Array; slice?: Uint8Array } {
+  const data = (load.data ?? load) as Record<string, unknown>;
+  const decode = (value: unknown): Uint8Array | undefined =>
+    typeof value === "string" && value.length > 0 ? Uint8Array.from(Buffer.from(value, "base64")) : undefined;
+  const bg = decode(data.bg);
+  const slice = decode(data.slice);
+  return { ...(bg ? { bg } : {}), ...(slice ? { slice } : {}) };
+}
+
+export interface GeetestRun {
+  /** Why it did not start, when it did not. */
+  readonly refusal?: string;
+  /** The outcome, once the puzzle is answered. */
+  readonly verdict?: GeetestVerdict;
+  /** What the solver answered when the local answer did not apply. */
+  readonly solver?: { token: string };
+}
+
+/** The settings of `identity.json` this file reads, as `captcha-local.ts` resolves them. */
+interface GeetestSettings {
+  captchaLocal?: { geetest?: "on" | "fallback" | "off" };
+  consent?: "full";
+  captcha?: CaptchaSettings | false;
+}
+
+export interface GeetestOptions {
+  page: Page;
+  context: BrowserContext;
+  /** The identity's human input, for the reading pause the drag takes before it starts. */
+  input: HumanInput;
+  identity: { id: string; env: NodeJS.ProcessEnv };
+  /** The identity's settings, already resolved: the `geetest` switch, the consent and the solver. */
+  settings: GeetestSettings;
+  /** A budget already spent for this site, if the caller counted one. */
+  budgetExhausted?: string;
+  /** How long a verdict may take. */
+  timeoutMs?: number;
+}
+
+const LOAD_PATTERN = /gcaptcha4\.geetest\.com\/(?:load|verify)/;
+
+/**
+ * Answers one GeeTest slide. It listens to the page's network, waits for the challenge the page
+ * asks for, and answers it with a drag if the person turned the switch on; every other case is
+ * handed to the configured solver, when there is one. Nothing is sent outside this browser.
+ */
+export async function solveGeetest(options: GeetestOptions): Promise<GeetestRun> {
+  const { page, identity, settings } = options;
+  const allowed = settings.consent === "full" && settings.captchaLocal?.geetest === "on";
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  if (!allowed && !(await solverFor(identity, settings.captcha)))
+    return { refusal: "captchaLocal.geetest is off and no solver is configured" };
+  if (options.budgetExhausted) return { refusal: options.budgetExhausted };
+
+  // The last challenge and the last verdict the page saw, filled as its answers arrive, in order.
+  const seen: { challenge?: GeetestChallenge; verdict?: GeetestVerdict } = {};
+  let proof: Promise<void> = Promise.resolve();
+  const onResponse = (response: { url(): string; text(): Promise<string> }) => {
+    const url = response.url();
+    if (!LOAD_PATTERN.test(url)) return;
+    proof = proof.then(async () => {
+      const text = await response.text().catch(() => "");
+      const parsed = readGeetest(text, url);
+      if (parsed?.kind === "verify") {
+        seen.verdict = parsed.verdict;
+        return;
+      }
+      if (parsed?.kind !== "load") return;
+      const json = /\{[\s\S]*\}/.exec(text)?.[0];
+      const images = json ? geetestImages(JSON.parse(json) as Record<string, unknown>) : {};
+      seen.challenge = { ...parsed.challenge, ...images };
+      seen.verdict = undefined;
+    });
+  };
+  page.on("response", onResponse);
+  try {
+    const verdict = await answerSlide();
+    if (verdict.state === "passed" || verdict.state === "failed") return { verdict };
+    const solver = await solverFor(identity, settings.captcha);
+    if (!solver) return { verdict };
+    const solved = await solver.solve({ widget: { kind: "turnstile", siteKey: "" }, pageUrl: page.url() });
+    return { verdict, solver: solved };
+  } finally {
+    page.off("response", onResponse);
+  }
+
+  /** The slide, when its switch is on, its images arrived and the page shows a button. */
+  async function answerSlide(): Promise<GeetestVerdict> {
+    if (!allowed) return { state: "asked-again" };
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      if (seen.verdict) return seen.verdict;
+      const challenge = seen.challenge;
+      if (challenge?.type === "slide" && challenge.bg && challenge.slice) {
+        const button = page.locator(".geetest_btn").first();
+        const box = await button.boundingBox({ timeout: 3_000 }).catch(() => null);
+        if (!box) {
+          // The puzzle opens on its own trigger: a button the page shows first.
+          const open = page.locator(".geetest_btn_click").first();
+          await open.click({ timeout: 3_000 }).catch(() => undefined);
+          await wait(500);
+          continue;
+        }
+        const top = challenge.pieceTop ?? 0;
+        const reached = outlineAnswer(challenge.bg, challenge.slice, top, Math.round(box.x));
+        const distance = reached === undefined ? undefined : slideDistance(reached, Math.round(box.x), 1);
+        const byX = distance ?? slideDistance(bestByScore(challenge, top, Math.round(box.x)), Math.round(box.x), 1);
+        if (byX === undefined) return { state: "failed" };
+        const from = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        const plan = drag(
+          from,
+          { x: from.x + byX, y: from.y },
+          { overshoot: 2 },
+          {
+            seed: 7,
+            persona: personaFor(7),
+            level: "full",
+          },
+        );
+        // The piece starts on the button, so the pointer starts on it too: the plan's first row is
+        // where it goes once held, after the pause a person takes before a drag.
+        await page.mouse.move(from.x, from.y);
+        await page.mouse.down();
+        await play(page, plan.rows);
+        return { state: "asked-again" };
+      }
+      await wait(250);
+    }
+    return { state: "asked-again" };
+  }
+
+  /** The score's answer when the outline has none: the best x of the piece in the background. */
+  function bestByScore(challenge: GeetestChallenge, top: number, left: number): number {
+    const bg = decodeGray(challenge.bg!);
+    const piece = decodeGray(challenge.slice!);
+    if (!bg || !piece) return left;
+    return bestX(bg, piece, Math.round(top), Math.max(0, left), bg.width - piece.width)?.x ?? left;
+  }
+}
+
+/**
+ * Plays a plan's rows on a page: the pointer along each row, the button down where the plan first
+ * holds it and up on the last row, and the waits the plan chose.
+ */
+async function play(page: Page, rows: readonly (readonly [number, number, number, number])[]): Promise<void> {
+  let down = true;
+  for (const [x, y, wait, buttons] of rows) {
+    await page.mouse.move(x, y);
+    if (wait > 0) await new Promise<void>((resolve) => setTimeout(resolve, wait));
+    if (buttons === 0 && down) {
+      await page.mouse.up();
+      down = false;
+    }
+  }
+  if (down) await page.mouse.up();
+}
+
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** A solver the identity configured or its environment names, when its endpoint is allowed. */
+function solverFor(
+  identity: { env: NodeJS.ProcessEnv },
+  captcha: CaptchaSettings | false | undefined,
+): CaptchaSolver | undefined {
+  const endpoint =
+    captcha !== false && captcha ? captcha.endpoint : identity.env.TURNO_BROWSER_CAPTCHA_ENDPOINT?.trim();
+  const key = captcha !== false && captcha ? undefined : identity.env.TURNO_BROWSER_CAPTCHA_KEY?.trim();
+  if (!endpoint || !allowedEndpoint(endpoint) || !key) return undefined;
+  return taskApiSolver({ endpoint, key });
+}

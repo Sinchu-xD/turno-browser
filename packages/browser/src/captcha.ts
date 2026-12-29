@@ -7,6 +7,7 @@ import {
   captchaLocalModes,
 } from "./captcha-local.js";
 import { placeable } from "./captcha-core/token.js";
+import { solveGeetest } from "./geetest.js";
 import { classifyChallenge } from "./detectors.js";
 import { siteKey } from "./health.js";
 import type { HumanInput } from "./human-input.js";
@@ -56,6 +57,18 @@ export const WIDGETS = {
     task: "FriendlyCaptchaTaskProxyless",
     fields: ["frc-captcha-solution", "frc-captcha-response"],
     label: "Friendly Captcha",
+  },
+  // GeeTest v4 answers with its own fields; its slide is answered by a drag here first.
+  geetest: {
+    task: "GeeTestTaskProxyLess",
+    fields: ["geetest_challenge", "geetest_validate", "geetest_seccode"],
+    label: "GeeTest v4",
+  },
+  // The hCaptcha inside Imperva's frame is the same widget: one task, one pair of fields.
+  imperva: {
+    task: "HCaptchaTaskProxyless",
+    fields: ["h-captcha-response", "g-recaptcha-response"],
+    label: "Imperva hCaptcha",
   },
 } as const;
 
@@ -667,6 +680,47 @@ export function solveCaptchaTool(): TurnoTool {
       // Under consent the browser's own click goes first: it sends nothing to anyone.
       const settingsNow = readIdentitySettings(identity.id, identity.env);
       const consent = settingsNow?.consent === "full";
+      // A GeeTest widget has no checkbox: its slide is answered by a drag, when the person turned
+      // that switch on, and the solver takes the other types.
+      if (widget.kind === "geetest" && click) {
+        const run = await solveGeetest({
+          page,
+          context: page.context(),
+          input: click!,
+          identity,
+          settings: {
+            ...(settingsNow?.captchaLocal ? { captchaLocal: settingsNow.captchaLocal } : {}),
+            ...(consent ? { consent: "full" as const } : {}),
+            ...(settingsNow?.captcha ? { captcha: settingsNow.captcha } : {}),
+          },
+          ...(source.kind !== "none" ? { timeoutMs: captchaTimeoutMs(source.settings) } : {}),
+        });
+        if (run.refusal)
+          return fail(
+            `the captcha was not solved: ${run.refusal}. Hand it to the person with browser_request_human, or turn it on in your own terminal (captchaLocal.geetest, which needs --consent full).`,
+          );
+        const passed = run.verdict?.state === "passed";
+        return {
+          content: [
+            {
+              type: "text",
+              text: [
+                "### Captcha",
+                `Widget: GeeTest v4 (slide)`,
+                passed
+                  ? "The slide passed: dragged with this browser's own pointer (consent)."
+                  : run.verdict?.state === "failed"
+                    ? "The slide was rejected; try again or hand it to the person."
+                    : "The slide was not answered by this browser.",
+                `Logged in the reputation log of "${identity.id}".`,
+                "Next: submit the form now.",
+              ].join("\n"),
+            },
+          ],
+          ...(passed ? {} : { isError: true }),
+        };
+      }
+
       const local = click
         ? await localClick(page, widget, click, identity, source.kind !== "none", settingsNow?.captchaLocal, consent)
         : undefined;
