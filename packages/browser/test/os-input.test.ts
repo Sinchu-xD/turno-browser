@@ -536,8 +536,8 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     }
   });
 
-  it("stops a locator drag when the helper exits during its pause", async () => {
-    const { player, page, requests } = setup("exit-held");
+  it.each(["exit-held", "person-held"])("stops a locator drag during its pause (%s)", async (mode) => {
+    const { player, page, requests, takenOver } = setup(mode);
     const input = new HumanInput(
       { level: "light", seed: 1 },
       {
@@ -553,17 +553,23 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     } as unknown as Locator;
     const target = { boundingBox: async () => ({ x: 350, y: 260, width: 80, height: 30 }) } as unknown as Locator;
     try {
-      await expect(input.wrapLocator(locator, page).dragTo(target)).rejects.toMatchObject({
-        code: "INPUT_REFUSED",
-        message: expect.stringContaining("Start a new drag"),
-      });
+      const drag = input.wrapLocator(locator, page).dragTo(target);
+      if (mode === "person-held") {
+        await expect(drag).rejects.toMatchObject({ code: "INPUT_TAKEN_OVER" });
+        expect(takenOver).toHaveBeenCalledExactlyOnceWith(page);
+      } else {
+        await expect(drag).rejects.toMatchObject({
+          code: "INPUT_REFUSED",
+          message: expect.stringContaining("Start a new drag"),
+        });
+        expect(requests().filter((r) => r.op === "recover")).toHaveLength(1);
+      }
       expect(
         requests()
           .filter((r) => r.op === "post")
           .at(-1)
           .events.at(-1).type,
       ).toBe("down");
-      expect(requests().filter((r) => r.op === "recover")).toHaveLength(1);
     } finally {
       await player.close();
     }
@@ -755,7 +761,66 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     }
   });
 
-  it.each(["click", "off click", "hover", "wheel", "box"] as const)(
+  it.each(["move", "wheel"] as const)("pauses when a person takes over between drag steps during %s", async (step) => {
+    const { player, page, requests, takenOver } = setup("person-held");
+    const input = new HumanInput(
+      { level: "light", seed: 1 },
+      {
+        player: () => player,
+        now: () => 0,
+        sleep: async () => {
+          if (player.dragging) await expect.poll(() => player.dragging).toBe(false);
+        },
+      },
+    );
+    const view = input.wrapTab({ page }).page;
+    try {
+      await view.mouse.move(100, 100);
+      await view.mouse.down();
+      const action =
+        step === "move" ? view.mouse.move(480, 340) : withHumanizeLevel("full", () => view.mouse.wheel(0, 720));
+      await expect(action).rejects.toMatchObject({ code: "INPUT_TAKEN_OVER" });
+      expect(takenOver).toHaveBeenCalledExactlyOnceWith(page);
+      expect(requests().at(-1).op).toBe("releaseAll");
+      await view.mouse.move(160, 130);
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("reports a takeover during drag focus only once", async () => {
+    const { player, view, page, takenOver } = setup("person-held");
+    try {
+      await view.mouse.move(100, 100);
+      await view.mouse.down();
+      vi.mocked(page.bringToFront).mockImplementationOnce(async () => {
+        await expect.poll(() => player.dragging).toBe(false);
+      });
+      await expect(view.mouse.move(480, 340)).rejects.toMatchObject({ code: "INPUT_TAKEN_OVER" });
+      expect(takenOver).toHaveBeenCalledExactlyOnceWith(page);
+      await view.mouse.move(160, 130);
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("keeps an unreported drag loss across a wheel step", async () => {
+    const { player, view, requests } = setup("kill-held");
+    try {
+      await view.mouse.move(100, 100);
+      await view.mouse.down();
+      await expect.poll(() => player.dragging).toBe(false);
+      await view.mouse.wheel(0, 120);
+      const count = requests().length;
+      await expect(view.mouse.up()).rejects.toThrow(/released after double Escape/);
+      expect(requests()).toHaveLength(count);
+      await view.mouse.move(160, 130);
+    } finally {
+      await player.close();
+    }
+  });
+
+  it.each(["click", "off click", "hover", "box"] as const)(
     "forgets a previous drag loss after a new %s",
     async (action) => {
       const { player, view, page, input } = setup("kill-held");
@@ -769,8 +834,7 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
           await withHumanizeLevel("off", () =>
             input.wrapLocator({ hover: vi.fn() } as unknown as Locator, page).hover(),
           );
-        else if (action === "box") await input.clickIn(page, { x: 50, y: 50, width: 90, height: 40 });
-        else await view.mouse.wheel(0, 120);
+        else await input.clickIn(page, { x: 50, y: 50, width: 90, height: 40 });
         await view.mouse.move(160, 130);
       } finally {
         await player.close();
@@ -828,6 +892,33 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     }
   });
 
+  it.each(["move", "wheel"] as const)("preserves the %s error if drag cleanup also fails", async (step) => {
+    const { player, page } = setup();
+    const failure = Error("pause interrupted");
+    const input = new HumanInput(
+      { level: "light", seed: 1 },
+      {
+        player: () => player,
+        now: () => 0,
+        sleep: async () => {
+          if (player.dragging) throw failure;
+        },
+      },
+    );
+    const view = input.wrapTab({ page }).page;
+    try {
+      await view.mouse.move(100, 100);
+      await view.mouse.down();
+      const release = vi.spyOn(player, "releaseDrag").mockRejectedValueOnce(Error("release failed"));
+      const action =
+        step === "move" ? view.mouse.move(480, 340) : withHumanizeLevel("full", () => view.mouse.wheel(0, 720));
+      await expect(action).rejects.toBe(failure);
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      await player.close();
+    }
+  });
+
   it("uses the held native button for the wheel under auto", async () => {
     const { player, page, mouse, requests } = setup();
     const input = new HumanInput({ level: "auto", seed: 1 }, { player: () => player, sleep: async () => {} });
@@ -846,7 +937,7 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     }
   });
 
-  it.each(["wheel", "down", "key", "kill"] as const)(
+  it.each(["move", "wheel", "down", "key", "killPost", "kill"] as const)(
     "ends a held drag on %s interruption and reports it once",
     async (kind) => {
       const display = { display: ":42", xauthority: join(sb.home, "auth") };
@@ -858,22 +949,24 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
         if (kind === "kill") {
           await expect.poll(() => a.player.dragging).toBe(false);
         } else {
-          sb.write("takeOver", "1");
-          const task =
-            kind === "key"
-              ? a.player.press("a")
-              : kind === "down"
-                ? a.view.mouse.down({ button: "right" })
-                : a.view.mouse.wheel(0, 120);
-          await expect(task).rejects.toMatchObject({ code: "INPUT_TAKEN_OVER" });
+          sb.write(kind === "killPost" ? "killPost" : "takeOver", "1");
+          const interrupt = () => {
+            if (kind === "move") return a.view.mouse.move(480, 340);
+            if (kind === "key") return a.player.press("a");
+            if (kind === "down") return a.view.mouse.down({ button: "right" });
+            return a.view.mouse.wheel(0, 120);
+          };
+          await expect(interrupt()).rejects.toMatchObject({ code: "INPUT_TAKEN_OVER" });
           expect(a.takenOver).toHaveBeenCalledOnce();
         }
         expect(a.player.dragging).toBe(false);
         await b.player.prepare();
-        await expect(a.view.mouse.up()).rejects.toMatchObject({
-          code: "INPUT_REFUSED",
-          message: expect.stringMatching(kind === "kill" ? /Escape.*Start a new drag/ : /person.*Start a new drag/),
-        });
+        if (kind === "kill") {
+          await expect(a.view.mouse.up()).rejects.toMatchObject({
+            code: "INPUT_REFUSED",
+            message: expect.stringMatching(/Escape.*Start a new drag/),
+          });
+        }
         await a.view.mouse.move(150, 120);
         expect(a.mouse.up).not.toHaveBeenCalled();
       } finally {
