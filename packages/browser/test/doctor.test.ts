@@ -663,6 +663,32 @@ describe("browser doctor: mcp.toml against the identity's sharing", () => {
     expect(await said([{ ...shared(), changeWaits: "off" }])).toBeUndefined();
     expect(await said([shared()])).toBeUndefined();
   });
+
+  it("says when a server refuses captures of a tab a secret went into", async () => {
+    addIdentity("work", sb.env);
+    const said = async (servers: (ReturnType<typeof shared> & { strictCaptures?: string })[]) =>
+      find((await doctor({ servers })).checks, "identity work", /strict-captures/);
+    expect(await said([{ ...shared(), strictCaptures: "on" }])).toEqual({
+      area: "identity work",
+      level: "info",
+      text: "[server.browser-work] in mcp.toml takes no screenshot or PDF of a tab a secret went into while it shows that origin (--strict-captures on)",
+    });
+    expect(await said([{ ...shared(), strictCaptures: "off" }])).toBeUndefined();
+    expect(await said([shared()])).toBeUndefined();
+  });
+
+  it("warns when a server's screenshots do not cover secret fields", async () => {
+    addIdentity("work", sb.env);
+    const said = async (servers: (ReturnType<typeof shared> & { captureCover?: string })[]) =>
+      find((await doctor({ servers })).checks, "identity work", /capture-cover/);
+    expect(await said([{ ...shared(), captureCover: "off" }])).toEqual({
+      area: "identity work",
+      level: "warn",
+      text: "[server.browser-work] in mcp.toml takes screenshots that show password, one-time code, card, secret and vault fields as the page shows them (--capture-cover off)",
+    });
+    expect(await said([{ ...shared(), captureCover: "on" }])).toBeUndefined();
+    expect(await said([shared()])).toBeUndefined();
+  });
 });
 
 /** A secret store in memory: lookups only, as the doctor makes them. */

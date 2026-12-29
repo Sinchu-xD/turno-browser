@@ -209,7 +209,8 @@ What it guards against:
 - **Leaking into files.** The same redactor covers what the server writes: the snapshots,
   console logs and saved bodies in `.playwright-mcp`, flows, and its stderr (the background
   server's `server.log`), a fatal error that ends the server included. Screenshots, PDFs, videos
-  and traces are images or archives it cannot redact; `browser_login` refuses to run while a
+  and traces are images or archives it cannot redact (a screenshot covers some fields, below);
+  `browser_login` refuses to run while a
   trace, video or session log is recorded. Files written before the server knew a value (by an
   older version, or before the site was added to the vault) are cleaned with
   `turno browser scrub <identity>`, which replaces the values in the identity's state folder and
@@ -341,8 +342,45 @@ What it guards against:
 
 What it does not guard against:
 
-- A screenshot shows what the page shows, usually the username (passwords are masked by the
-  page, not by turno).
+- A screenshot shows what the page shows, except the fields it covers. Every screenshot the
+  server takes through Playwright's page and locator screenshots (`browser_take_screenshot`, of
+  the page or of one element, the screenshot of `browser_save_page`, and a recording's screenshot
+  of a page with something to cover) covers each input, text area and select that holds a
+  password, a one-time code, a card number (by its field's name or autocomplete, or by its digits:
+  13 to 19 that pass the Luhn check, alone or among other words), a value named like a secret, or
+  a value the redactor hides (4 characters or more), such as the vault's username, a button's
+  label included. A list select (multiple, or a size over 1) is read by every option it lists,
+  selected or not, and a drop-down by its choice, each option by its label and its text. Just before
+  the shot, each frame's fields and their boxes are read from the frame's isolated world; the
+  image is then taken as asked, and the boxes are painted over its pixels in the server's process
+  before it is returned or written. Nothing is added to the page. A child frame whose fields
+  cannot be read within 2 s has its whole area covered; a page whose main frame cannot be read
+  gets no screenshot, and a frame with over 1,000 filled fields has every filled field covered.
+  A child frame with over 20,000 filled fields is covered whole, and so is the whole image when
+  the main frame has that many. A child frame of a page that rotates, scales or skews a frame is
+  covered whole; only a frame moved by a translation has its fields covered one by one. When a
+  frame inside such a frame has something to cover, the outermost frame that cannot be placed is
+  the one covered whole. A paint effect the server cannot place, on a field to cover or on an
+  element around it in its frame (a reflection, a filter, a mask, a text shadow, or a move other
+  than a translation), can draw the value outside the field's box: that frame is covered whole,
+  and the whole image when it is the main frame. The elements around a field are followed as
+  they are drawn, through slots and shadow hosts. A page zoomed in (pinch zoom, which the boxes
+  read do not show) with something to cover is covered whole. The result says which frames were
+  covered whole and why.
+  `browser_take_screenshot` and `browser_save_page` say how many fields the image covers; a
+  recording's index does not. Turn it off with `--capture-cover off` or
+  `TURNO_BROWSER_CAPTURE_COVER=off`: screenshots then show those fields as the page does, the
+  server says so on stderr as it starts, and doctor warns about it.
+  Not covered: a value the page shows anywhere else (a paragraph, an editable element, a canvas,
+  a closed shadow root), a field that appears, moves or is filled between the read and the shot,
+  an option a drop-down shows only while open, a PDF, a video, a trace, the live
+  view's screencast, and captures taken by arbitrary code (`browser_run_code_unsafe` through an
+  element handle's screenshot or a DevTools session).
+  With `--strict-captures on`, a tab a vault value or a typed secret went into takes no
+  screenshot or PDF, and a recording takes no screenshot of it, until its main frame navigates to
+  another origin (another port counts); a blank page is held to the origin it inherited, and a
+  navigation whose origin cannot be told from its URL (a blank page, a `data:` URL, a fragment)
+  keeps the hold.
 - The page itself, once filled, can do anything with the values: that is the site you chose
   to sign into.
 - Redaction matches text. Every registered value of 4 UTF-16 code units or more is also caught
@@ -395,7 +433,8 @@ What it does not guard against:
   back, and the page can see the attribute change. A password typed by a person in a step is
   guarded the same way, by the hold.
 - A script (`browser_evaluate`, `browser_evaluate_page`, `browser_run_code_unsafe`) can
-  transform a cookie or token before returning it, a screenshot shows what the page shows, and
+  transform a cookie or token before returning it, a screenshot shows what the page shows
+  outside the fields it covers, and
   a trace the agent starts with the devtools capability saves the network traffic, cookie
   headers included, to the workspace.
   An identity policy can turn `storage`, `evaluate` and `run_code` off.

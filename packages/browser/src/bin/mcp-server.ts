@@ -7,6 +7,7 @@ import { extractConnect, runConnect } from "../connect.js";
 import { engineChoice } from "../engine.js";
 import { lightpandaCookieJar, sweepOrphanLightpandas } from "../engine-lightpanda.js";
 import { runHost } from "../host.js";
+import { COVER_OFF_LINE, captureCoverSetting, strictCapturesSetting } from "../capture-mask.js";
 import { nearestSetting } from "../nearest.js";
 import { changeWaitsSetting } from "../step-wait.js";
 import { VERIFY_FLOWS_ENV } from "../verify-flow.js";
@@ -77,6 +78,10 @@ Playwright MCP flags --browser and --executable-path win over identity.json for 
                            the same as --nearest on (the flag wins)
   TURNO_BROWSER_CHANGE_WAITS=on
                            the same as --change-waits on (the flag wins)
+  TURNO_BROWSER_STRICT_CAPTURES=on
+                           the same as --strict-captures on (the flag wins)
+  TURNO_BROWSER_CAPTURE_COVER=off
+                           the same as --capture-cover off (the flag wins)
   TURNO_BROWSER_PAGE_SCRIPTS=on
                            also list browser_evaluate_page, which runs a function in the
                            page's own context (its globals and functions), where
@@ -138,6 +143,14 @@ Results:
                            page now with a similar role and name, each with its ref. Costs one
                            page snapshot of at most 500 ms on that error only; names come from
                            the snapshot, never what a field holds (default: off)
+  --strict-captures <on|off>
+                           on: no screenshot or PDF of a tab a vault value or a typed secret
+                           went into, while it shows that origin; another origin releases it.
+                           Either way, a screenshot covers each field with a password, a
+                           one-time code, a card number, a secret or a vault value (default: off)
+  --capture-cover <on|off> off: screenshots show every field as the page shows it, a password,
+                           a one-time code, a card number, a secret and a vault value included;
+                           --strict-captures still applies (default: on)
 
 Person steps:
   --change-waits <on|off>  on: a person step (browser_request_human, a passkey prompt) waits
@@ -363,6 +376,8 @@ if (!help && displayMode !== "off") {
 }
 
 const identity = built.identity !== undefined ? { id: built.identity, env: process.env } : undefined;
+const captureCover = captureCoverSetting(built.captureCover, identity?.env ?? process.env);
+if (!captureCover && !help) process.stderr.write(`${COVER_OFF_LINE}\n`);
 // `status` shows when the identity last served a call; the background server counts its own.
 if (identity && !background.background && !help) watchStdinCalls(identity.id, identity.env);
 await runHost(built.args, {
@@ -373,6 +388,8 @@ await runHost(built.args, {
   ...(built.live ? { live: built.live } : {}),
   nearest: nearestSetting(built.nearest, identity?.env ?? process.env),
   changeWaits: changeWaitsSetting(built.changeWaits, identity?.env ?? process.env),
+  strictCaptures: strictCapturesSetting(built.strictCaptures, identity?.env ?? process.env),
+  captureCover,
   ...(background.background && identity
     ? {
         serve: async (host) => {
