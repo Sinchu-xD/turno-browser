@@ -581,8 +581,8 @@ export class OsPlayer implements InputPlayer {
     // A tab switch or a movement outside this player can change both focus and
     // the display pointer. Restore the page's point under the same X11 lock.
     if (this.client?.dragging) return this.post([event], fallback);
-    if (this.usingCdp || (!this.pointer && event.type !== "wheel")) return fallback();
-    await this.prepare(this.pointer);
+    if (!this.pointer && event.type !== "wheel") return fallback();
+    if (!this.usingCdp) await this.prepare(this.pointer);
     const cdp = async () => {
       if (this.pointer) await this.cdp.move(this.pointer.x, this.pointer.y);
       await fallback();
