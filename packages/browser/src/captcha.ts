@@ -1,5 +1,11 @@
 import type { Page } from "patchright-core";
 import { secretStore } from "turno-core/secrets";
+import {
+  type CaptchaLocalKind,
+  type CaptchaLocalSettings,
+  captchaLocalAllowed,
+  captchaLocalModes,
+} from "./captcha-local.js";
 import { classifyChallenge } from "./detectors.js";
 import { siteKey } from "./health.js";
 import type { HumanInput } from "./human-input.js";
@@ -288,11 +294,26 @@ async function findWidgets(page: Page): Promise<CaptchaWidget[]> {
  * Where a widget's checkbox is: its frame in the page (none: the page itself), the box, what shows
  * image puzzles, and how long its token may take.
  */
-const CHECKBOXES: Partial<Record<WidgetKind, { frame?: string; box: string; images?: string; waitMs?: number }>> = {
-  turnstile: { frame: '.cf-turnstile iframe, iframe[src*="challenges.cloudflare.com"]', box: "input, label" },
-  hcaptcha: { frame: 'iframe[src*="frame=checkbox"]', box: "#checkbox", images: 'iframe[src*="frame=challenge"]' },
+/**
+ * The widgets this browser can click itself, each with the `captchaLocal` switch that turns it on
+ * (`captcha-local.ts`).
+ */
+const CHECKBOXES: Partial<
+  Record<WidgetKind, { frame?: string; box: string; images?: string; waitMs?: number; local: CaptchaLocalKind }>
+> = {
+  turnstile: {
+    frame: '.cf-turnstile iframe, iframe[src*="challenges.cloudflare.com"]',
+    box: "input, label",
+    local: "turnstile",
+  },
+  hcaptcha: {
+    frame: 'iframe[src*="frame=checkbox"]',
+    box: "#checkbox",
+    images: 'iframe[src*="frame=challenge"]',
+    local: "hcaptcha",
+  },
   // The first release's start button; its work (a proof of work) can take a slow machine a while.
-  friendlycaptcha: { box: ".frc-captcha .frc-button", waitMs: 30_000 },
+  friendlycaptcha: { box: ".frc-captcha .frc-button", waitMs: 30_000, local: "friendlycaptcha" },
 };
 const LOCAL_CLICK = "local-click";
 const CLICKS_PER_SITE = 2;
@@ -363,9 +384,14 @@ async function localClick(
   input: HumanInput,
   identity: { id: string; env: NodeJS.ProcessEnv },
   solver: boolean,
+  local: CaptchaLocalSettings | undefined,
+  consent: boolean,
 ): Promise<ToolResult | string> {
   const where = CHECKBOXES[widget.kind];
   if (!where) return `${WIDGETS[widget.kind].label} has no checkbox this browser clicks`;
+  const modes = captchaLocalModes(local);
+  if (!captchaLocalAllowed(modes, where.local, consent, solver))
+    return `this browser does not answer ${WIDGETS[widget.kind].label} now (captchaLocal.${where.local} is ${modes[where.local] === "fallback" && !solver ? "held for after the solver" : modes[where.local]}${consent ? "" : ", and consent is not full"})`;
   // A block or a locked account refuses the browser whatever the widget says. A site that says it
   // is down does not: the click answers the widget found on it.
   const found = classifyChallenge(await page.content().catch(() => ""));
@@ -586,7 +612,11 @@ export function solveCaptchaTool(): TurnoTool {
           "no captcha widget this tool can answer is on the current page (reCAPTCHA v2, hCaptcha, Turnstile, Friendly Captcha). A full-page browser check, a verify-it's-you prompt or a block page is for the person to handle in the window.",
         );
       // Under consent the browser's own click goes first: it sends nothing to anyone.
-      const local = click ? await localClick(page, widget, click, identity, source.kind !== "none") : undefined;
+      const settingsNow = readIdentitySettings(identity.id, identity.env);
+      const consent = settingsNow?.consent === "full";
+      const local = click
+        ? await localClick(page, widget, click, identity, source.kind !== "none", settingsNow?.captchaLocal, consent)
+        : undefined;
       if (local && typeof local !== "string") return local;
       if (source.kind === "none")
         return fail(

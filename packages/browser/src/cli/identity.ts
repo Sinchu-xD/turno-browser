@@ -50,6 +50,12 @@ import { captchaSourceLabel, resolveCaptchaSource } from "../captcha.js";
 import type { CliNames, Ctx } from "./context.js";
 import { proxyLine } from "./proxy-line.js";
 import { describeGeolocation, parseGeolocation } from "../geolocation.js";
+import {
+  CAPTCHA_LOCAL_KINDS,
+  CAPTCHA_LOCAL_WARNINGS,
+  type CaptchaLocalKind,
+  type CaptchaLocalSettings,
+} from "../captcha-local.js";
 import { windowColorCaveats, windowColorOf } from "../window-color.js";
 import { inAgentSession } from "./vault-export.js";
 import {
@@ -178,6 +184,8 @@ export const SETTINGS_FLAGS: FlagSpec = {
   "captcha-endpoint": { type: "string" },
   "captcha-key": { type: "string" },
   "captcha-timeout": { type: "string" },
+  // Which widgets this browser's own input may answer (format 21): kind=on|fallback|off, repeated.
+  "captcha-local": { type: "string", multiple: true },
   "no-captcha": { type: "boolean" },
   // The live view and take-over (format 10).
   live: { type: "string" },
@@ -637,6 +645,7 @@ function tuningPatch(
   recordPatch(p, value, patch, current);
   actPatch(p, value, patch, current);
   captchaPatch(p, value, patch, current);
+  captchaLocalPatch(p, patch, current);
   livePatch(p, value, patch, current);
 }
 
@@ -690,6 +699,30 @@ function captchaPatch(
   } else if (given) {
     patch.captcha = mergeGroup<CaptchaSettings>(current?.captcha || undefined, parts);
   }
+}
+
+/**
+ * The format 21 `captchaLocal` group: `<kind>=<mode>`, repeated, each switch checked against the
+ * kinds and the modes the package knows; the warning of a kind that goes on is printed by the
+ * caller there, with the value it wrote.
+ */
+function captchaLocalPatch(p: Parsed, patch: SettingsPatch, current?: IdentitySettings): void {
+  const given = (p.values["captcha-local"] as string[] | undefined) ?? [];
+  if (given.length === 0) return;
+  const group: CaptchaLocalSettings = { ...(current?.captchaLocal ?? {}) };
+  for (const item of given) {
+    const at = item.indexOf("=");
+    const kind = at > 0 ? item.slice(0, at).trim() : "";
+    const mode = at > 0 ? item.slice(at + 1).trim() : "";
+    if (!(CAPTCHA_LOCAL_KINDS as readonly string[]).includes(kind))
+      fail(
+        `--captcha-local takes <kind>=<on|fallback|off>; "${kind}" is not a widget (${CAPTCHA_LOCAL_KINDS.join(", ")})`,
+      );
+    if (mode !== "on" && mode !== "fallback" && mode !== "off")
+      fail(`--captcha-local ${kind}=${mode || "(nothing)"} is not on, fallback or off`);
+    group[kind as CaptchaLocalKind] = mode;
+  }
+  patch.captchaLocal = group;
 }
 
 /** How an identity's natural language actions get a model, and why, in one line. */
@@ -1589,6 +1622,16 @@ export async function set(c: Ctx, id: string, args: string[], io: Io): Promise<n
       return fail((err as Error).message);
     }
   }
+  // Which widgets the browser answers is a person's choice, under full consent: never an agent.
+  const localGiven = (p.values["captcha-local"] as string[] | undefined) ?? [];
+  if (localGiven.length > 0) {
+    if (inAgentSession(io.env))
+      return fail(
+        "--captcha-local is set only in your own terminal, not in an agent session: it lets this browser answer a site's check",
+      );
+    if (consent === undefined && current?.consent !== "full")
+      return fail("--captcha-local needs --consent full in the same command or already set on the identity");
+  }
   const windowColor = str(p, "window-color")?.trim().toLowerCase();
   if (windowColor !== undefined && windowColor !== "on" && windowColor !== "off")
     return fail("--window-color takes on or off");
@@ -1597,7 +1640,7 @@ export async function set(c: Ctx, id: string, args: string[], io: Io): Promise<n
   if (windowColor !== undefined) patch.windowColor = windowColor === "on" ? true : null;
   if (!hasSettings(patch))
     return fail(
-      `nothing to set: pass ${[...SETTINGS_FLAG_NAMES, "--window-color"].join(", ")} (an empty value removes one)`,
+      `nothing to set: pass ${[...SETTINGS_FLAG_NAMES, "--window-color", "--captcha-local"].join(", ")} (an empty value removes one)`,
     );
   const switched = patch.browser !== undefined ? browserSwitch(c, id, current, patch, bool(p, "force"), io) : undefined;
   const dryRun = bool(p, "dry-run");
@@ -1634,6 +1677,12 @@ export async function set(c: Ctx, id: string, args: string[], io: Io): Promise<n
   const sharing = patch.sharing !== undefined ? c.host.sharingNote?.(id, settings.sharing) : undefined;
   if (sharing) io.out(`\n${sharing}`);
   for (const note of optInNotes(c, id, patch)) io.out(style(io).note("warn", note));
+  // The warning each switch that went on carries, printed with the value it wrote.
+  for (const [kind, mode] of Object.entries(patch.captchaLocal ?? {})) {
+    if (mode === "off") continue;
+    const warning = CAPTCHA_LOCAL_WARNINGS[kind as CaptchaLocalKind];
+    if (warning) io.out(style(io).note("warn", `captchaLocal.${kind} ${mode}: ${warning}`));
+  }
   if (patch.windowColor === null && current?.windowColor)
     io.out(style(io).note("info", `the window color and the Dock tile go at the next start of browser-${id}`));
   if (patch.windowColor) {
