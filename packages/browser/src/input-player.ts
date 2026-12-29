@@ -70,14 +70,25 @@ const commands = new Set([
   "focus",
 ]);
 
+const pointerActions = new Set(["click", "dblclick", "hover", "dragTo", "setChecked"]);
+
 /** Only action methods submit input. Leave reads and synchronous locator methods alone. */
-export function scopedCdp<T extends object>(page: Page, target: T): T {
+export function scopedCdp<T extends object>(page: Page, target: T, positioned?: () => void): T {
   return new Proxy(target, {
     get(object, key) {
       const method = Reflect.get(object, key, object);
       if (typeof method !== "function") return method;
       if (typeof key !== "string" || !commands.has(key)) return method.bind(object);
-      return (...args: unknown[]) => submit(page, () => Promise.resolve(method.apply(object, args)));
+      return (...args: unknown[]) =>
+        submit(page, () => {
+          const result = Promise.resolve(method.apply(object, args));
+          if (!positioned || !pointerActions.has(key) || (args.at(-1) as { trial?: boolean } | undefined)?.trial)
+            return result;
+          return result.then((value) => {
+            positioned();
+            return value;
+          });
+        });
     },
   });
 }

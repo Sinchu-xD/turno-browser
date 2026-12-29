@@ -378,7 +378,10 @@ export const pointerPlans = new WeakMap<Page["mouse"], { from: Point; box: Box }
 
 export class HumanInput {
   private readonly makePlayer: (page: Page) => InputPlayer;
-  private readonly positioned = new WeakMap<Page, Pick<Page["mouse"], "move" | "down" | "up">>();
+  private readonly positioned = new WeakMap<
+    Page,
+    Pick<InputPlayer, "move" | "down" | "up" | "wheel" | "wheelPixels">
+  >();
   private readonly dragging = new WeakSet<Page>();
   private readonly released = new WeakMap<Page, { reason: string; move: boolean; up: boolean }>();
 
@@ -699,8 +702,7 @@ export class HumanInput {
       this.pointers.set(page, { x: step.x, y: step.y });
     }
     this.pointers.set(page, to);
-    if (this.makePlayer !== playwrightPlayer)
-      this.positioned.set(page, displayAction.getStore()?.cdp ? this.cdpMouse(page) : player);
+    if (this.makePlayer !== playwrightPlayer) this.positioned.set(page, player.usingCdp ? this.cdpMouse(page) : player);
   }
 
   /** Scrolls the element into view in wheel notches, with the pointer over the page (`full`). */
@@ -713,15 +715,17 @@ export class HumanInput {
       if (center >= vp.height * 0.1 && center <= vp.height * 0.9) return;
       const dy = Math.round(center - vp.height * this.rng.range(0.35, 0.55));
       if (Math.abs(dy) > MAX_WHEEL_PX) return;
-      if (!this.pointers.has(page)) await this.travel(page, this.inside(vp), 200, "full", by);
+      if (!this.pointers.has(page) && !this.positioned.has(page))
+        await this.travel(page, this.inside(vp), 200, "full", by);
+      const wheel = this.positioned.get(page) ?? this.player(page);
       const start = this.now();
       let at = 0;
-      for (const step of planWheel(0, dy, this.rng, this.player(page).wheelPixels)) {
+      for (const step of planWheel(0, dy, this.rng, wheel.wheelPixels)) {
         if (by.spent()) return;
         at += step.wait;
         await this.waitUntil(start, at, by);
         if (by.spent()) return;
-        await this.player(page).wheel(step.dx, step.dy);
+        await wheel.wheel(step.dx, step.dy);
       }
       // Chrome animates a wheel scroll for about 150 ms.
       await this.pause(200, by);
@@ -866,11 +870,14 @@ export class HumanInput {
     const box = await locator.boundingBox({ timeout: PREPARE_TIMEOUT_MS });
     if (!box) throw new Error("The click target is no longer visible");
     const position = HumanInput.position(at);
-    await player.click(box.x + position.x, box.y + position.y, {
+    const point = { x: box.x + position.x, y: box.y + position.y };
+    await player.click(point.x, point.y, {
       button: options.button as "left" | "right" | "middle" | undefined,
       clickCount: twice ? 2 : (options.clickCount as number | undefined),
       delay: options.delay as number,
     });
+    this.pointers.set(page, point);
+    this.positioned.set(page, player.usingCdp ? this.cdpMouse(page) : player);
   }
 
   /**
@@ -1005,7 +1012,15 @@ export class HumanInput {
   }
 
   private locatorView(locator: Locator, page: Page): Locator {
-    const original = this.makePlayer === playwrightPlayer ? locator : scopedCdp(page, locator);
+    const original =
+      this.makePlayer === playwrightPlayer
+        ? locator
+        : scopedCdp(page, locator, () => {
+            // Playwright keeps the exact point it chose after scrolling and actionability checks.
+            // Keep its mouse for buttons and wheels, and discard the previous native point.
+            this.positioned.set(page, this.cdpMouse(page));
+            this.pointers.delete(page);
+          });
     type Options = Record<string, unknown> | undefined;
     const level = () => this.levelFor(page);
     const wrapped = overlay(locator, {
@@ -1175,6 +1190,7 @@ export class HumanInput {
           if (held === mouse || (l === "off" && !held)) {
             await mouse.move(x, y, options);
             this.positioned.set(page, mouse);
+            this.pointers.set(page, { x, y });
           } else if (l === "off") {
             await held!.move(x, y);
             this.pointers.set(page, { x, y });
@@ -1191,19 +1207,27 @@ export class HumanInput {
         const l = this.levelFor(page);
         if (l === "off") {
           await mouse.click(x, y, options);
-          if (this.makePlayer !== playwrightPlayer) this.positioned.set(page, mouse);
+          if (this.makePlayer !== playwrightPlayer) {
+            this.positioned.set(page, mouse);
+            this.pointers.set(page, { x, y });
+          }
           return;
         }
         await this.travel(page, { x, y }, 40, l);
         const timing = clickTiming(l, this.rng);
         await this.sleep(timing.beforePress);
         await this.player(page).click(x, y, { ...options, delay: options?.delay ?? timing.press });
-        if (displayAction.getStore()?.cdp) this.positioned.set(page, mouse);
+        if (this.players.get(page)?.usingCdp) this.positioned.set(page, mouse);
       },
       wheel: async (dx: number, dy: number) => {
         const level = this.levelFor(page, true);
-        if (level === "off") return await mouse.wheel(dx, dy);
-        const player = this.player(page);
+        const last = this.positioned.get(page);
+        if (level === "off") {
+          const point = this.pointers.get(page);
+          if (last && last !== mouse && point) await mouse.move(point.x, point.y);
+          return await mouse.wheel(dx, dy);
+        }
+        const player = last ?? this.player(page);
         if (level !== "full") return await player.wheel(dx, dy);
         const start = this.now();
         let at = 0;
