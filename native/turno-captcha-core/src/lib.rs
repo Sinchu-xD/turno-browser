@@ -17,6 +17,7 @@
 
 pub mod detect;
 pub mod geometry;
+pub mod image;
 pub mod plan;
 pub mod rng;
 pub mod signals;

@@ -369,6 +369,12 @@ pub fn turnstile_parts(
         .collect()
 }
 
+/// The CSS px a slider's drag covers: best minus start, scaled; `null` when there is no drag.
+#[napi(js_name = "slideAnswer")]
+pub fn slide_answer(best_x_px: u32, start_x_px: u32, css_per_px: f64) -> Option<f64> {
+    turno_captcha_core::image::slide_answer(best_x_px, start_x_px, css_per_px)
+}
+
 /// The persona of a seed, as the twin draws it: speed (three decimals), key pace and bend.
 #[napi(js_name = "personaFor")]
 pub fn persona_for(seed: u32) -> Persona {

@@ -24,6 +24,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KINDS, type WidgetKind, scanHtml as twinScanHtml } from "./captcha-core/detect.js";
 import { type PlanRow, nextSeed, planHold, snappedDrag } from "./captcha-core/plan.js";
+import { slideDistance } from "./captcha-core/image.js";
 import { recaptchaParts, turnstileParts } from "./captcha-core/token.js";
 import { type Persona, type Point, Rng, clickTiming, keyDelays, planMove } from "./humanize.js";
 
@@ -87,6 +88,7 @@ interface Addon {
   keyDelays(seed: number, text: string, level: string, personaSeed: number, pace: number): Float64Array;
   recaptchaParts(token: string, rresp: string): string[];
   turnstileParts(token: string, sitekey: string | null, action: string | null): string[];
+  slideAnswer(bestXpx: number, startXpx: number, cssPerPx: number): number | null;
 }
 
 type PlannerName = "move" | "drag" | "hold" | "along";
@@ -245,6 +247,25 @@ function tokenFields(
     }
   }
   return twin();
+}
+
+/**
+ * The CSS px a slider's drag has to cover, from the x the piece has to reach and where it starts:
+ * the same arithmetic in the addon and in the twin, `undefined` when the piece starts past its
+ * answer or the scale is not a positive number.
+ */
+export function slideAnswer(bestXpx: number, startXpx: number, cssPerPx: number): number | undefined {
+  const now = current();
+  if (now.kind === "native") {
+    try {
+      const answer = now.addon.slideAnswer(bestXpx, startXpx, cssPerPx);
+      if (answer !== null && !Number.isFinite(answer)) throw new Error("NATIVE_OUTPUT");
+      return answer === null ? undefined : answer;
+    } catch (err) {
+      fail(err);
+    }
+  }
+  return slideDistance(bestXpx, startXpx, cssPerPx);
 }
 
 /** The parts a reCAPTCHA solution fills: its token and the `rresp` answer. */
