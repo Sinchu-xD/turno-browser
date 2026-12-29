@@ -9,6 +9,7 @@ import { type BrowserChoice, browserProblem } from "./browsers.js";
 import { HUMANIZE_LEVELS, type HumanizeSettings } from "./humanize.js";
 import { type ProxySettings, type UserAgentMode, networkEngineClash, networkProblems } from "./network.js";
 import { type IdentityPolicy, policyProblems } from "./policy.js";
+import { cdpEnabled } from "./cdp-gate.js";
 import { type PaceSettings, paceProblems } from "./pace.js";
 import { PALETTE_NAMES, PRESENCE_LEVELS, type PaletteName, type PresenceLevel, isPaletteName } from "./presence.js";
 import { extensionProblems, extensionsEngineClash } from "./extensions.js";
@@ -135,6 +136,10 @@ import { parseDuration, parseSize } from "./units.js";
  */
 export const IDENTITY_FORMAT_VERSION = 20;
 
+export function identityFormatVersion(env: NodeJS.ProcessEnv): number {
+  return cdpEnabled(env) ? 21 : IDENTITY_FORMAT_VERSION;
+}
+
 /** The keys format 2 added. */
 const FORMAT_2_KEYS = ["tabs", "backgroundThrottling", "settle", "block", "cache"] as const;
 
@@ -212,6 +217,7 @@ const FORMAT_18_KEYS = ["extensions", "geolocation"] as const;
 const FORMAT_19_KEYS = ["presence", "color"] as const;
 /** The keys format 20 added: the window color (`window-color.ts`). */
 const FORMAT_20_KEYS = ["windowColor"] as const;
+const FORMAT_21_KEYS = ["cdp"] as const;
 
 /** The values of `componentUpdates` (`network.ts`). */
 const COMPONENT_UPDATE_MODES = ["proxy", "off"] as const;
@@ -383,9 +389,16 @@ export interface IdentitySettings {
   geolocation?: Geolocation;
   /** The identity's color on its Chrome window (`window-color.ts`); off by default. */
   windowColor?: boolean;
+  cdp?: CdpConsent | false;
   /** ISO dates. */
   created: string;
   updated: string;
+}
+
+export interface CdpConsent {
+  allow: string;
+  warning: number;
+  named: { vaultSites: number; passkeys: number; policy: boolean };
 }
 
 /** A change to identity.json: a value sets the key, `null` removes it. */
@@ -414,7 +427,8 @@ export type SettingsPatch = {
     | (typeof FORMAT_17_KEYS)[number]
     | (typeof FORMAT_18_KEYS)[number]
     | (typeof FORMAT_19_KEYS)[number]
-    | (typeof FORMAT_20_KEYS)[number]]?: IdentitySettings[K] | null;
+    | (typeof FORMAT_20_KEYS)[number]
+    | (typeof FORMAT_21_KEYS)[number]]?: IdentitySettings[K] | null;
 };
 
 const KEYS = new Set([
@@ -443,6 +457,7 @@ const KEYS = new Set([
   ...FORMAT_18_KEYS,
   ...FORMAT_19_KEYS,
   ...FORMAT_20_KEYS,
+  ...FORMAT_21_KEYS,
   "created",
   "updated",
 ]);
@@ -481,7 +496,7 @@ function unknownKeys(v: Record<string, unknown>, allowed: string[], prefix: stri
 }
 
 /** Problems with the format 2 keys, in key order. */
-function browserProblems(v: Record<string, unknown>, out: string[], enabling: SettingsPatch): void {
+function browserProblems(v: Record<string, unknown>, out: string[], enabling: SettingsPatch, cdp: boolean): void {
   if (v.tabs !== undefined) {
     const t = v.tabs;
     if (!isObject(t)) out.push("tabs must be an object with max, popups, park or close");
@@ -583,7 +598,7 @@ function browserProblems(v: Record<string, unknown>, out: string[], enabling: Se
     consent: enabling.consent ?? undefined,
     extensions: enabling.extensions ?? undefined,
   };
-  policyProblems(v.policy, engineOf(v), { ...v, ...turningOn }, out);
+  policyProblems(v.policy, engineOf(v), { ...v, ...turningOn }, out, cdp);
   if (v.cache !== undefined && v.cache !== false) {
     const c = v.cache;
     if (!isObject(c)) out.push('cache must be an object, like {} or { "maxSize": "100MB" }, or false');
@@ -786,15 +801,15 @@ function canonicalLocale(tag: string): string | undefined {
 const isoDate = (v: unknown) => typeof v === "string" && !Number.isNaN(Date.parse(v)) && /^\d{4}-\d{2}-\d{2}T/.test(v);
 
 /** Everything wrong with a parsed identity.json, in key order; empty when it is valid. */
-function problemsOf(raw: unknown, enabling: SettingsPatch = {}): string[] {
+function problemsOf(raw: unknown, enabling: SettingsPatch, env: NodeJS.ProcessEnv): string[] {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return ["must be a JSON object"];
   const v = raw as Record<string, unknown>;
   const out: string[] = [];
   if (v.version !== undefined && (typeof v.version !== "number" || !Number.isInteger(v.version) || v.version < 1))
     out.push("version must be a positive integer");
-  else if (typeof v.version === "number" && v.version > IDENTITY_FORMAT_VERSION) {
+  else if (typeof v.version === "number" && v.version > identityFormatVersion(env)) {
     return [
-      `is format ${v.version}, from a newer turno-browser (this one reads up to ${IDENTITY_FORMAT_VERSION}); update turno-browser`,
+      `is format ${v.version}, from a newer turno-browser (this one reads up to ${identityFormatVersion(env)}); update turno-browser`,
     ];
   }
   if (v.timezone !== undefined) {
@@ -830,10 +845,24 @@ function problemsOf(raw: unknown, enabling: SettingsPatch = {}): string[] {
         if (!["url", "text", "selector"].includes(k)) out.push(`unknown key "health.${k}"`);
     }
   }
-  browserProblems(v, out, enabling);
+  const cdp = cdpEnabled(env);
+  browserProblems(v, out, enabling, cdp);
+  if (cdp && v.cdp !== undefined && v.cdp !== false) {
+    const r = v.cdp;
+    if (
+      !isObject(r) ||
+      !isoDate(r.allow) ||
+      !Number.isSafeInteger(r.warning) ||
+      !isObject(r.named) ||
+      !Number.isSafeInteger(r.named.vaultSites) ||
+      !Number.isSafeInteger(r.named.passkeys) ||
+      typeof r.named.policy !== "boolean"
+    )
+      out.push("cdp must be false or a CDP consent record");
+  }
   if (!isoDate(v.created)) out.push("created must be an ISO date");
   if (!isoDate(v.updated)) out.push("updated must be an ISO date");
-  for (const k of Object.keys(v)) if (!KEYS.has(k)) out.push(`unknown key "${k}"`);
+  for (const k of Object.keys(v)) if (!KEYS.has(k) || (k === "cdp" && !cdp)) out.push(`unknown key "${k}"`);
   return out;
 }
 
@@ -861,7 +890,7 @@ export function checkIdentitySettings(id: string, env: NodeJS.ProcessEnv = proce
   } catch {
     return { path, problems: ["is not valid JSON"] };
   }
-  const problems = problemsOf(raw);
+  const problems = problemsOf(raw, {}, env);
   return problems.length ? { path, problems } : { path, settings: raw as IdentitySettings, problems };
 }
 
@@ -887,8 +916,8 @@ export function writeIdentitySettings(
 ): IdentitySettings {
   const path = identitySettingsPath(id, env);
   const current = existsSync(path) ? readIdentitySettings(id, env) : undefined;
-  const next = patched(current, patch, now);
-  const problems = problemsOf(next, patch);
+  const next = patched(current, patch, now, env);
+  const problems = problemsOf(next, patch, env);
   if (problems.length) throw new IdentityError(`identity "${id}": ${problems.join("; ")}`);
   // Stable key order, whatever order the patch came in.
   const ordered = Object.fromEntries(
@@ -902,12 +931,21 @@ export function writeIdentitySettings(
 }
 
 /** Why `patch` on top of `current` would not be a valid identity.json; empty when it would be. Writes nothing. */
-export function patchProblems(current: IdentitySettings | undefined, patch: SettingsPatch): string[] {
-  return problemsOf(patched(current, patch, new Date()), patch);
+export function patchProblems(
+  current: IdentitySettings | undefined,
+  patch: SettingsPatch,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  return problemsOf(patched(current, patch, new Date(), env), patch, env);
 }
 
 /** `current` with `patch` applied, in the format version its keys need, and canonical tags. */
-function patched(current: IdentitySettings | undefined, patch: SettingsPatch, now: Date): Record<string, unknown> {
+function patched(
+  current: IdentitySettings | undefined,
+  patch: SettingsPatch,
+  now: Date,
+  env: NodeJS.ProcessEnv,
+): Record<string, unknown> {
   const stamp = now.toISOString();
   const next: Record<string, unknown> = { ...current, created: current?.created ?? stamp, updated: stamp };
   for (const [key, value] of Object.entries(patch)) {
@@ -943,6 +981,8 @@ function patched(current: IdentitySettings | undefined, patch: SettingsPatch, no
     next.version = 18;
   if (FORMAT_19_KEYS.some((k) => next[k] !== undefined)) next.version = 19;
   if (FORMAT_20_KEYS.some((k) => next[k] !== undefined)) next.version = 20;
+  if (cdpEnabled(env) && (next.cdp !== undefined || (Array.isArray(disabled) && disabled.includes("cdp"))))
+    next.version = 21;
   if (typeof next.locale === "string") next.locale = canonicalLocale(next.locale) ?? next.locale;
   if (Array.isArray(next.languages)) next.languages = (next.languages as string[]).map((l) => canonicalLocale(l) ?? l);
   if (typeof next.region === "string" && /^[a-z]{2}$/i.test(next.region)) next.region = next.region.toUpperCase();

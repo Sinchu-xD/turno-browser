@@ -82,9 +82,11 @@ export function renderHelp(io: Io, cli: BrowserCli, compact = false): string[] {
   const left = Math.max(...SECTIONS.flatMap((x) => x.commands.map((n) => n.length)));
   for (const section of SECTIONS) {
     out.push("", s.header(section.title));
+    const commands =
+      section.title === "From the shell" && cli.subs.cdp ? [...section.commands, "cdp"] : section.commands;
     out.push(
       columns(
-        section.commands.map((n) => [n, cli.subs[n]?.summary ?? ""] as const),
+        commands.map((n) => [n, cli.subs[n]?.summary ?? ""] as const),
         2,
         32,
         left,
@@ -227,11 +229,11 @@ function cliDeps(): Omit<CliDeps, "api"> {
 }
 
 /** Every command, with the `api` they call: loaded when a command other than `do` and `--version` runs. */
-async function loadCli(): Promise<BrowserCli> {
+async function loadCli(env: NodeJS.ProcessEnv): Promise<BrowserCli> {
   const { api } = await import("../api.js");
   const { browserCli } = await import("./commands.js");
   const { standaloneHost } = await import("./context.js");
-  return browserCli(standaloneHost(), { api, ...cliDeps() });
+  return browserCli(standaloneHost(), { api, ...cliDeps() }, env);
 }
 
 export async function main(args: string[], io: Io = defaultIo()): Promise<number> {
@@ -281,10 +283,12 @@ export async function main(args: string[], io: Io = defaultIo()): Promise<number
       io.out(script.trimEnd());
       return Exit.ok;
     }
+    const cdpCommand = head === "cdp" && (await import("../cdp-gate.js")).cdpEnabled(io.env);
     // `<id> <action>`, the short form of `do <id> <action>`: the table's own test (`help` is handled below).
     if (
       head !== undefined &&
       head !== "help" &&
+      !cdpCommand &&
       tail[0] !== undefined &&
       !SUBCOMMANDS.includes(head) &&
       isValidIdentityId(head)
@@ -292,7 +296,7 @@ export async function main(args: string[], io: Io = defaultIo()): Promise<number
       const entry = await import("./do-entry.js");
       if (entry.isDoAction(tail[0])) return await entry.runShortDo(picked.argv, io, cliDeps());
     }
-    const cli = await loadCli();
+    const cli = await loadCli(io.env);
     if (head === undefined || head === "-h" || head === "--help" || (head === "help" && !tail.length)) {
       for (const l of renderHelp(io, cli, compact)) io.out(l);
       return Exit.ok;

@@ -54,6 +54,7 @@ const POLICY_FEATURES = {
   passkey: { tools: ["browser_passkey_register"] },
   /** Attach mode: the user's own Chrome. */
   attach: { tools: [], setting: "attach" },
+  cdp: { tools: [] },
   /** Scripts in the page, in its isolated context and in its own. */
   evaluate: { tools: ["browser_evaluate", "browser_evaluate_page"] },
   /** Code in the server process; off under any policy. */
@@ -89,7 +90,7 @@ const POLICY_FEATURES = {
 export type PolicyFeature = keyof typeof POLICY_FEATURES;
 
 /** The features in `POLICY_FEATURES` order: the one order for errors, `set --help` and the docs. */
-export const FEATURE_NAMES = Object.keys(POLICY_FEATURES) as PolicyFeature[];
+export const FEATURE_NAMES = (Object.keys(POLICY_FEATURES) as PolicyFeature[]).filter((feature) => feature !== "cdp");
 
 export interface IdentityPolicy {
   /** Host patterns: `example.com`, `*.example.com` (subdomains only), `localhost:*`, `host:8443`. */
@@ -251,7 +252,13 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
  * disabled feature needs is refused while the policy names it, and the domain check does not go
  * with attach mode (the user's own tabs) or read mode.
  */
-export function policyProblems(p: unknown, engine: string, settings: Record<string, unknown>, out: string[]): void {
+export function policyProblems(
+  p: unknown,
+  engine: string,
+  settings: Record<string, unknown>,
+  out: string[],
+  cdp = false,
+): void {
   if (p === undefined) return;
   if (!isObject(p)) {
     out.push('policy must be an object, like { "allowedDomains": ["example.com"], "disabled": ["captcha"] }');
@@ -283,7 +290,7 @@ export function policyProblems(p: unknown, engine: string, settings: Record<stri
     if (!Array.isArray(p.disabled)) out.push(`policy.disabled must be a list of ${FEATURE_NAMES.join(", ")}`);
     else
       for (const f of p.disabled) {
-        if (!(FEATURE_NAMES as unknown[]).includes(f)) {
+        if (!(cdp && f === "cdp") && !(FEATURE_NAMES as unknown[]).includes(f)) {
           out.push(`policy.disabled: unknown feature "${String(f)}" (one of ${FEATURE_NAMES.join(", ")})`);
           continue;
         }
