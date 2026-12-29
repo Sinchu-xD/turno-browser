@@ -551,6 +551,7 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
       }
       vi.useRealTimers();
       await expect.poll(() => a.requests().at(-1).op).toBe("releaseAll");
+      await input.play(async () => {}); // Wait for the helper reply before acting outside the queue.
       const reason = why === "session" ? /button was released.*session/ : /button was released.*10 minutes/;
       await expect(view.mouse.move(520, 315)).rejects.toThrow(reason);
       await expect(view.mouse.up()).rejects.toThrow(reason);

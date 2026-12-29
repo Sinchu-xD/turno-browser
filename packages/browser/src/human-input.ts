@@ -77,6 +77,8 @@ export const HUMANIZED_TOOLS: ReadonlySet<string> = new Set([
  * humanize; the wait only runs out when the element is missing, so a longer one costs little.
  */
 const PREPARE_TIMEOUT_MS = 3000;
+const DRAG_IDLE_MS = 10 * 60_000;
+const MIN_DISPLAY_WAIT_MS = 30_000;
 
 /**
  * What a humanized action keeps of its call's timeout for Playwright's own action (its checks and
@@ -373,6 +375,16 @@ export class HumanInput {
   private readonly makePlayer: (page: Page) => InputPlayer;
   private readonly positioned = new WeakMap<Page, Pick<Page["mouse"], "move" | "down" | "up">>();
   private readonly dragging = new WeakSet<Page>();
+  private readonly released = new WeakMap<Page, { reason: string; move: boolean; up: boolean }>();
+
+  private checkReleased(page: Page, step: "move" | "up") {
+    const release = this.released.get(page);
+    if (!release?.[step]) return;
+    release[step] = false;
+    if (!release.move && !release.up) this.released.delete(page);
+    throw new InputError("INPUT_REFUSED", `The mouse button was released ${release.reason}. Start a new drag.`);
+  }
+
   private readonly session?: () => string | undefined;
   private readonly openDrags = new Map<Page, { session: string | undefined; timer: ReturnType<typeof setTimeout> }>();
 
@@ -389,19 +401,20 @@ export class HumanInput {
     const previous = this.openDrags.get(page);
     clearTimeout(previous?.timer);
     const timer = setTimeout(() => {
-      if (this.openDrags.get(page)?.timer === timer) void this.releaseDrag(page);
-    }, this.actionTimeout);
+      if (this.openDrags.get(page)?.timer === timer) void this.releaseDrag(page, "after 10 minutes of inactivity");
+    }, DRAG_IDLE_MS);
     timer.unref();
     this.openDrags.set(page, { session: previous?.session ?? this.session?.(), timer });
   }
 
-  private async releaseDrag(page: Page) {
+  private async releaseDrag(page: Page, reason: string) {
     const drag = this.openDrags.get(page);
     try {
       await this.play(async () => {
         // A queued cleanup must never release a newer drag.
         if (!drag || this.openDrags.get(page) !== drag) return;
         this.clearDrag(page);
+        this.released.set(page, { reason, move: true, up: true });
         await this.players.get(page)?.releaseDrag?.();
       });
     } catch {
@@ -413,7 +426,7 @@ export class HumanInput {
   endSession(session: string): Promise<void> | undefined {
     // Only one page can hold the display's buttons.
     for (const [page, drag] of this.openDrags) {
-      if (drag.session === session) return this.releaseDrag(page);
+      if (drag.session === session) return this.releaseDrag(page, "when its session ended");
     }
     return undefined;
   }
@@ -464,7 +477,7 @@ export class HumanInput {
           cleanup();
           reject(signal?.reason ?? new InputError("INPUT_BUSY", "Timed out waiting for this display"));
         };
-        const timer = setTimeout(cancel, timeout > 0 ? timeout : this.actionTimeout);
+        const timer = setTimeout(cancel, Math.max(MIN_DISPLAY_WAIT_MS, this.actionTimeout, timeout));
         signal?.addEventListener("abort", cancel, { once: true });
         this.waiting.add(ready);
       });
@@ -1093,11 +1106,15 @@ export class HumanInput {
             down: async (options?: Parameters<InputPlayer["down"]>[0]) => {
               const transport = buttons();
               await transport.down(options);
-              this.positioned.set(page, displayAction.getStore()?.cdp ? mouse : transport);
+              this.released.delete(page);
+              // A first down with no page point uses Playwright's own pointer.
+              const cdp = displayAction.getStore()?.cdp || this.players.get(page)?.dragging === false;
+              this.positioned.set(page, cdp ? mouse : transport);
               this.dragging.add(page);
               this.watchDrag(page);
             },
             up: async (options?: Parameters<InputPlayer["up"]>[0]) => {
+              this.checkReleased(page, "up");
               const transport = buttons();
               await transport.up(options);
               if (this.players.get(page)?.dragging) this.watchDrag(page);
@@ -1107,6 +1124,7 @@ export class HumanInput {
       move: async (x: number, y: number, options?: { steps?: number }) => {
         const l = this.levelFor(page, true);
         if (this.makePlayer === playwrightPlayer && l === "off") return await mouse.move(x, y, options);
+        this.checkReleased(page, "move");
         // A drag can span several calls, each with a different level override.
         const held = this.dragging.has(page) ? buttons() : undefined;
         try {
