@@ -52,6 +52,9 @@ import type { CliNames, Ctx } from "./context.js";
 import { proxyLine } from "./proxy-line.js";
 import { describeGeolocation, parseGeolocation } from "../geolocation.js";
 import { windowColorCaveats, windowColorOf } from "../window-color.js";
+import { egressProblems } from "../exits.js";
+import { networkEngineClash } from "../network.js";
+import { shapeProfileProblem } from "../shapes.js";
 import { inAgentSession } from "./vault-export.js";
 import {
   MAX_EXTENSIONS,
@@ -1107,9 +1110,27 @@ export function show(c: Ctx, id: string, args: string[], io: Io): number {
   for (const line of defaultLines(effective, undefined, settings?.consent ? [...SAID_APART, "consent"] : SAID_APART))
     io.out(compact ? wrap(personOnly(line, id), 72).join("\n") : `${indent}${personOnly(line, id)}`);
   if (!settings?.windowColor) io.out(`${indent}${personOnly("window color: off (default)", id)}`);
-  const proxy = proxyInUse(settings, effective, io.env);
+  const proxy = proxyInUse(settings, effective, io.env, undefined, id);
+  // An `egress` rotation is shown as itself: the rotation, its rows and the exit the last launch used.
+  if (proxy?.egress)
+    io.out(
+      `${indent}${personOnly(
+        `egress: ${proxy.egress.rotation} over ${proxy.egress.rows.join(", ")}${proxy.egress.lastUsed ? `; last used ${proxy.egress.lastUsed}` : ""}`,
+        id,
+      )}`,
+    );
+  // The shape profile is a decision at launch too, and the file it reads changes the next start.
+  if (settings?.shape) io.out(`${indent}${personOnly(`shape: ${settings.shape.profile} (read at every start)`, id)}`);
   for (const problem of exitProblems(id, settings, effective, proxy?.server, io.env)) io.out(s.note("warn", problem));
   for (const problem of problems) io.out(s.note("err", `identity.json ${problem}`));
+  // A setting this identity's engine will not run stops every launch. The file still opens, so
+  // say it here, before the person starts a browser: something written by an older build, or a key
+  // added to the file by hand.
+  if (!problems.length) {
+    const engine = settings?.attach !== undefined ? "attach" : String(settings?.engine ?? "chrome");
+    const clash = networkEngineClash(engine, settings ?? {});
+    if (clash) io.out(s.note("warn", `${clash}. The browser will not start until it is removed`));
+  }
   if (health?.status === "needs_auth") io.out(s.note("info", `sign in again: ${c.names.browser} login ${id}`));
   return Exit.ok;
 }
@@ -1126,6 +1147,9 @@ const SET_FLAGS: FlagSpec = {
   geolocation: { type: "string" },
   // The window color (format 20): only `set` takes it, from the person's own terminal.
   "window-color": { type: "string" },
+  // Exits and the shape (format 21): the person's, from their own terminal (exits.ts, shapes.ts).
+  egress: { type: "string", multiple: true },
+  shape: { type: "string" },
   force: { type: "boolean" },
   "dry-run": { type: "boolean" },
   ...JSON_FLAG,
@@ -1140,7 +1164,7 @@ export const SET_SYNOPSIS =
   "[--act] [--act-sampling true|false] [--act-provider chat-completions] [--act-endpoint <url>] [--act-model <name>] [--act-key keychain:<item>] [--act-max-steps <n>] [--act-max-tokens <n>] [--act-timeout <duration>] [--no-act] " +
   "[--captcha-provider task-api] [--captcha-endpoint <url>] [--captcha-key keychain:<item>] [--captcha-timeout <duration>] [--no-captcha] [--live true|false|auto] [--live-wait <duration>] [--no-live] " +
   "[--user-agent coherent|auto|off] [--proxy [<scheme>://]<user>@<host>:<port>|-] [--proxy-server <url>|off] [--proxy-username <name|keychain:item>] [--proxy-password keychain:<item>] [--no-proxy] [--component-updates proxy|off] " +
-  "[--policy-file <file>] [--allowed-domains <host,...>] [--disable <feature,...>] [--auto-submit true|false] [--no-policy] [--consent full|off] [--geolocation <lat>,<lon>[,<m>]|exit|none] [--window-color on|off] [--type-codes] [--no-type-codes] [--extension <folder>]... [--no-extension <folder>]... [--no-extensions] [--browser chrome|edge|brave|chromium|chrome-for-testing|<path>] [--pace <host/path>=<n>/<window>]... [--pace-default <interval>~<jitter>%] [--no-pace] [--force] [--dry-run] [--json]";
+  "[--policy-file <file>] [--allowed-domains <host,...>] [--disable <feature,...>] [--auto-submit true|false] [--no-policy] [--consent full|off] [--geolocation <lat>,<lon>[,<m>]|exit|none] [--window-color on|off] [--egress rotation=<r>|row=<name>|no-row=<name>|sticky-ttl=<duration>|roles=<a,b>]... [--shape <profile|off>] [--type-codes] [--no-type-codes] [--extension <folder>]... [--no-extension <folder>]... [--no-extensions] [--browser chrome|edge|brave|chromium|chrome-for-testing|<path>] [--pace <host/path>=<n>/<window>]... [--pace-default <interval>~<jitter>%] [--no-pace] [--force] [--dry-run] [--json]";
 
 /** `--disable`'s help, from the policy's own list so it cannot drift: 61 columns after the flag column. */
 const DISABLE_HELP = wrap(`features that do not exist for it: ${FEATURE_NAMES.join(", ")}`, 61).join(
@@ -1501,6 +1525,14 @@ export function optInNotes(c: Ctx, id: string, patch: SettingsPatch): string[] {
     notes.push(
       `engine camoufox: a Firefox build that reports values other than the computer's own is something sites look for, the Chrome profile's sign-ins do not carry over, and it needs Camoufox and playwright-core (${c.names.browser} doctor). ${own}`,
     );
+  if (patch.egress !== undefined && patch.egress !== null)
+    notes.push(
+      `egress ${patch.egress.rotation}: this identity's exit changes on each new start, including the ${c.names.browser} do calls an agent makes, so a sign-in or a session in progress may move to another exit. ${own}`,
+    );
+  if (patch.shape !== undefined && patch.shape !== null)
+    notes.push(
+      `shape ${patch.shape.profile}: every start presents the browser shape in that file, and editing it changes the next start. ${own}`,
+    );
   return notes;
 }
 
@@ -1568,6 +1600,60 @@ function extensionsPatch(
   return next.length ? next : null;
 }
 
+/**
+ * `--egress rotation=… --egress row=… --egress sticky-ttl=… --egress roles=…`: the rotation knobs,
+ * merged over the current ones. Only the person sets it, from their own terminal: it picks the
+ * network an identity's traffic leaves through. Returns a problem to fail with, or undefined.
+ */
+function egressPatch(
+  p: Parsed,
+  current: IdentitySettings | undefined,
+  env: NodeJS.ProcessEnv,
+  patch: SettingsPatch,
+): string | undefined {
+  const given = (p.values.egress as string[] | undefined) ?? [];
+  if (given.length === 0) return undefined;
+  if (inAgentSession(env))
+    return "--egress is set only in your own terminal, not in an agent session: it picks the network the identity leaves through";
+  if (given.length === 1 && given[0] === "off") {
+    patch.egress = null;
+    return undefined;
+  }
+  const next: Record<string, unknown> = { ...(current?.egress ?? {}) };
+  for (const part of given) {
+    const [key, ...rest] = part.split("=");
+    const value = rest.join("=").trim();
+    if (!key || !value) return `--egress takes key=value, not "${part}"`;
+    switch (key) {
+      case "rotation":
+        next.rotation = value;
+        break;
+      case "row":
+        next.rows = [...new Set([...((next.rows as string[] | undefined) ?? []), value])];
+        break;
+      case "no-row":
+        next.rows = ((next.rows as string[] | undefined) ?? []).filter((r) => r !== value);
+        break;
+      case "sticky-ttl":
+        next.stickyTtl = value;
+        break;
+      case "roles":
+        next.roles = value
+          .split(",")
+          .map((r) => r.trim())
+          .filter(Boolean);
+        break;
+      default:
+        return `--egress key "${key}" is not one of rotation, row, no-row, sticky-ttl, roles`;
+    }
+  }
+  const problems: string[] = [];
+  egressProblems(next, problems);
+  if (problems.length) return problems.join("; ");
+  patch.egress = next as unknown as SettingsPatch["egress"];
+  return undefined;
+}
+
 export async function set(c: Ctx, id: string, args: string[], io: Io): Promise<number> {
   const m = c.api;
   const requestedCdp = hasCdpSetting(args);
@@ -1606,9 +1692,22 @@ export async function set(c: Ctx, id: string, args: string[], io: Io): Promise<n
   if (windowColor === "on" && inAgentSession(io.env))
     return fail("--window-color on is set only in your own terminal, not in an agent session");
   if (windowColor !== undefined) patch.windowColor = windowColor === "on" ? true : null;
+  const egressProblem = egressPatch(p, current, io.env, patch);
+  if (egressProblem) return fail(egressProblem);
+  const shape = str(p, "shape")?.trim();
+  if (shape !== undefined) {
+    if (inAgentSession(io.env))
+      return fail("--shape is set only in your own terminal: it decides how a site sees the identity");
+    if (shape.toLowerCase() === "off") patch.shape = null;
+    else {
+      const problem = shapeProfileProblem(shape, io.env);
+      if (problem) return fail(problem);
+      patch.shape = { profile: shape };
+    }
+  }
   if (!hasSettings(patch))
     return fail(
-      `nothing to set: pass ${[...SETTINGS_FLAG_NAMES, "--window-color"].join(", ")} (an empty value removes one)`,
+      `nothing to set: pass ${[...SETTINGS_FLAG_NAMES, "--window-color", "--egress", "--shape"].join(", ")} (an empty value removes one)`,
     );
   const switched = patch.browser !== undefined ? browserSwitch(c, id, current, patch, bool(p, "force"), io) : undefined;
   const dryRun = bool(p, "dry-run");

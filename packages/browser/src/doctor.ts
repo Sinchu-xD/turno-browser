@@ -90,6 +90,7 @@ import { DRIVER_PATCHES } from "./driver-patches/index.js";
 import { driverPatchOutcomes, serverDriverPatches, unavailableReason } from "./driver-patches/report.js";
 import { changeWaitsSetting } from "./step-wait.js";
 import { captureCoverSetting, strictCapturesSetting } from "./capture-mask.js";
+import { networkEngineClash } from "./network.js";
 
 /**
  * `turno browser doctor`: what a browser identity needs to work, one check per row,
@@ -875,6 +876,23 @@ function identityChecks(
     const proxy = proxyInUse(settings, effective, env);
     for (const { text, set } of exitFindings(id, settings, effective, proxy?.server, env))
       add({ level: "warn", text, ...(set ? { fix: `turno identity set browser:${id} ${set}` } : {}) });
+    // A setting this identity's engine will not run stops every launch: said here, as show says it.
+    const clash = networkEngineClash(
+      settings?.attach !== undefined ? "attach" : String(settings?.engine ?? "chrome"),
+      settings ?? {},
+    );
+    if (clash)
+      add({
+        level: "warn",
+        text: `a setting does not go with this identity's engine: ${clash}. The browser will not start until it is removed`,
+      });
+    // The opt-ins that decide where a launch goes and how it looks, listed as show lists them.
+    if (settings?.egress)
+      add({
+        level: "info",
+        text: `egress ${settings.egress.rotation} over ${settings.egress.rows.join(", ")}: the exit changes on each new start, including the do calls an agent makes`,
+      });
+    if (settings?.shape) add({ level: "info", text: `shape ${settings.shape.profile}: read at every start` });
     const decided = defaultLines(effective, "auto", SAID_APART);
     if (decided.length)
       add({

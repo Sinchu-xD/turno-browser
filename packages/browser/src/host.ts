@@ -46,6 +46,7 @@ import {
   readModeHumanizeNote,
 } from "./engine.js";
 import { WEBKIT_LIVE, WEBKIT_PANEL, webkitRefusal } from "./engine-webkit.js";
+import { launchKindOf } from "./exits.js";
 import { TabGovernor, type TabView } from "./governor.js";
 import {
   type HealthContext,
@@ -1532,6 +1533,8 @@ class SessionBackend extends EventEmitter implements ServerBackend {
         tuning,
         // Proxy credentials read at launch leave no tool result or saved trace unredacted.
         secret: (value, label) => this.host.redactor.add(value, label),
+        // The relay (`turno-browser do`) is a new start and takes the next exit; an agent's server keeps its own.
+        launchKind: launchKindOf(clientInfo.clientName),
         ...(identity ? { identity } : {}),
       });
       // A browser turno did not launch (attach mode) holds no slot; its own does until it closes.
@@ -1578,10 +1581,15 @@ class SessionBackend extends EventEmitter implements ServerBackend {
             watched: () => budgetWatched(identity.id, identity.env, settings?.health),
           }
         : {};
+      // A shape profile may set humanize: the level the launch ran with wins over the host's copy.
+      const humanTuning =
+        launched.humanizeLevel !== undefined && launched.humanizeLevel !== tuning.humanize.level
+          ? { ...tuning.humanize, level: launched.humanizeLevel as typeof tuning.humanize.level }
+          : tuning.humanize;
       const input =
-        tuning.humanize.level === "off" || launched.engine === "lightpanda"
+        humanTuning.level === "off" || launched.engine === "lightpanda"
           ? undefined
-          : new HumanInput(tuning.humanize, humanOptions);
+          : new HumanInput(humanTuning, humanOptions);
       // With humanize off too, a click lands inside its element rather than on its exact center,
       // at no cost (`HumanInput.offCenter`); read mode lays out no page to aim in. It also takes
       // the level a call asks for, so it gets the identity's persona and sites too.
@@ -3001,6 +3009,17 @@ class SessionBackend extends EventEmitter implements ServerBackend {
     const json = !!(args._meta as { json?: boolean } | undefined)?.json;
     const page = await this.currentPageOf(session ?? DIRECT_SESSION);
     if (NETWORK_TOOLS.has(name) || name === CAPTURE_TOOL) result = redactNetworkResult(result);
+    // Every request of a session leaves through the exit its launch chose: a network result names
+    // that exit, so a table of requests says which network it was on. Never its server or secret.
+    const exitName = this.launched?.exit;
+    if (NETWORK_TOOLS.has(name) && exitName)
+      result = withTrailer(
+        result,
+        "Exit",
+        `this session's requests leave through the exit "${exitName}"`,
+        "exit",
+        json,
+      );
     if (!page) return result;
     if ((this.fieldsRead.get(page) ?? -1) < started) await this.readFields(page);
     const check = this.challenges.get(page);
