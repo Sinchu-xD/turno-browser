@@ -78,8 +78,10 @@ class Exited extends InputError {
   }
 }
 
+const PERSON_TOOK_OVER = "when a person took over";
+
 /** One request at a time. Unsolicited notifications have no request id. */
-function connect(path: string, display: Display, dragEnded: (reason?: string) => void) {
+function connect(path: string, display: Display, dragEnded: (reason?: string) => void, log: Options["log"]) {
   const child = spawn(path, [], {
     env: {
       PATH: process.env.PATH,
@@ -95,6 +97,8 @@ function connect(path: string, display: Display, dragEnded: (reason?: string) =>
   let stopped = false;
   let lostDrag = false;
   let killed = false;
+  let person = false;
+  let releasing: Promise<void> | undefined;
   const held = new Set<Button>();
   let posting = false;
   let pending: { resolve: (result: Record<string, unknown>) => void; reject: (e: Error) => void } | undefined;
@@ -117,7 +121,15 @@ function connect(path: string, display: Display, dragEnded: (reason?: string) =>
   lines.on("line", (line) => {
     try {
       const reply = JSON.parse(line);
-      // Double Escape releases the buttons even between requests.
+      // During a post, a stop interrupts the tool and pauses the host. Between
+      // tools the host checks activity on the next call. Release here so the
+      // person can use the mouse immediately, even if no further call arrives.
+      if (reply.event === "user-input") {
+        if (posting) person = true;
+        else if (held.size && !pending)
+          void cancelDrag(PERSON_TOOK_OVER).catch(() => log("turno-input could not release a drag on takeover"));
+      }
+      // Double Escape already releases the buttons in the helper.
       if (reply.event === "kill") {
         killed = true;
         clearHeld("after double Escape");
@@ -169,6 +181,21 @@ function connect(path: string, display: Display, dragEnded: (reason?: string) =>
     await request("releaseAll");
     clearHeld(reason);
   }
+  function cancelDrag(reason?: string): Promise<void> {
+    if (releasing) return releasing;
+    if (!held.size || stopped) return Promise.resolve();
+    releasing = release(reason)
+      .catch((error) => {
+        needsRecovery.add(display);
+        clearHeld(reason);
+        child.kill("SIGTERM");
+        throw error;
+      })
+      .finally(() => {
+        releasing = undefined;
+      });
+    return releasing;
+  }
   return {
     async hello(recoveryOnly: boolean) {
       const result = await request("hello");
@@ -187,10 +214,12 @@ function connect(path: string, display: Display, dragEnded: (reason?: string) =>
         (ms, e) => ms + (e.type === "sleep" ? e.ms : e.type === "char" ? (e.holdMs ?? 0) : 0),
         0,
       );
+      if (releasing) await releasing;
       await recover();
       check();
       posting = true;
       killed = false;
+      person = false;
       try {
         const result = await request("post", { events, waitMs: 500 }, duration + 500);
         if (killed) throw InputError.fromReply("INPUT_TAKEN_OVER");
@@ -205,6 +234,8 @@ function connect(path: string, display: Display, dragEnded: (reason?: string) =>
             else held.delete(event.button);
           }
         }
+        // A press may already have completed before the stop reached the helper.
+        if (person && held.size) throw InputError.fromReply("INPUT_TAKEN_OVER");
       } finally {
         posting = false;
       }
@@ -215,21 +246,11 @@ function connect(path: string, display: Display, dragEnded: (reason?: string) =>
     get lostDrag() {
       return lostDrag;
     },
-    async cancelDrag(reason?: string) {
-      if (!held.size || stopped) return;
-      try {
-        await release(reason);
-      } catch (error) {
-        needsRecovery.add(display);
-        clearHeld(reason);
-        child.kill("SIGTERM");
-        throw error;
-      }
-    },
+    cancelDrag,
     async close() {
       if (stopped) return;
       try {
-        await release();
+        await (releasing ?? release());
       } finally {
         child.stdin.end();
       }
@@ -397,7 +418,7 @@ export class OsPlayer implements InputPlayer {
       this.disable(`unavailable: ${helper.reason}`);
       return;
     }
-    const client = connect(helper.path, this.options.display, (reason) => this.dragEnded?.(reason));
+    const client = connect(helper.path, this.options.display, (reason) => this.dragEnded?.(reason), this.options.log);
     try {
       await client.hello(recoveryOnly);
       if (recoveryOnly) await client.close();
@@ -457,7 +478,7 @@ export class OsPlayer implements InputPlayer {
       const takenOver = e instanceof InputError && e.code === "INPUT_TAKEN_OVER";
       // A post may stop before or during playback. Confirm release in both cases.
       try {
-        if (this.dragging) await this.client?.cancelDrag(takenOver ? "when a person took over" : undefined);
+        if (this.dragging) await this.client?.cancelDrag(takenOver ? PERSON_TOOK_OVER : undefined);
       } finally {
         if (takenOver) await this.options.takenOver?.(this.page);
       }
