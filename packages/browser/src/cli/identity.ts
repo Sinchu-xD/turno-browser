@@ -51,10 +51,12 @@ import type { CliNames, Ctx } from "./context.js";
 import { proxyLine } from "./proxy-line.js";
 import { describeGeolocation, parseGeolocation } from "../geolocation.js";
 import {
+  CAPTCHA_LOCAL_DEFAULTS,
   CAPTCHA_LOCAL_KINDS,
   CAPTCHA_LOCAL_WARNINGS,
   type CaptchaLocalKind,
   type CaptchaLocalSettings,
+  captchaLocalModes,
 } from "../captcha-local.js";
 import { windowColorCaveats, windowColorOf } from "../window-color.js";
 import { inAgentSession } from "./vault-export.js";
@@ -725,6 +727,16 @@ function captchaLocalPatch(p: Parsed, patch: SettingsPatch, current?: IdentitySe
   patch.captchaLocal = group;
 }
 
+/** The `captchaLocal` switches in one line: the names that differ from their defaults. */
+function captchaLocalLine(settings: IdentitySettings | undefined): string {
+  const modes = captchaLocalModes(settings?.captchaLocal);
+  const changed = Object.entries(modes).filter(
+    ([kind, mode]) => mode !== CAPTCHA_LOCAL_DEFAULTS[kind as CaptchaLocalKind],
+  );
+  const names = changed.map(([kind, mode]) => `${kind}=${mode}`).join(", ");
+  return names === "" ? "as before (Turnstile, hCaptcha, Friendly Captcha)" : names;
+}
+
 /** How an identity's natural language actions get a model, and why, in one line. */
 function actLine(act: ActKey, env: NodeJS.ProcessEnv): string {
   const r = describeAct(act, env);
@@ -1062,6 +1074,7 @@ export function show(c: Ctx, id: string, args: string[], io: Io): number {
   if (!problems.length) {
     rows.push(["act", actLine(settings?.act as ActKey, io.env)]);
     rows.push(["captcha", captchaLine(settings?.captcha, io.env)]);
+    rows.push(["captchaLocal", captchaLocalLine(settings)]);
   }
   if (settings) {
     rows.push(["created", localTime(settings.created)]);
@@ -1400,7 +1413,15 @@ A pace for your own sessions on a site (none by default):
 }
 
 /** The flags of `set`, for completion. */
-export const SET_FLAG_NAMES = ["--dry-run", "--json", "--force", "--proxy", "--window-color", ...SETTINGS_FLAG_NAMES];
+export const SET_FLAG_NAMES = [
+  "--dry-run",
+  "--json",
+  "--force",
+  "--proxy",
+  "--window-color",
+  "--captcha-local",
+  ...SETTINGS_FLAG_NAMES,
+];
 
 /**
  * The package's own validation, run on a copy: identity.json is copied to a throwaway data
