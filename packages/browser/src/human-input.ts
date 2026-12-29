@@ -1273,21 +1273,27 @@ export class HumanInput {
         this.released.delete(page);
         const level = this.levelFor(page, true);
         const drag = this.nativeDrag(page);
-        const last = drag ?? this.positioned.get(page);
-        if (level === "off" && !drag) {
-          const point = this.pointers.get(page);
-          if (last && last !== mouse && point) await mouse.move(point.x, point.y);
-          return await mouse.wheel(dx, dy);
-        }
-        const player = last ?? this.player(page);
-        if (level !== "full") return await player.wheel(dx, dy);
-        const start = this.now();
-        let at = 0;
-        for (const step of planWheel(dx, dy, this.rng, player.wheelPixels)) {
-          at += step.wait;
-          await this.waitUntil(start, at);
-          if (drag && !drag.dragging) return this.interruptedDrag(page);
-          await player.wheel(step.dx, step.dy);
+        try {
+          const last = drag ?? this.positioned.get(page);
+          if (level === "off" && !drag) {
+            const point = this.pointers.get(page);
+            if (last && last !== mouse && point) await mouse.move(point.x, point.y);
+            return await mouse.wheel(dx, dy);
+          }
+          const player = last ?? this.player(page);
+          if (level !== "full") return await player.wheel(dx, dy);
+          const start = this.now();
+          let at = 0;
+          for (const step of planWheel(dx, dy, this.rng, player.wheelPixels)) {
+            at += step.wait;
+            await this.waitUntil(start, at);
+            if (drag && !drag.dragging) return this.interruptedDrag(page);
+            await player.wheel(step.dx, step.dy);
+          }
+        } catch (error) {
+          // A pause can fail before the next notch reaches the player.
+          if (drag?.dragging) await drag.releaseDrag?.();
+          throw error;
         }
       },
     });

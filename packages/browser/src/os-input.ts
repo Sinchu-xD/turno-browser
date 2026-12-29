@@ -431,15 +431,16 @@ export class OsPlayer implements InputPlayer {
   }
 
   private async post(events: OsEvent[], fallback: () => Promise<void>): Promise<void> {
-    this.checkInput();
-    if (this.dragging && this.usingCdp) throw new InputError("INPUT_REFUSED", "Cannot continue a native drag over CDP");
-    if (this.usingCdp) return fallback();
-    this.checkDrag();
-    // A popup can take focus between two steps. Keep the original mapping
-    // while a button is held so a probe cannot move the drag.
-    const continuing = this.dragging;
-    if (continuing) await this.focus();
     try {
+      this.checkInput();
+      if (this.dragging && this.usingCdp)
+        throw new InputError("INPUT_REFUSED", "Cannot continue a native drag over CDP");
+      if (this.usingCdp) return fallback();
+      this.checkDrag();
+      // A popup can take focus between two steps. Keep the original mapping
+      // while a button is held so a probe cannot move the drag.
+      const continuing = this.dragging;
+      if (continuing) await this.focus();
       if (!this.client) await this.open();
       if (!this.client) return fallback();
       await this.client.post(events, () => {
@@ -640,7 +641,7 @@ export class OsPlayer implements InputPlayer {
   }
 
   async click(x: number, y: number, options: Parameters<InputPlayer["click"]>[2] = {}) {
-    await this.prepare({ x, y });
+    if (!this.dragging) await this.prepare({ x, y });
     if (this.usingCdp && !this.dragging) {
       await this.cdp.click(x, y, options);
       this.pointer = { x, y };
@@ -698,7 +699,7 @@ export class OsPlayer implements InputPlayer {
     else if (key === "\n" || key === "\r") key = "Enter";
     else if (/^\p{Cc}$/u.test(key)) return this.cdp.press(key, options);
     if (!KEYS.has(key) && [...key].length !== 1) return this.cdp.press(key, options);
-    await this.focus();
+    if (!this.dragging) await this.focus();
     const events: OsEvent[] = KEYS.has(key)
       ? [{ type: "key", key, down: true }, sleep(options?.delay), { type: "key", key, down: false }]
       : [{ type: "char", ch: key, holdMs: Math.max(0, Math.round(options?.delay ?? 0)) }];
@@ -709,7 +710,7 @@ export class OsPlayer implements InputPlayer {
     // Text insertion is literal. X11 maps tabs and line breaks to focus and submit keys.
     if (this.usingCdp || /\p{Cc}/u.test(text)) return this.cdp.insertText(text);
     for (const ch of text) {
-      await this.focus();
+      if (!this.dragging) await this.focus();
       await this.post([{ type: "char", ch }], () => this.cdp.insertText(ch));
     }
   }
