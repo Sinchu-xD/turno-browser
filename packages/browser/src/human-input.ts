@@ -383,22 +383,21 @@ export class HumanInput {
     Pick<InputPlayer, "move" | "down" | "up" | "wheel" | "wheelPixels">
   >();
   private readonly dragging = new WeakSet<Page>();
-  private readonly released = new WeakMap<Page, { reason: string; move: boolean; up: boolean }>();
+  private readonly released = new WeakMap<Page, string>();
 
   private async checkReleased(page: Page, step: "move" | "up" | "down") {
     // An idle helper can exit between the tool that pressed and the next tool.
     if (this.openDrags.has(page) && !this.players.get(page)?.dragging) {
       this.clearDrag(page);
-      this.released.set(page, { reason: "when turno-input exited", move: true, up: true });
+      this.released.set(page, "when turno-input exited");
       await this.players.get(page)?.releaseDrag?.();
     }
     // A fresh press starts another drag, even if the last helper exited.
     if (step === "down") return;
-    const release = this.released.get(page);
-    if (!release?.[step]) return;
-    release[step] = false;
-    if (!release.move && !release.up) this.released.delete(page);
-    throw new InputError("INPUT_REFUSED", `The mouse button was released ${release.reason}. Start a new drag.`);
+    const reason = this.released.get(page);
+    if (!reason) return;
+    this.released.delete(page);
+    throw new InputError("INPUT_REFUSED", `The mouse button was released ${reason}. Start a new drag.`);
   }
 
   private readonly session?: () => string | undefined;
@@ -434,7 +433,7 @@ export class HumanInput {
           // A queued cleanup must never release a newer drag.
           if (!drag || this.openDrags.get(page) !== drag) return;
           this.clearDrag(page);
-          this.released.set(page, { reason, move: true, up: true });
+          this.released.set(page, reason);
           await this.players.get(page)?.releaseDrag?.();
         },
         undefined,
@@ -447,11 +446,11 @@ export class HumanInput {
   }
 
   endSession(session: string): Promise<void> | undefined {
-    // Only one page can hold the display's buttons.
+    const pending: Promise<void>[] = [];
     for (const [page, drag] of this.openDrags) {
-      if (drag.session === session) return this.releaseDrag(page, "when its session ended");
+      if (drag.session === session) pending.push(this.releaseDrag(page, "when its session ended"));
     }
-    return undefined;
+    if (pending.length) return Promise.all(pending).then(() => {});
   }
 
   handlesTool(name: string): boolean {
