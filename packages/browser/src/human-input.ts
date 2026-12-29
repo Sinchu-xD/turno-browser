@@ -652,6 +652,16 @@ export class HumanInput {
     await this.player(page).click(point.x, point.y, { delay: timing.press });
   }
 
+  private nativeDrag(page: Page) {
+    const player = this.players.get(page);
+    return player?.dragging ? player : undefined;
+  }
+
+  private checkLocatorPointer(page: Page) {
+    if (this.nativeDrag(page))
+      throw new InputError("INPUT_REFUSED", "Release the mouse button before a locator pointer action.");
+  }
+
   /** Moves the pointer along a planned path to `to`; straight there once `by` is spent. */
   async travel(
     page: Page,
@@ -672,7 +682,7 @@ export class HumanInput {
         vp = await this.viewport(page);
       } catch (error) {
         const action = displayAction.getStore();
-        if (!(error instanceof BrowserTimeout) || !action) throw error;
+        if (!(error instanceof BrowserTimeout) || !action || this.nativeDrag(page)) throw error;
         action.cdp = true;
         const player = this.player(page);
         await player.move(to.x, to.y);
@@ -710,7 +720,8 @@ export class HumanInput {
       this.pointers.set(page, { x: step.x, y: step.y });
     }
     this.pointers.set(page, to);
-    if (this.makePlayer !== playwrightPlayer) this.positioned.set(page, player.usingCdp ? this.cdpMouse(page) : player);
+    if (this.makePlayer !== playwrightPlayer)
+      this.positioned.set(page, player.usingCdp && !player.dragging ? this.cdpMouse(page) : player);
   }
 
   /** Scrolls the element into view in wheel notches, with the pointer over the page (`full`). */
@@ -885,7 +896,7 @@ export class HumanInput {
       delay: options.delay as number,
     });
     this.pointers.set(page, point);
-    this.positioned.set(page, player.usingCdp ? this.cdpMouse(page) : player);
+    this.positioned.set(page, player.usingCdp && !player.dragging ? this.cdpMouse(page) : player);
   }
 
   /**
@@ -909,6 +920,7 @@ export class HumanInput {
     before: FieldState,
   ): Promise<FocusedField | "element" | undefined> {
     if (before.focused) return { locator, state: before };
+    this.checkLocatorPointer(page);
     const at = await this.aim(page, locator, level);
     if (!at) return undefined;
     const timing = clickTiming(level, this.rng);
@@ -1026,6 +1038,7 @@ export class HumanInput {
         : scopedCdp(page, locator, () => {
             // Playwright keeps the exact point it chose after scrolling and actionability checks.
             // Keep its mouse for buttons and wheels, and discard the previous native point.
+            if (this.nativeDrag(page)) return;
             this.positioned.set(page, this.cdpMouse(page));
             this.pointers.delete(page);
           });
@@ -1033,6 +1046,7 @@ export class HumanInput {
     const level = () => this.levelFor(page);
     const wrapped = overlay(locator, {
       click: async (options?: Options) => {
+        this.checkLocatorPointer(page);
         const l = level();
         if (l === "off") return await original.click(await this.offCenter(original, options));
         const by = this.deadline(options);
@@ -1048,6 +1062,7 @@ export class HumanInput {
         );
       },
       dblclick: async (options?: Options) => {
+        this.checkLocatorPointer(page);
         const l = level();
         if (l === "off") return await original.dblclick(await this.offCenter(original, options));
         const by = this.deadline(options);
@@ -1064,12 +1079,14 @@ export class HumanInput {
         );
       },
       hover: async (options?: Options) => {
+        this.checkLocatorPointer(page);
         const l = this.levelFor(page, true);
         const by = this.deadline(options);
         const at = l === "off" ? undefined : await this.aim(page, original, l, by);
         await original.hover(by.rest(at ? { ...options, position: HumanInput.position(at) } : options));
       },
       setChecked: async (checked: boolean, options?: Options) => {
+        this.checkLocatorPointer(page);
         const l = level();
         const by = this.deadline(options);
         const at = l === "off" ? undefined : await this.aim(page, original, l, by);
@@ -1123,6 +1140,7 @@ export class HumanInput {
         await this.player(page).press(key, pressOptions);
       },
       dragTo: async (target: Locator, options?: Options) => {
+        this.checkLocatorPointer(page);
         const to = this.originals.get(target) ?? target;
         const l = level();
         if (l === "off") return await original.dragTo(to, options);
@@ -1171,7 +1189,9 @@ export class HumanInput {
   private wrapMouse(page: Page, source: Page): Page["mouse"] {
     const mouse = this.cdpMouse(page, source);
     const buttons = () =>
-      this.positioned.get(page) ?? (this.levelFor(page, true) === "off" ? mouse : this.player(page));
+      this.nativeDrag(page) ??
+      this.positioned.get(page) ??
+      (this.levelFor(page, true) === "off" ? mouse : this.player(page));
     return overlay(mouse, {
       ...(this.makePlayer === playwrightPlayer
         ? {}
@@ -1182,7 +1202,7 @@ export class HumanInput {
               await transport.down(options);
               this.released.delete(page);
               // A first down with no page point uses Playwright's own pointer.
-              const cdp = displayAction.getStore()?.cdp || this.players.get(page)?.dragging === false;
+              const cdp = this.players.get(page)?.dragging === false;
               this.positioned.set(page, cdp ? mouse : transport);
               this.dragging.add(page);
               this.watchDrag(page);
@@ -1203,7 +1223,7 @@ export class HumanInput {
         if (this.makePlayer === playwrightPlayer && l === "off") return await mouse.move(x, y, options);
         if (this.makePlayer !== playwrightPlayer) await this.checkReleased(page, "move");
         // A drag can span several calls, each with a different level override.
-        const held = this.dragging.has(page) ? buttons() : undefined;
+        const held = this.nativeDrag(page) ?? (this.dragging.has(page) ? buttons() : undefined);
         try {
           if (held === mouse || (l === "off" && !held)) {
             await mouse.move(x, y, options);
@@ -1224,9 +1244,10 @@ export class HumanInput {
       click: async (x: number, y: number, options?: { delay?: number }) => {
         const l = this.levelFor(page);
         if (l === "off") {
-          await mouse.click(x, y, options);
+          const drag = this.nativeDrag(page);
+          await (drag ?? mouse).click(x, y, options);
           if (this.makePlayer !== playwrightPlayer) {
-            this.positioned.set(page, mouse);
+            this.positioned.set(page, drag ?? mouse);
             this.pointers.set(page, { x, y });
           }
           return;
@@ -1235,12 +1256,13 @@ export class HumanInput {
         const timing = clickTiming(l, this.rng);
         await this.sleep(timing.beforePress);
         await this.player(page).click(x, y, { ...options, delay: options?.delay ?? timing.press });
-        if (this.players.get(page)?.usingCdp) this.positioned.set(page, mouse);
+        if (this.players.get(page)?.usingCdp && !this.nativeDrag(page)) this.positioned.set(page, mouse);
       },
       wheel: async (dx: number, dy: number) => {
         const level = this.levelFor(page, true);
-        const last = this.positioned.get(page);
-        if (level === "off") {
+        const drag = this.nativeDrag(page);
+        const last = drag ?? this.positioned.get(page);
+        if (level === "off" && !drag) {
           const point = this.pointers.get(page);
           if (last && last !== mouse && point) await mouse.move(point.x, point.y);
           return await mouse.wheel(dx, dy);

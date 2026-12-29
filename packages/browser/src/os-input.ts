@@ -592,7 +592,7 @@ export class OsPlayer implements InputPlayer {
 
   async click(x: number, y: number, options: Parameters<InputPlayer["click"]>[2] = {}) {
     await this.prepare({ x, y });
-    if (this.usingCdp) {
+    if (this.usingCdp && !this.dragging) {
       await this.cdp.click(x, y, options);
       this.pointer = { x, y };
       return;
