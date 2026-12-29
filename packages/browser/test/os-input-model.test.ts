@@ -235,7 +235,6 @@ function setup() {
     return move();
   }
   return {
-    move,
     player,
     async step(event: Step) {
       child.begin(event);
@@ -269,12 +268,13 @@ function* orders(depth: number, prefix: Step[] = []): Generator<Step[]> {
   }
 }
 
-async function replay(order: Step[]) {
+async function replay(order: Step[], mapping: OsPlayer["mapping"]) {
   const test = setup();
   let phase: Phase = "idle";
   let exits = 0;
   try {
-    await test.move();
+    Object.assign(test.player, { mapping });
+    await test.player.move(100, 100);
     for (const event of order) {
       const cdp = exits >= 2;
       // After the second exit only CDP is available. There is no native post to interrupt.
@@ -315,6 +315,12 @@ async function replay(order: Step[]) {
 
 it("matches the drag table for every event order", async () => {
   const depth = 5;
+  // All pages have identical geometry. Reuse only the measured transform.
+  const { player } = setup();
+  await player.prepare();
+  const mapping = Reflect.get(player, "mapping");
+  await player.close();
+  expect(mapping).toBeDefined();
   const samples = new Map<string, unknown>();
   let total = 0;
   let failed = 0;
@@ -328,7 +334,7 @@ it("matches the drag table for every event order", async () => {
     for (const order of orders(depth)) {
       total++;
       if (total % 256 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
-      const mismatch = await replay(order);
+      const mismatch = await replay(order, mapping);
       if (mismatch) {
         failed++;
         if (!samples.has(mismatch.cell)) samples.set(mismatch.cell, mismatch);
