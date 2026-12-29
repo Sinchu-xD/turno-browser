@@ -102,7 +102,7 @@ interface GeetestSettings {
 export interface GeetestOptions {
   page: Page;
   context: BrowserContext;
-  /** The identity's human input, for the reading pause the drag takes before it starts. */
+  /** The identity's human input, which keeps where its own pointer last was. */
   input: HumanInput;
   identity: { id: string; env: NodeJS.ProcessEnv };
   /** The identity's settings, already resolved: the `geetest` switch, the consent and the solver. */
@@ -121,7 +121,7 @@ const LOAD_PATTERN = /gcaptcha4\.geetest\.com\/(?:load|verify)/;
  * handed to the configured solver, when there is one. Nothing is sent outside this browser.
  */
 export async function solveGeetest(options: GeetestOptions): Promise<GeetestRun> {
-  const { page, identity, settings } = options;
+  const { page, identity, settings, input } = options;
   const allowed = settings.consent === "full" && settings.captchaLocal?.geetest === "on";
   const timeoutMs = options.timeoutMs ?? 30_000;
   if (!allowed && !(await solverFor(identity, settings.captcha)))
@@ -182,7 +182,10 @@ export async function solveGeetest(options: GeetestOptions): Promise<GeetestRun>
         const distance = reached === undefined ? undefined : slideDistance(reached, Math.round(box.x), 1);
         const byX = distance ?? slideDistance(bestByScore(challenge, top, Math.round(box.x)), Math.round(box.x), 1);
         if (byX === undefined) return { state: "failed" };
-        const from = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        // The button is where the pointer starts (a real drag begins on it) and the plan goes from
+        // there: placing the pointer at the centre first keeps the two in one place.
+        const hold = box.width / 2;
+        const from = { x: box.x + hold, y: box.y + box.height / 2 };
         const plan = drag(
           from,
           { x: from.x + byX, y: from.y },
@@ -193,9 +196,8 @@ export async function solveGeetest(options: GeetestOptions): Promise<GeetestRun>
             level: "full",
           },
         );
-        // The piece starts on the button, so the pointer starts on it too: the plan's first row is
-        // where it goes once held, after the pause a person takes before a drag.
         await page.mouse.move(from.x, from.y);
+        input.remember(page, from);
         await page.mouse.down();
         await play(page, plan.rows);
         return { state: "asked-again" };

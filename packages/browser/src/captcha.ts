@@ -323,6 +323,14 @@ async function findWidgets(page: Page): Promise<CaptchaWidget[]> {
           add("hcaptcha", url.searchParams.get("sitekey") ?? new URLSearchParams(url.hash.slice(1)).get("sitekey"));
         else if (url.hostname === "challenges.cloudflare.com")
           add("turnstile", /\/(0x[0-9A-Za-z_-]{10,})\//.exec(url.pathname)?.[1]);
+        else if (/gt4\.js/.test(url.pathname)) {
+          // GeeTest v4 asks for its own challenge; the page's widget carries no site key of its own.
+          add("geetest", new URLSearchParams(location.search).get("gt") ?? "geetest");
+        }
+      }
+      // A GeeTest widget names itself by its class alone.
+      if (!found.some((f) => f.kind === "geetest") && document.querySelector(".geetest_btn_click, .geetest_holder")) {
+        found.push({ kind: "geetest", siteKey: "geetest" });
       }
       return found.filter((f) => f.siteKey);
     })

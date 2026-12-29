@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { CreateMessageRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { deflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { flowsDir, readFlow } from "../src/flows.js";
 import { addIdentity } from "../src/identities.js";
@@ -78,6 +79,74 @@ const FRIENDLY = `<title>Sign up</title><form id="f"><div class="frc-captcha" da
  * Checkbox widgets for the click under consent: a frame of another origin (localhost) that
  * answers only a trusted click, with a token (Turnstile) or image puzzles (hCaptcha).
  */
+/** A 2 by 1 RGB PNG of two colors, as base64, and the bytes to read it back. */
+function pngBytes(width: number, height: number, f: (x: number, y: number) => [number, number, number]): Uint8Array {
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) raw.set(f(x, y), y * (width * 3 + 1) + 1 + x * 3);
+  const table = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (bytes: number[]) => {
+    let c = 0xffffffff;
+    for (const x of bytes) c = (table[(c ^ x) & 255]! ^ (c >>> 8)) >>> 0;
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const u32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  const chunk = (type: string, data: number[]) => {
+    const body = [...new TextEncoder().encode(type), ...data];
+    return [...u32(data.length), ...body, ...u32(crc(body))];
+  };
+  return Uint8Array.from([
+    0x89,
+    0x50,
+    0x4e,
+    0x47,
+    0x0d,
+    0x0a,
+    0x1a,
+    0x0a,
+    ...chunk("IHDR", [...u32(width), ...u32(height), 8, 2, 0, 0, 0]),
+    ...chunk("IDAT", [...deflateSync(raw)]),
+    ...chunk("IEND", []),
+  ]);
+}
+
+/** The GeeTest emulator's two images: a background with a stripe of the piece at x 120. */
+function geetestImages(): { bg: string; slice: string } {
+  const stripe = (y: number): [number, number, number] => [200 + (y % 40), 120 + (y % 40), 60];
+  const bg = pngBytes(200, 90, (x, y) => (x >= 120 && x < 160 ? stripe(y) : [8, 8, 8]));
+  const slice = pngBytes(40, 40, (_x, y) => stripe(y));
+  return { bg: Buffer.from(bg).toString("base64"), slice: Buffer.from(slice).toString("base64") };
+}
+
+/** A page that asks for a GeeTest challenge, shows its slider and reports its drag to the emulator. */
+function geetestPage(base: string): string {
+  return `<title>Sign up</title><p>Verify you are human</p>
+  <div class="geetest_btn_click" style="width:60px;height:30px;background:#ddd">slide</div>
+  <div class="geetest_btn" style="position:absolute;left:20px;top:120px;width:40px;height:40px;background:#999"></div>
+  <script>
+  fetch("${base}/gc4/load").then((r) => r.text());
+  addEventListener("mousedown", () => {
+    const move = (e) => {
+      if (e.buttons !== 1) return;
+      const btn = document.querySelector(".geetest_btn");
+      btn.style.left = e.clientX + "px";
+      btn.dataset.x = String(e.clientX);
+    };
+    const up = (e) => {
+      removeEventListener("mousemove", move);
+      removeEventListener("mouseup", up);
+      fetch("${base}/gc4/drag?x=" + (e.clientX - 40));
+      fetch("${base}/gc4/verify").then((r) => r.text());
+    };
+    addEventListener("mousemove", move);
+    addEventListener("mouseup", up);
+  });
+  </script>`;
+}
+
 const box = (other: string, widget: string) => `<title>Sign up</title><p>Verify you are human</p><form>${widget.replace(
   "BOX",
   `${other}/box`,
@@ -114,6 +183,8 @@ interface Web {
   url: string;
   llm: { auth: string[]; prompts: string[] };
   solver: { bodies: Record<string, unknown>[] };
+  /** GeeTest's emulator: the two images, the answer's x and what the page last dragged to. */
+  geetest: { bg: string; slice: string; answer: number; guess?: number };
   close(): Promise<void>;
 }
 
@@ -130,6 +201,9 @@ const body = (req: IncomingMessage) =>
 async function web(llmReply: (prompt: string) => string): Promise<Web> {
   const llm = { auth: [] as string[], prompts: [] as string[] };
   const solver = { bodies: [] as Record<string, unknown>[] };
+  // The background is 200 by 90 with a stripe of the piece's rows at x 120; the piece is cut from
+  // it, 40 by 40, and the answer's x is where the stripe starts.
+  const geetest = { bg: "", slice: "", answer: 120, guess: undefined as number | undefined };
   const server: Server = createServer(async (req, res) => {
     const path = new URL(req.url ?? "/", "http://x").pathname;
     if (path === "/llm/v1/chat/completions") {
@@ -179,9 +253,30 @@ async function web(llmReply: (prompt: string) => string): Promise<Web> {
       return;
     }
     const other = `http://localhost:${(server.address() as { port: number }).port}`;
+    if (!geetest.bg) {
+      const { bg, slice } = geetestImages();
+      geetest.bg = bg;
+      geetest.slice = slice;
+    }
     if (path === "/box") return void res.end(CHECKBOX);
     if (path === "/turnstile") return void res.end(box(other, TURNSTILE));
     if (path === "/hcaptcha") return void res.end(box(other, HCAPTCHA));
+    // GeeTest v4's own traffic: the challenge the page asks for, and the verdict its drag earns.
+    if (path === "/geetest")
+      return void res.end(geetestPage(`http://127.0.0.1:${(server.address() as { port: number }).port}`));
+    if (path === "/gc4/load")
+      return void res.end(
+        `geetest_1({"status":"success","data":{"captcha_type":"slide","lot_number":"lot-1","bg":"${geetest.bg}","slice":"${geetest.slice}"}})`,
+      );
+    if (path === "/gc4/verify") {
+      const passed = geetest.guess !== undefined && Math.abs(geetest.guess - geetest.answer) <= 8;
+      return void res.end(`geetest_1({"status":"success","data":{"result":"${passed ? "success" : "fail"}"}})`);
+    }
+    if (path === "/gc4/drag") {
+      geetest.guess = Number(new URL(req.url ?? "/", "http://x").searchParams.get("x") ?? "0");
+      res.statusCode = 204;
+      return void res.end();
+    }
     if (path === "/friendly-click") return void res.end(friendlyClick(query));
     if (path === "/marker") return void res.end(box(other, TURNSTILE.replace("BOX", "BOX?say=marker")));
     if (path === "/blocked") return void res.end(`<h1>You have been blocked</h1>${box(other, TURNSTILE)}`);
@@ -207,7 +302,13 @@ async function web(llmReply: (prompt: string) => string): Promise<Web> {
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const { port } = server.address() as { port: number };
-  return { url: `http://127.0.0.1:${port}`, llm, solver, close: () => new Promise((r) => server.close(() => r())) };
+  return {
+    url: `http://127.0.0.1:${port}`,
+    llm,
+    solver,
+    geetest,
+    close: () => new Promise((r) => server.close(() => r())),
+  };
 }
 
 async function start(id: string, sampling?: (prompt: string) => string, args: string[] = []): Promise<Client> {
@@ -498,6 +599,22 @@ describe.skipIf(reason !== undefined)(
         function: `() => { document.querySelector("form button").focus(); return [...document.querySelectorAll("[name=captcha]")].map((e) => e.value === ${JSON.stringify(TOKEN)}); }`,
       });
       expect(posted.text).toContain("[\n  true\n]");
+    }, 90_000);
+
+    it("under consent drags a GeeTest slide to the piece's place, and the page's own check accepts it", async () => {
+      const site = await web(() => "");
+      onTestFinished(() => site.close());
+      addIdentity("slide", sb.env);
+      writeIdentitySettings("slide", { consent: "full", captchaLocal: { geetest: "on" } }, sb.env);
+      const client = await start("slide");
+      await call(client, "browser_navigate", { url: `${site.url}/geetest` });
+      const solved = await call(client, "browser_solve_captcha");
+      expect(solved.error, solved.text).toBe(false);
+      expect(solved.text).toContain("Widget: GeeTest v4 (slide)");
+      expect(solved.text).toContain("The slide passed");
+      // The emulator's answer is x 120: the drag stopped within its tolerance.
+      expect(site.geetest.guess).toBeDefined();
+      expect(Math.abs((site.geetest.guess ?? 0) - site.geetest.answer)).toBeLessThanOrEqual(8);
     }, 90_000);
 
     it("under consent clicks a checkbox itself, once per load and twice per site in 30 minutes, never on a block page", async () => {
