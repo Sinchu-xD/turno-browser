@@ -14,7 +14,16 @@
  *   the person pressed or clicked it, from trusted events only.
  *
  * A new document has neither part: the host evaluates the banner again on each poll, which
- * builds it on the new document. A trusted event is one the browser made from input: the
+ * builds it on the new document.
+ *
+ * With change waits on (`StepView.wake`), the banner's document also keeps a version: every
+ * trusted click, changed field and Done, every change to `<html>`'s children (the banner's host
+ * removed) or to the document's root and, when the step waits for a selector, every change in the
+ * DOM and in its open shadow roots, and the end of a CSS transition or animation, adds one to it.
+ * `humanStepWait` resolves once the version differs from the one the host last read, at once when
+ * it already does: such a change that lands between the host's read and its wait is not missed.
+ * What no observer sees (a shadow root attached later to an element already there, a style that
+ * shows an element without a DOM change) is seen at the host's next read. A trusted event is one the browser made from input: the
  * person's own mouse and keys, or the live view's (CDP input). The agent's calls are held while
  * the step lasts, so no agent input reaches the page then.
  */
@@ -29,6 +38,11 @@ export interface StepView {
   hint: string;
   /** The Done button's label, or null for no button. */
   done: string | null;
+  /**
+   * Change waits (`--change-waits on`): the document keeps a version for `humanStepWait`; `dom`
+   * also counts every DOM change (the step waits for a selector). Absent: nothing is counted.
+   */
+  wake?: { dom: boolean };
 }
 
 export type StepCommand = { op: "banner"; view: StepView } | { op: "target"; step: string } | { op: "remove" };
@@ -51,6 +65,10 @@ export interface StepReport {
   doneBox: { x: number; y: number; width: number; height: number } | null;
   /** The target's part, in the frame it was evaluated in. */
   target?: { connected: boolean; pressed: boolean; clicked: boolean };
+  /** The document's version, with change waits on (`humanStepWait`). */
+  version?: number;
+  /** With change waits on: the document has open shadow roots, where an element can appear unseen. */
+  shadow?: boolean;
 }
 
 /** Applies one command in this frame and reports. Runs in the page. */
@@ -68,7 +86,19 @@ export function humanStepOverlay(arg: { cmd: StepCommand; el?: Element }): StepR
     fields: number;
     seen: WeakSet<EventTarget>;
     sensitive: boolean;
+    /** Change waits (`StepView.wake`): absent with them off. */
+    changes?: Changes;
     off: () => void;
+  };
+  type Changes = {
+    version: number;
+    waiters: Set<() => void>;
+    /** Adds one to the version and wakes the waits; `soon`: once per 16 ms. */
+    bump: (soon?: boolean) => void;
+    /** The host's style attribute as the banner last set it. */
+    style: string | null;
+    /** Observes the shadow roots under the document that it does not observe yet; whether there are any. */
+    shadows: () => boolean;
   };
   type Target = {
     doc: Document;
@@ -182,7 +212,110 @@ export function humanStepOverlay(arg: { cmd: StepCommand; el?: Element }): StepR
     @keyframes pulse{50%{box-shadow:0 0 0 11px rgba(178,90,12,.06)}}
     @media (prefers-reduced-motion: reduce){.ring{animation:none}}`;
 
+  /**
+   * Change waits: a change adds one to the banner's version and wakes the host's waits. DOM changes
+   * come in bursts: they count once per 16 ms, so the host reads at most once a frame. Watched:
+   * the document's root (replaced, or the host taken out of it) and, with `dom`, every change under
+   * it and in its open shadow roots, and the end of a CSS transition or animation the browser ran.
+   */
+  const watchChanges = (banner: Banner, dom: boolean) => {
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    const changes: Changes = {
+      version: 0,
+      waiters: new Set(),
+      bump: (later = false) => {
+        if (!later) return wakeAll();
+        soon ??= setTimeout(() => {
+          soon = undefined;
+          wakeAll();
+        }, 16);
+      },
+      style: null,
+      shadows: () => false,
+    };
+    const wakeAll = () => {
+      changes.version++;
+      for (const w of [...changes.waiters]) w();
+    };
+    // The step's own parts do not count: the host put back, a ring moved in its closed root. They are
+    // these very elements, not the page's own of the same name.
+    const ours = (n: Node) => n === banner.host || n === state.target?.host;
+    const counts = (r: MutationRecord) =>
+      r.type === "childList" ? r.removedNodes.length > 0 || [...r.addedNodes].some((n) => !ours(n)) : !ours(r.target);
+    const ALL: MutationObserverInit = { childList: true, subtree: true, attributes: true, characterData: true };
+    const watched = new Set<ShadowRoot>();
+    let root: Element | null = null;
+    const onRecords = (records: MutationRecord[]) => {
+      if (!records.some(counts)) return;
+      // A new root (document.documentElement replaced without a navigation): watch it instead.
+      if (document.documentElement !== root) watchRoot();
+      if (dom) for (const r of records) for (const n of r.addedNodes) watchShadows(n);
+      changes.bump(true);
+    };
+    const observer = new MutationObserver(onRecords);
+    /** Observes the open shadow roots in `node`'s tree (and theirs); whether it found any. */
+    const watchShadows = (node: Node): boolean => {
+      let found = false;
+      const visit = (start: Node) => {
+        const walker = document.createTreeWalker(start, NodeFilter.SHOW_ELEMENT);
+        for (let n: Node | null = walker.currentNode; n; n = walker.nextNode()) {
+          const shadow = (n as Element).shadowRoot;
+          if (!shadow) continue;
+          found = true;
+          if (!watched.has(shadow)) {
+            watched.add(shadow);
+            observer.observe(shadow, ALL);
+          }
+          visit(shadow);
+        }
+      };
+      if (node.nodeType === Node.ELEMENT_NODE || node.nodeType === Node.DOCUMENT_FRAGMENT_NODE) visit(node);
+      return found;
+    };
+    /** Watches the document and its root now, and the open shadow roots still in the page. */
+    const watchRoot = () => {
+      // An observer cannot let one node go: it starts over without the old root (and what was under it).
+      const pending = root ? observer.takeRecords() : [];
+      if (root) observer.disconnect();
+      root = document.documentElement;
+      observer.observe(document, { childList: true });
+      if (root) observer.observe(root, dom ? ALL : { childList: true });
+      for (const shadow of [...watched]) {
+        if (shadow.host.isConnected) observer.observe(shadow, ALL);
+        else watched.delete(shadow);
+      }
+      if (pending.length) onRecords(pending);
+    };
+    watchRoot();
+    if (dom) changes.shadows = () => (document.documentElement ? watchShadows(document.documentElement) : false);
+    const onShown = (e: Event) => {
+      // Only what the browser ran: a script's own synthetic event is not a change.
+      if (e.isTrusted) changes.bump(true);
+    };
+    if (dom) {
+      window.addEventListener("transitionend", onShown, true);
+      window.addEventListener("animationend", onShown, true);
+    }
+    const off = banner.off;
+    banner.off = () => {
+      off();
+      if (dom) {
+        window.removeEventListener("transitionend", onShown, true);
+        window.removeEventListener("animationend", onShown, true);
+      }
+      observer.disconnect();
+      if (soon !== undefined) clearTimeout(soon);
+      changes.bump = () => {};
+      // A wait still out ends: its banner is gone.
+      wakeAll();
+    };
+    banner.changes = changes;
+  };
+
   const buildBanner = (view: StepView): Banner => {
+    // Without a root there is nowhere to put the banner: nothing is registered (the next read tries again).
+    const parent = document.documentElement;
+    if (!parent) throw new Error("the document has no root element");
     const { host, root } = makeHost("turno-human-step", false);
     style(root, BANNER_CSS);
     const card = el("div", "card");
@@ -212,7 +345,10 @@ export function humanStepOverlay(arg: { cmd: StepCommand; el?: Element }): StepR
       button.setAttribute("type", "button");
       // Only the browser's own input counts: a click a script dispatches is not trusted.
       button.addEventListener("click", (e) => {
-        if (e.isTrusted) banner.done = true;
+        if (e.isTrusted) {
+          banner.done = true;
+          banner.changes?.bump();
+        }
       });
       card.append(button);
       banner.button = button;
@@ -221,10 +357,12 @@ export function humanStepOverlay(arg: { cmd: StepCommand; el?: Element }): StepR
     const onClick = (e: Event) => {
       if (!e.isTrusted || e.composedPath().includes(host)) return;
       banner.clicks++;
+      banner.changes?.bump();
     };
     const onField = (e: Event) => {
       const node = firstOf(e);
       if (!e.isTrusted || !isEditable(node)) return;
+      banner.changes?.bump();
       if (isSensitive(node)) banner.sensitive = true;
       if (banner.seen.has(node)) return;
       banner.seen.add(node);
@@ -238,7 +376,13 @@ export function humanStepOverlay(arg: { cmd: StepCommand; el?: Element }): StepR
       window.removeEventListener("input", onField, true);
       window.removeEventListener("change", onField, true);
     };
-    document.documentElement.append(host);
+    try {
+      if (view.wake) watchChanges(banner, view.wake.dom);
+      parent.append(host);
+    } catch (error) {
+      banner.off();
+      throw error;
+    }
     return banner;
   };
 
@@ -257,6 +401,8 @@ export function humanStepOverlay(arg: { cmd: StepCommand; el?: Element }): StepR
   };
 
   const buildTarget = (step: string, target: Element): Target => {
+    const parent = document.documentElement;
+    if (!parent) throw new Error("the document has no root element");
     const { host, root } = makeHost("turno-human-target", true);
     style(root, TARGET_CSS);
     const ring = el("div", "ring");
@@ -290,7 +436,7 @@ export function humanStepOverlay(arg: { cmd: StepCommand; el?: Element }): StepR
       window.removeEventListener("scroll", onMove, true);
       window.removeEventListener("resize", onMove);
     };
-    document.documentElement.append(host);
+    parent.append(host);
     placeRing(t);
     return t;
   };
@@ -304,10 +450,15 @@ export function humanStepOverlay(arg: { cmd: StepCommand; el?: Element }): StepR
       } else {
         // The page replaced <html>'s children (or the host itself): put it back.
         if (!b.host.isConnected) document.documentElement.append(b.host);
-        // A script of the page may have changed the host's styles: set them again.
-        b.host.removeAttribute("style");
-        important(b.host, HOST_STYLE);
+        // A script of the page may have changed the host's styles: set them again. With change
+        // waits, only when they differ, so a read that finds nothing changed writes nothing.
+        if (!b.changes || b.host.getAttribute("style") !== b.changes.style) {
+          b.host.removeAttribute("style");
+          important(b.host, HOST_STYLE);
+        }
       }
+      const shown = state.banner;
+      if (shown?.changes) shown.changes.style = shown.host.getAttribute("style");
       break;
     }
     case "target": {
@@ -340,5 +491,29 @@ export function humanStepOverlay(arg: { cmd: StepCommand; el?: Element }): StepR
     sensitive: b?.sensitive ?? false,
     doneBox: r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null,
     ...(t ? { target: { connected: t.el.isConnected, pressed: t.pressed, clicked: t.clicked } } : {}),
+    ...(b?.changes && cmd.op === "banner" ? { version: b.changes.version, shadow: b.changes.shadows() } : {}),
   };
+}
+
+/**
+ * Waits in the page (the banner's world) until the banner's document `doc` has a version other
+ * than `since`, at most `ms`: true on a change (at once when the version already differs, or the
+ * banner of `doc` is gone), false when `ms` passed. Runs in the page; self-contained.
+ */
+export function humanStepWait(arg: { doc: string; since: number; ms: number }): Promise<boolean> {
+  type Banner = { doc: Document; key: string; changes?: { version: number; waiters: Set<() => void> } };
+  const state = (window as unknown as Record<string, { banner?: Banner } | undefined>).__turnoHumanStep;
+  const b = state?.banner;
+  const c = b?.changes;
+  if (!b || !c || b.doc !== document || b.key !== arg.doc || c.version !== arg.since) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    const end = (changed: boolean) => {
+      clearTimeout(timer);
+      c.waiters.delete(wake);
+      resolve(changed);
+    };
+    const wake = () => end(true);
+    const timer = setTimeout(() => end(false), arg.ms);
+    c.waiters.add(wake);
+  });
 }

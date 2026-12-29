@@ -1,7 +1,13 @@
 import type { ElementHandle, Frame, Page } from "patchright-core";
 import type { ScriptCount } from "./agent-code.js";
 import { type OpenDialog, WITHHELD_DIALOG_MESSAGE } from "./call-watchdog.js";
-import { type StepCommand, type StepReport, type StepView, humanStepOverlay } from "./human-step-overlay.js";
+import {
+  type StepCommand,
+  type StepReport,
+  type StepView,
+  humanStepOverlay,
+  humanStepWait,
+} from "./human-step-overlay.js";
 import { describeChanges, formatPause } from "./live.js";
 import type { HumanCue, HumanCueKind } from "./live-effects.js";
 import { names } from "./names.js";
@@ -38,6 +44,14 @@ import type { BrowserWatch } from "./watch.js";
  *   new instruction with what the person did for the old one, and changing the banner would
  *   change what the person reads while they act. The refusal names the open step and how to
  *   wait for it.
+ * - With change waits on (`--change-waits on`, `changeWaitsSetting`), the step does not read the
+ *   page every 150 ms: it waits for the page's own report of a change (a trusted click or field,
+ *   Done, and with `until.selector` a change in the DOM or its open shadow roots), a navigation, a
+ *   URL change, the end of the pause or the call, and reads once a second besides (every 150 ms
+ *   for a step with `until.selector` on a page with open shadow roots). Each wake adds to a
+ *   version, page side and host side, and the wait returns at once when the version moved since
+ *   the last read: such a change that lands between the read and the wait is not missed. What no observer sees (a style that shows an
+ *   element without a DOM change) is seen at the next read.
  */
 
 export const HUMAN_STEP_TOOL = "browser_request_human";
@@ -48,6 +62,8 @@ const MIN_STEP_TIMEOUT_MS = 1_000;
 const MAX_INSTRUCTION = 500;
 /** How often the banner is checked (and drawn again on a new document). */
 const POLL_MS = 150;
+/** With change waits on: how often the banner is read when nothing woke the step. */
+const CHANGE_FALLBACK_MS = 1_000;
 /** How long the step waits for calls already running to finish before it shows the banner. */
 const DRAIN_MS = 15_000;
 /** How often a client that asked for progress hears that the step still waits. */
@@ -297,6 +313,27 @@ export class StepBanner {
     }
   }
 
+  /** With change waits on: the latest document has open shadow roots, which a change may not reach. */
+  shadow(): boolean {
+    return this.latest?.shadow === true;
+  }
+
+  /** The latest document's key and version, with change waits on: what `changed` waits from. */
+  cursor(): { doc: string; since: number } | undefined {
+    const r = this.latest;
+    return r?.doc && r.version !== undefined ? { doc: r.doc, since: r.version } : undefined;
+  }
+
+  /**
+   * Resolves true once the page reports a change since `cursor` (at once when it already did), false
+   * after `ms` or when the page does not answer (a new document, a dialog, a closed tab).
+   */
+  async changed(cursor: { doc: string; since: number }, ms: number): Promise<boolean> {
+    if (this.page.isClosed()) return false;
+    const fn = humanStepWait as unknown as (arg: unknown) => Promise<boolean>;
+    return await this.page.evaluate(fn, { ...cursor, ms }).catch(() => false);
+  }
+
   /** What the person did over every document of the step. */
   totals(): { done: boolean; clicks: number; fields: number; sensitive: boolean; targetClicked: boolean } {
     let clicks = 0;
@@ -402,6 +439,10 @@ export interface StepDeps {
   /** The page of `page`'s tab family that shows dialogs now (a dialog holds every script of the family). */
   dialogs?(page: Page): ShownDialogs | undefined;
   pollMs?: number;
+  /** Change waits (`--change-waits on`): wait for a change instead of reading every `pollMs`. */
+  changes?: boolean;
+  /** With change waits: how often the banner is read when nothing woke the step (`CHANGE_FALLBACK_MS`). */
+  changeFallbackMs?: number;
   drainMs?: number;
   now?: () => number;
 }
@@ -447,6 +488,79 @@ export function stepRunResult(params: StepParams, run: StepRun | { error: string
   if ("error" in run) return stepError(run.error, json);
   const { targetClicked, ...rest } = run;
   return stepResult({ params, ...rest, ...(params.requireHumanClick ? { targetClicked } : {}), json });
+}
+
+/**
+ * The host side of change waits (`--change-waits on`): what wakes a step that waits, and the wait.
+ * Each wake adds to `kicks`: a wake that comes while the step reads and checks makes the next wait
+ * return at once. The page's own wait (`StepBanner.changed`) is one per document and version, shared
+ * by the rounds that wait from the same version, so a burst of wakes starts no new ones.
+ */
+class ChangeWaits {
+  kicks = 0;
+  private wake: (() => void) | undefined;
+  private out: { key: string; moved: Promise<boolean> } | undefined;
+  private readonly onNavigated: (frame: Frame) => void;
+
+  constructor(
+    private readonly page: Page,
+    private readonly banner: StepBanner,
+    private readonly fallbackMs: number,
+  ) {
+    // A URL change without a new document (history.pushState): the url and url-changed ends.
+    this.onNavigated = (frame) => {
+      if (frame === page.mainFrame()) this.kick();
+    };
+    page.on("framenavigated", this.onNavigated);
+  }
+
+  kick(): void {
+    this.kicks++;
+    this.wake?.();
+  }
+
+  /**
+   * Waits for a wake, a change the page reports or the fallback read, at most `leftMs`; at once when
+   * a wake came since `seen`. A held read (a dialog) leaves the page's wait out. Where the page has
+   * open shadow roots, an element can appear there unseen: the fallback is then the 150 ms poll.
+   */
+  async wait(seen: number, leftMs: number, held: boolean): Promise<void> {
+    if (this.kicks !== seen) return;
+    const cursor = held ? undefined : this.banner.cursor();
+    let out = this.out;
+    if (cursor) {
+      const key = `${cursor.doc} ${cursor.since}`;
+      if (out?.key !== key) {
+        const mine: { key: string; moved: Promise<boolean> } = {
+          key,
+          moved: this.banner.changed(cursor, this.fallbackMs),
+        };
+        void mine.moved.then(() => {
+          if (this.out === mine) this.out = undefined;
+        });
+        out = this.out = mine;
+      }
+    } else out = undefined;
+    const fallback = this.banner.shadow() ? POLL_MS : this.fallbackMs;
+    await new Promise<void>((resolve) => {
+      // This round's own wake: a late answer to a wait out ends only the round it was made for.
+      const done = () => {
+        clearTimeout(timer);
+        if (this.wake === done) this.wake = undefined;
+        resolve();
+      };
+      const timer = setTimeout(done, Math.max(0, Math.min(fallback, leftMs)));
+      this.wake = done;
+      void out?.moved.then((moved) => {
+        if (moved) done();
+      });
+    });
+  }
+
+  stop(): void {
+    this.page.off("framenavigated", this.onNavigated);
+    this.wake?.();
+  }
 }
 
 /** Runs one person step on `deps.page`: what ended it and what changed, or why it did not start. */
@@ -528,10 +642,13 @@ export async function runStep(params: StepParams, deps: StepDeps): Promise<StepR
     instruction: params.instruction,
     hint: [deps.banner?.hint ?? (params.done ? strings.hintDone : strings.hintAuto), notice].filter(Boolean).join(" "),
     done: params.done ? strings.done : null,
+    ...(deps.changes ? { wake: { dom: params.selector !== undefined } } : {}),
   };
   const banner = new StepBanner(page, view, target);
   let wake: (() => void) | undefined;
-  const kick = () => wake?.();
+  // Change waits (`--change-waits on`) keep all they need apart: with them off, the step polls.
+  const waits = deps.changes ? new ChangeWaits(page, banner, deps.changeFallbackMs ?? CHANGE_FALLBACK_MS) : undefined;
+  const kick = waits ? () => waits.kick() : () => wake?.();
   // A navigation starts while the old document still answers: read it once more first.
   const onRequest = (request: { isNavigationRequest(): boolean; frame(): Frame }) => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) kick();
@@ -551,7 +668,15 @@ export async function runStep(params: StepParams, deps: StepDeps): Promise<StepR
   const interrupted = new Promise<void>((r) => {
     interrupt = r;
   });
-  if (mine !== undefined) void watch.gate.whenEnded(mine).then(interrupt);
+  if (mine !== undefined)
+    void watch.gate.whenEnded(mine).then(
+      waits
+        ? () => {
+            interrupt();
+            waits.kick();
+          }
+        : interrupt,
+    );
   page.on("close", interrupt);
   deps.signal?.addEventListener("abort", interrupt);
   const expiry = setTimeout(interrupt, Math.max(0, deadline - now()));
@@ -592,6 +717,7 @@ export async function runStep(params: StepParams, deps: StepDeps): Promise<StepR
     let told = began;
     const pollMs = deps.pollMs ?? POLL_MS;
     for (;;) {
+      const seen = waits?.kicks;
       await read();
       const paused = watch.gate.paused;
       if (page.isClosed()) ended = "closed";
@@ -605,11 +731,16 @@ export async function runStep(params: StepParams, deps: StepDeps): Promise<StepR
         params.selector &&
         // A held read means the page runs no script now: a selector check would wait as long.
         !held &&
-        (await page
-          .locator(params.selector)
-          .first()
-          .isVisible()
-          .catch(() => false))
+        // A dialog that comes after the read holds the check the same way: what ends the step
+        // whatever the page does ends the check too, and the next read finds the dialog.
+        (await Promise.race([
+          page
+            .locator(params.selector)
+            .first()
+            .isVisible()
+            .catch(() => false),
+          interrupted.then(() => false),
+        ]))
       )
         ended = "selector";
       else if (now() >= deadline) ended = "timeout";
@@ -621,6 +752,10 @@ export async function runStep(params: StepParams, deps: StepDeps): Promise<StepR
       if (deps.progress && now() - told >= PROGRESS_MS) {
         told = now();
         deps.progress(told - began, `Waiting for the person (${formatPause(told - began)})`);
+      }
+      if (waits) {
+        await waits.wait(seen ?? 0, deadline - now(), held !== undefined);
+        continue;
       }
       await new Promise<void>((r) => {
         const timer = setTimeout(r, Math.max(0, Math.min(pollMs, deadline - now())));
@@ -638,6 +773,7 @@ export async function runStep(params: StepParams, deps: StepDeps): Promise<StepR
     throw error;
   } finally {
     page.off("request", onRequest);
+    waits?.stop();
     page.off("domcontentloaded", kick);
     page.off("close", kick);
     deps.signal?.removeEventListener("abort", kick);
