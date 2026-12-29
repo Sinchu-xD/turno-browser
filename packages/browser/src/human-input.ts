@@ -1152,9 +1152,12 @@ export class HumanInput {
             up: async (options?: Parameters<InputPlayer["up"]>[0]) => {
               this.checkReleased(page, "up");
               const transport = buttons();
-              await transport.up(options);
-              if (this.players.get(page)?.dragging) this.watchDrag(page);
-              else this.clearDrag(page);
+              try {
+                await transport.up(options);
+              } finally {
+                if (this.players.get(page)?.dragging) this.watchDrag(page);
+                else this.clearDrag(page);
+              }
             },
           }),
       move: async (x: number, y: number, options?: { steps?: number }) => {
@@ -1174,6 +1177,8 @@ export class HumanInput {
           if (held) this.watchDrag(page);
         } catch (error) {
           this.clearDrag(page);
+          // Preparation may fail before the first move reaches the player.
+          if (held) await this.players.get(page)?.releaseDrag?.();
           throw error;
         }
       },

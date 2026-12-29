@@ -374,6 +374,7 @@ export class OsPlayer implements InputPlayer {
 
   private async post(events: OsEvent[], fallback: () => Promise<void>): Promise<void> {
     this.checkInput();
+    if (this.dragging && this.usingCdp) throw new InputError("INPUT_REFUSED", "Cannot continue a native drag over CDP");
     if (this.usingCdp) return fallback();
     this.checkDrag();
     try {
@@ -553,7 +554,7 @@ export class OsPlayer implements InputPlayer {
   }
 
   private async moveTo(x: number, y: number, intermediate: boolean) {
-    if (this.usingCdp) return this.cdp.move(x, y);
+    if (this.usingCdp && !this.dragging) return this.cdp.move(x, y);
     try {
       await this.post([this.position(x, y, intermediate)], () => this.cdp.move(x, y));
     } catch (error) {
@@ -597,7 +598,14 @@ export class OsPlayer implements InputPlayer {
     await this.pointerPost({ type: "down", button: options.button ?? "left" }, () => this.cdp.down(options));
   }
   async up(options: Parameters<InputPlayer["up"]>[0] = {}) {
-    await this.pointerPost({ type: "up", button: options.button ?? "left" }, () => this.cdp.up(options));
+    try {
+      await this.pointerPost({ type: "up", button: options.button ?? "left" }, () => this.cdp.up(options));
+    } catch (error) {
+      // A cancelled call or an open dialog can prevent a normal post. Cleanup
+      // must still reach the helper that holds the button.
+      await this.releaseDrag();
+      throw error;
+    }
   }
   // Headed Chrome on Xvfb scrolls 120 CSS pixels per notch (os-input-chrome.test.ts).
   readonly wheelPixels = 120;

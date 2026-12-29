@@ -498,7 +498,9 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     try {
       await view.mouse.move(60, 70);
       await view.mouse.down();
-      await displayAction.run({ cdp: true, timeout: 5000, pending: new Set() }, () => view.mouse.up()).catch(() => {});
+      await expect(
+        displayAction.run({ cdp: true, timeout: 5000, pending: new Set() }, () => view.mouse.up()),
+      ).rejects.toMatchObject({ code: "INPUT_REFUSED" });
       expect(requests().at(-1).op).toBe("releaseAll");
       expect(player.dragging).toBe(false);
     } finally {
