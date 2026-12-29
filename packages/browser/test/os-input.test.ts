@@ -3,6 +3,7 @@ import { runInNewContext } from "node:vm";
 import { join } from "node:path";
 import type { Locator, Page } from "patchright-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type AgentCursor, CursorInput } from "../src/agent-cursor.js";
 import { HumanInput, humanizeTools, withHumanizeLevel } from "../src/human-input.js";
 import { displayAction } from "../src/input-player.js";
 import { OsPlayer, osInputEnabled, screenPoint } from "../src/os-input.js";
@@ -97,6 +98,10 @@ require("node:readline").createInterface({input: process.stdin}).on("line", line
     : { posted:events?.length };
   if (process.env.XAUTHORITY !== dir + "/auth") process.exit(2);
   console.log(JSON.stringify({id, ok:true, result}));
+  if (op === "post" && mode === "exit-held" && events.some(e=>e.type==="down")) {
+    fs.writeFileSync(dir + "/mode", "");
+    setTimeout(()=>process.exit(1),20);
+  }
 });
 `;
 
@@ -342,6 +347,155 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     }
     expect(requests().map((r) => r.op)).toEqual(["hello", "hello", "watch", "post", "releaseAll"]);
     expect(keyboard.press).not.toHaveBeenCalled();
+  });
+
+  it.each(["hover", "click", "dblclick", "dragTo", "setChecked", "fallback"] as const)(
+    "follows Playwright's locator point after %s across a drag and wheel",
+    async (action) => {
+      const { page, player, mouse, requests } = setup();
+      const input = new HumanInput({ level: "auto", seed: 1 }, { player: () => player, sleep: async () => {} });
+      const view = input.wrapTab({ page }).page;
+      const locator = {
+        hover: vi.fn(),
+        click: vi.fn(),
+        dblclick: vi.fn(),
+        dragTo: vi.fn(),
+        setChecked: vi.fn(),
+        count: async () => 1,
+        scrollIntoViewIfNeeded: vi.fn(),
+        boundingBox: async () => (action === "fallback" ? null : { x: 400, y: 300, width: 50, height: 20 }),
+      };
+      const target = input.wrapLocator(locator as unknown as Locator, page);
+      try {
+        await input.play(() => view.mouse.click(100, 100));
+        const count = requests().length;
+        if (action === "hover") await target.hover();
+        else if (action === "fallback") await target.click();
+        else
+          await withHumanizeLevel("off", async () => {
+            if (action === "dragTo") await target.dragTo(target);
+            else if (action === "setChecked") await target.setChecked(true);
+            else await target[action]();
+          });
+        expect(locator[action === "fallback" ? "click" : action]).toHaveBeenCalledOnce();
+        await withHumanizeLevel("light", () => view.mouse.wheel(0, 120));
+        await input.play(() => view.mouse.down());
+        await input.play(() => view.mouse.move(450, 310));
+        await input.play(() => view.mouse.up());
+        expect(mouse.wheel).toHaveBeenCalledExactlyOnceWith(0, 120);
+        expect(mouse.down).toHaveBeenCalledOnce();
+        expect(mouse.move).toHaveBeenCalledExactlyOnceWith(450, 310, undefined);
+        expect(mouse.up).toHaveBeenCalledOnce();
+        expect(requests()).toHaveLength(count);
+      } finally {
+        await player.close();
+      }
+    },
+  );
+
+  it("places an auto wheel at the preceding native click without changing its delta", async () => {
+    const { page, player, mouse } = setup();
+    const input = new HumanInput({ level: "auto", seed: 1 }, { player: () => player, sleep: async () => {} });
+    const view = input.wrapTab({ page }).page;
+    try {
+      await input.play(() => view.mouse.click(100, 100));
+      await input.play(() => view.mouse.wheel(3, 300));
+      expect(mouse.move).toHaveBeenCalledExactlyOnceWith(100, 100);
+      expect(mouse.move).toHaveBeenCalledBefore(mouse.wheel);
+      expect(mouse.wheel).toHaveBeenCalledExactlyOnceWith(3, 300);
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("checks an opener's popup dialog while typing through the agent cursor", async () => {
+    const { page, player, requests, dialog } = setup();
+    const popup = {} as Page;
+    const openerOf = new WeakMap([[popup, page]]);
+    const alerts = new WeakSet<Page>();
+    const cursor = new CursorInput({ draws: () => false } as unknown as AgentCursor, true);
+    let sleeps = 0;
+    const input = new HumanInput(
+      { level: "light", seed: 1 },
+      {
+        player: (target) => {
+          dialog.mockImplementation(() => alerts.has(popup) && openerOf.get(popup) === target);
+          return player;
+        },
+        sleep: async () => {
+          if (++sleeps === 2) alerts.add(popup);
+        },
+      },
+    );
+    const view = input.wrapTab(cursor.wrapTab({ page })).page;
+    try {
+      await expect(input.play(() => view.keyboard.type("abc"))).rejects.toMatchObject({ code: "INPUT_REFUSED" });
+      expect(
+        requests()
+          .filter((r) => r.op === "post")
+          .map((r) => r.events[0].ch),
+      ).toEqual(["a"]);
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("shares the page player between cursor moves and stock button tools", async () => {
+    const { page, player, mouse } = setup();
+    const make = vi.fn((_page: Page) => player);
+    const cursor = new CursorInput({ draws: () => false } as unknown as AgentCursor, true);
+    const input = new HumanInput({ level: "auto", seed: 1 }, { player: make, sleep: async () => {} });
+    const view = input.wrapTab(cursor.wrapTab({ page })).page;
+    const raw = input.wrapTab({ page }).page;
+    try {
+      await withHumanizeLevel("light", () => view.mouse.move(120, 80));
+      await raw.mouse.down();
+      await raw.mouse.up();
+      expect(make).toHaveBeenCalledTimes(1);
+      expect(make.mock.calls[0]?.[0]).toBe(page);
+      expect(mouse.down).not.toHaveBeenCalled();
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("focuses the target before each character of an insertion", async () => {
+    const { page, player, requests } = setup();
+    const posted: number[] = [];
+    vi.mocked(page.bringToFront).mockImplementation(async () => {
+      posted.push(posted.length ? requests().filter((r) => r.op === "post").length : 0);
+    });
+    try {
+      await player.insertText("aéz");
+      expect(posted).toEqual([0, 1, 2]);
+    } finally {
+      await player.close();
+    }
+  });
+
+  it.each(["move", "up"] as const)("reports a lost drag before the next %s when the helper exits", async (first) => {
+    const { player, view, requests } = setup("exit-held");
+    try {
+      await view.mouse.move(90, 80);
+      await view.mouse.down();
+      await expect.poll(() => player.dragging).toBe(false);
+      const count = requests().filter((r) => r.op === "post").length;
+      const move = () => view.mouse.move(120, 90);
+      const up = () => view.mouse.up();
+      for (const step of first === "move" ? [move, up] : [up, move]) {
+        await expect(step()).rejects.toMatchObject({
+          code: "INPUT_REFUSED",
+          message: expect.stringContaining("Start a new drag"),
+        });
+      }
+      expect(requests().filter((r) => r.op === "post")).toHaveLength(count);
+      await view.mouse.move(130, 100);
+      await view.mouse.down();
+      await view.mouse.up();
+      expect(requests().filter((r) => r.op === "recover")).toHaveLength(1);
+    } finally {
+      await player.close();
+    }
   });
 
   it("keeps an auto drag on the transport of its starting move", async () => {

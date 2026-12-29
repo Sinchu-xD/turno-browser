@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { chromium } from "patchright-core";
 import { expect, it, vi } from "vitest";
-import { HumanInput } from "../src/human-input.js";
+import { HumanInput, withHumanizeLevel } from "../src/human-input.js";
 import { nativeHelper, nativePackageName, nativeTarget } from "../src/native.js";
 import { OsPlayer } from "../src/os-input.js";
 import { findXvfb, startVirtualDisplay } from "../src/virtual-display.js";
@@ -45,6 +45,7 @@ it.skipIf(reason)(
         document.addEventListener("mousemove", e => {
           if (e.buttons === 1) document.body.dataset.drag = [e.clientX, e.clientY];
         });
+        document.addEventListener("wheel", e => document.body.dataset.wheel = [e.clientX, e.clientY]);
         document.addEventListener("mouseup", e => document.body.dataset.up = [e.clientX, e.clientY]);
       </script>`);
     });
@@ -125,6 +126,22 @@ it.skipIf(reason)(
       await view.mouse.up();
     }
     await expect.poll(() => page.locator("body").getAttribute("data-up")).toBe("262,205");
+    await page.evaluate(() => {
+      document.body.dataset.click = "";
+      document.body.dataset.wheel = "";
+    });
+    await withHumanizeLevel("off", async () => {
+      await view.mouse.wheel(0, -120);
+      await expect.poll(() => page.locator("body").getAttribute("data-wheel")).toBe("262,205");
+      await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+    });
+    await view.mouse.move(55, 55);
+    await withHumanizeLevel("off", async () => {
+      await human.wrapLocator(page.locator("#field"), page).hover();
+    });
+    await view.mouse.down();
+    await view.mouse.up();
+    await expect.poll(() => page.locator("body").getAttribute("data-click")).toMatch(/^field,/);
     const opened = page.waitForEvent("dialog");
     const closed = page.evaluate(() => window.alert("test")).catch(() => {});
     const dialog = await opened;
