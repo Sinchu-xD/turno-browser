@@ -105,7 +105,11 @@ require("node:readline").createInterface({input: process.stdin}).on("line", line
     ? { platform:"linux", display:mode === "wrong" ? "record" : process.env.DISPLAY }
     : { posted:events?.length };
   if (process.env.XAUTHORITY !== dir + "/auth") process.exit(2);
+  const down = op === "post" && events.some(e=>e.type==="down");
+  const person = () => console.log(JSON.stringify({event:"user-input", kind:"mouse", at:Date.now()}));
+  if (down && mode === "person-post") person();
   console.log(JSON.stringify({id, ok:true, result}));
+  if (down && mode === "person-held") setTimeout(()=>{person();person();},20);
   if (op === "post" && mode === "kill-held" && events.some(e=>e.type==="down"))
     setTimeout(()=>console.log(JSON.stringify({event:"kill"})),20);
   if (op === "post" && mode === "exit-held" && events.some(e=>e.type==="down")) {
@@ -685,7 +689,7 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     }
   });
 
-  it.each(["hover", "click", "dblclick", "setChecked", "dragTo"] as const)(
+  it.each(["hover", "click", "dblclick", "setChecked", "dragTo", "selectOption"] as const)(
     "refuses locator %s during a native drag without changing the button owner",
     async (method) => {
       const { player, page, view, input, requests, mouse } = setup();
@@ -703,7 +707,9 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
             ? target.setChecked(true)
             : method === "dragTo"
               ? target.dragTo(target)
-              : target[method]();
+              : method === "selectOption"
+                ? target.selectOption("first")
+                : target[method]();
         await expect(action).rejects.toMatchObject({
           code: "INPUT_REFUSED",
           message: expect.stringMatching(/release.*button/i),
@@ -721,6 +727,106 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
       }
     },
   );
+
+  it("releases a held button on a person's input without waiting for another tool", async () => {
+    const { player, view, requests } = setup("person-held");
+    try {
+      await view.mouse.move(100, 100);
+      await view.mouse.down();
+      await expect.poll(() => player.dragging).toBe(false);
+      expect(requests().filter((r) => r.op === "releaseAll")).toHaveLength(1);
+      await expect(view.mouse.up()).rejects.toThrow(/when a person took over.*Start a new drag/);
+      await view.mouse.move(110, 110);
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("releases a newly pressed button if a person's input precedes the post reply", async () => {
+    const { player, view, requests, takenOver } = setup("person-post");
+    try {
+      await view.mouse.move(100, 100);
+      await expect(view.mouse.down()).rejects.toMatchObject({ code: "INPUT_TAKEN_OVER" });
+      expect(player.dragging).toBe(false);
+      expect(requests().at(-1).op).toBe("releaseAll");
+      expect(takenOver).toHaveBeenCalledOnce();
+    } finally {
+      await player.close();
+    }
+  });
+
+  it.each(["click", "off click", "hover", "wheel", "box"] as const)(
+    "forgets a previous drag loss after a new %s",
+    async (action) => {
+      const { player, view, page, input } = setup("kill-held");
+      try {
+        await view.mouse.move(100, 100);
+        await view.mouse.down();
+        await expect.poll(() => player.dragging).toBe(false);
+        if (action === "click") await view.mouse.click(150, 120);
+        else if (action === "off click") await withHumanizeLevel("off", () => view.mouse.click(150, 120));
+        else if (action === "hover")
+          await withHumanizeLevel("off", () =>
+            input.wrapLocator({ hover: vi.fn() } as unknown as Locator, page).hover(),
+          );
+        else if (action === "box") await input.clickIn(page, { x: 50, y: 50, width: 90, height: 40 });
+        else await view.mouse.wheel(0, 120);
+        await view.mouse.move(160, 130);
+      } finally {
+        await player.close();
+      }
+    },
+  );
+
+  it.each(["dialog", "cdp", "focus", "key", "down", "click"] as const)(
+    "releases a drag on a %s failure before posting",
+    async (kind) => {
+      const { player, view, page, dialog, requests } = setup();
+      try {
+        await view.mouse.move(100, 100);
+        await view.mouse.down();
+        if (kind === "focus") vi.mocked(page.bringToFront).mockImplementationOnce(() => new Promise<void>(() => {}));
+        else if (kind !== "cdp") dialog.mockReturnValue(true);
+        const action = displayAction.run({ cdp: kind === "cdp", timeout: 30, pending: new Set() }, () => {
+          if (kind === "down") return view.mouse.down({ button: "right" });
+          if (kind === "key") return player.press("a");
+          if (kind === "click") return withHumanizeLevel("off", () => view.mouse.click(150, 120));
+          return view.mouse.wheel(0, 120);
+        });
+        await expect(action).rejects.toThrow(kind === "focus" ? /Timed out/ : /INPUT_REFUSED/);
+        expect(player.dragging).toBe(false);
+        expect(requests().at(-1).op).toBe("releaseAll");
+      } finally {
+        await player.close();
+      }
+    },
+  );
+
+  it("releases a drag if a wheel pause fails before the next notch", async () => {
+    const { player, page, requests } = setup();
+    const input = new HumanInput(
+      { level: "light", seed: 1 },
+      {
+        player: () => player,
+        now: () => 0,
+        sleep: async () => {
+          if (player.dragging) throw Error("wheel pause interrupted");
+        },
+      },
+    );
+    const view = input.wrapTab({ page }).page;
+    try {
+      await view.mouse.move(100, 100);
+      await view.mouse.down();
+      await expect(withHumanizeLevel("full", () => view.mouse.wheel(0, 720))).rejects.toThrow(
+        "wheel pause interrupted",
+      );
+      expect(player.dragging).toBe(false);
+      expect(requests().at(-1).op).toBe("releaseAll");
+    } finally {
+      await player.close();
+    }
+  });
 
   it("uses the held native button for the wheel under auto", async () => {
     const { player, page, mouse, requests } = setup();
