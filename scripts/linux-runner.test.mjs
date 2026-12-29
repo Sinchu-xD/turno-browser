@@ -17,7 +17,7 @@ const ROUTE =
   "((github.event_name == 'push' && github.ref == 'refs/heads/main') || " +
   "(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && " +
   "github.event.pull_request.user.login != 'dependabot[bot]')) && 'turno-linux-self-hosted' || 'ubuntu-latest'";
-const ROUTED = ["browser", "turno-input", "pull-request"];
+const ROUTED = ["browser", "turno-input", "native", "pull-request"];
 const want = (id) =>
   id === "browser" ? `\${{ matrix.os == 'ubuntu-latest' && (${ROUTE}) || matrix.os }}` : `\${{ ${ROUTE} }}`;
 
