@@ -57,6 +57,21 @@ if (!deps.length)
 
 const denied = deps.filter((d) => !allowed(d.license));
 
+// pnpm check runs without a Rust toolchain. The native job also verifies the
+// list against both locked Linux builds with --native.
+const snapshot = join(root, "native", "linked.json");
+if (process.argv.includes("--native")) {
+  const list = execFileSync(process.execPath, ["scripts/crate-licenses.mjs", "--addon", "--list"], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  const data = `[\n${JSON.parse(list)
+    .map((row) => `  ${JSON.stringify(row)}`)
+    .join(",\n")}\n]\n`;
+  if (process.argv.includes("--write")) writeFileSync(snapshot, data);
+  else if (readFileSync(snapshot, "utf8") !== data) throw new Error("Run node scripts/licenses.mjs --native --write");
+}
+const linked = JSON.parse(readFileSync(snapshot, "utf8"));
 const lines = [
   "# Third-party notices",
   "",
@@ -71,10 +86,18 @@ const lines = [
   "2022 The Instrument Serif Project Authors, under the SIL Open Font License 1.1 (`OFL.txt` beside",
   "the font).",
   "",
-  "The turno-input helper (`native/turno-input`) ships as static binaries in the npm packages",
+  "The static turno-input helper and the optional turno-native.node redactor share the npm packages",
   "`turno-browser-native-linux-x64` and `turno-browser-native-linux-arm64`, each with its own",
   "`THIRD_PARTY_LICENSES.txt`: the license texts of the Rust standard library and of every crate",
-  "linked into the binary, written by `node scripts/crate-licenses.mjs` when the release is built.",
+  "linked into the binaries, written by `node scripts/crate-licenses.mjs --addon` at release time.",
+  "",
+  "## Crates linked into the Linux packages",
+  "",
+  "Refresh this list with `node scripts/licenses.mjs --native --write`.",
+  "",
+  "| Crate | Version | License |",
+  "|---|---|---|",
+  ...linked.map((row) => `| ${row.join(" | ")} |`),
   "",
   "## Logos and marks of other products",
   "",

@@ -4,19 +4,19 @@
 // are left out: none of their code is in a binary. The release workflow attaches the result to
 // each turno-input release as THIRD_PARTY_LICENSES.txt, so the texts describe the binaries they
 // come with.
-//   node scripts/crate-licenses.mjs [--out <file>]
+//   node scripts/crate-licenses.mjs [--addon] [--out <file>]
+// --addon includes the optional Linux redactor in the native package notices.
 // The standard library's part comes from the pinned toolchain's own sources (the rust-src
 // component): its library Cargo.lock and vendored crates, resolved for `std` with every feature,
 // so it is a superset of what a build links whichever std features the release used.
-// Fails when a crate of turno-input declares a license scripts/allowed-licenses.mjs does not
-// allow, or when any crate ships no license file. Needs cargo and the toolchain native/turno-input
+// Fails when the native license list excludes a linked crate or its text is missing.
+// Needs cargo and the toolchain native/turno-input
 // pins (it runs in CI and in the release workflow, not in pnpm check).
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { allowed } from "./allowed-licenses.mjs";
 
 const crate = fileURLToPath(new URL("../native/turno-input", import.meta.url));
 const TARGETS = [
@@ -51,7 +51,13 @@ const run = (cmd, args, cwd = crate, env = {}) =>
     env: { ...process.env, RUSTUP_TOOLCHAIN: toolchain, ...env },
   });
 
-const { out } = parseArgs({ options: { out: { type: "string" } } }).values;
+const { out, addon, list } = parseArgs({
+  options: {
+    out: { type: "string" },
+    addon: { type: "boolean" },
+    list: { type: "boolean" },
+  },
+}).values;
 const problems = [];
 const rule = "=".repeat(78);
 const licenseFiles = (dir) =>
@@ -61,9 +67,9 @@ const licenseFiles = (dir) =>
 const texts = (dir) => licenseFiles(dir).flatMap((f) => [`--- ${f} ---`, readFileSync(join(dir, f), "utf8").trimEnd()]);
 
 /** The packages `cargo tree` reaches from `root` for the four targets, from `cargo metadata`. */
-function linked(cwd, treeArgs, metaArgs, env = {}) {
+function linked(cwd, treeArgs, metaArgs, env = {}, targets = TARGETS) {
   const seen = new Set();
-  for (const target of TARGETS) {
+  for (const target of targets) {
     const tree = run(
       "cargo",
       ["tree", ...treeArgs, "-e", "normal,no-proc-macro", "--target", target, "--prefix", "none", "--format", "{p}"],
@@ -89,14 +95,47 @@ const section = (title, url, body) => [rule, title, url ?? "", "", ...body].join
 // turno-input's own crates.
 // --frozen: the queries read what cargo already fetched (the build or `cargo fetch --locked` before
 // this) and write nothing.
-const own = linked(crate, ["--frozen"], ["--frozen"]);
+const own = linked(crate, ["--frozen"], ["--frozen"], {}, addon ? TARGETS.filter((t) => t.endsWith("-musl")) : TARGETS);
+const packages = own.packages.filter((p) => p.name !== "turno-input");
+const workspace = dirname(crate);
+if (addon) {
+  const redactor = linked(
+    workspace,
+    ["--frozen", "-p", "turno-native"],
+    ["--frozen"],
+    {},
+    TARGETS.filter((t) => t.endsWith("-linux-gnu")),
+  );
+  for (const p of redactor.packages) {
+    if (p.source && !packages.some((q) => q.id === p.id)) packages.push(p);
+  }
+}
+// Unicode-3.0 is a permissive, OSI-approved Unicode data license compatible with Apache-2.0.
+const permitted = new Set(["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "OFL-1.1", "Unicode-3.0"]);
 const sections = [];
-for (const p of own.packages.filter((p) => p.name !== "turno-input")) {
-  if (!p.license || !allowed(p.license))
-    problems.push(`${p.name} ${p.version}: license ${p.license ?? "not declared"} is not allowed`);
+for (const p of packages) {
+  const valid = p.license?.split(" AND ").every((part) =>
+    part
+      .replace(/[()]/g, "")
+      .split(" OR ")
+      .some((license) => permitted.has(license)),
+  );
+  if (!valid) problems.push(`${p.name} ${p.version}: license ${p.license ?? "not declared"} is not allowed`);
   const dir = dirname(p.manifest_path);
-  if (!licenseFiles(dir).length) problems.push(`${p.name} ${p.version}: the crate ships no license file`);
-  sections.push(section(`${p.name} ${p.version} (${p.license})`, p.repository, texts(dir)));
+  let files = texts(dir);
+  if ((p.name === "napi" || p.name === "napi-sys") && !files.length) {
+    // The two archives point at the same repository revision, whose root holds the MIT text.
+    const revision = JSON.parse(readFileSync(join(dir, ".cargo_vcs_info.json"), "utf8")).git.sha1;
+    if (revision !== "98c987fde39c24d6f59248efea50f7c0853122ad") throw new Error("Review native/napi-LICENSE.txt");
+    files = [readFileSync(join(workspace, "napi-LICENSE.txt"), "utf8").trimEnd()];
+  }
+  if (!files.length) problems.push(`${p.name} ${p.version}: the crate ships no license file`);
+  sections.push(section(`${p.name} ${p.version} (${p.license})`, p.repository, files));
+}
+if (list) {
+  if (problems.length) throw new Error(problems.join("\n"));
+  console.log(JSON.stringify(packages.map(({ name, version, license }) => [name, version, license]).sort()));
+  process.exit(0);
 }
 
 // The standard library. Its workspace declares an unstable cargo feature, which RUSTC_BOOTSTRAP
@@ -166,9 +205,9 @@ if (problems.length) process.exit(1);
 const version = own.packages.find((p) => p.name === "turno-input").version;
 const rustVersion = run("rustc", ["--version"]).trim().split(" ")[1];
 const text = [
-  `Third-party licenses of turno-input ${version}`,
+  `Third-party licenses of turno-input ${version}${addon ? " and turno-native" : ""}`,
   "",
-  "The turno-input binaries contain the crates below and the Rust standard library with the crates",
+  "The binaries contain the crates below and the Rust standard library with the crates",
   "it links. Each section names a crate, the license it declares and the license files it ships.",
   "",
   ...sections,
@@ -189,5 +228,5 @@ const text = [
 ].join("\n");
 if (out) writeFileSync(out, text);
 console.log(
-  `ok  ${own.packages.length - 1} crates, the Rust standard library and ${stdSections.length} of its sections, all with license files${out ? `: ${out}` : ""}`,
+  `ok  ${packages.length} crates, the Rust standard library and ${stdSections.length} of its sections, all with license files${out ? `: ${out}` : ""}`,
 );

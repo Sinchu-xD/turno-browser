@@ -114,3 +114,10 @@ path = "apps/docs/public/contributors/**"
 precedence = "override"
 SPDX-FileCopyrightText = "The contributor named in each file, or the picture's author"
 SPDX-License-Identifier = "LicenseRef-Contributor-Pictures"
+
+# Both napi crates omit the upstream license in their crate archives.
+[[annotations]]
+path = "native/napi-LICENSE.txt"
+precedence = "override"
+SPDX-FileCopyrightText = ["2020-present LongYinan", "2018 GitHub"]
+SPDX-License-Identifier = "MIT"

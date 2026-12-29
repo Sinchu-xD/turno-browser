@@ -1,0 +1,16 @@
+[package]
+name = "turno-native"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+
+[dependencies]
+turno-redactor = { path = "../turno-redactor" }
+napi = { version = "=3.6.0", default-features = false, features = ["napi8"] }
+napi-derive = { version = "=3.3.3", default-features = false, features = ["strict"] }
