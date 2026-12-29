@@ -1,3 +1,5 @@
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { type Server, createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -146,7 +148,109 @@ function chromePid(id: string): number {
   return pid!;
 }
 
+function liveGroup(pgid: number): number {
+  return execFileSync("/bin/ps", ["-A", "-o", "pgid=,stat="], { encoding: "utf8" })
+    .split("\n")
+    .filter((line) => {
+      const [group, state] = line.trim().split(/\s+/);
+      return Number(group) === pgid && !state?.startsWith("Z");
+    }).length;
+}
+
 describe.skipIf(reason !== undefined)(reason ? `real Chrome (skipped: ${reason})` : "real Chrome", () => {
+  it.skipIf(process.platform === "win32").each([
+    { mode: "default", env: {}, flags: [], guarded: false },
+    { mode: "env on", env: { TURNO_BROWSER_ORPHAN_GUARD: "on" }, flags: [], guarded: true },
+    { mode: "flag on", env: {}, flags: ["--orphan-guard", "on"], guarded: true },
+    { mode: "flag off", env: { TURNO_BROWSER_ORPHAN_GUARD: "on" }, flags: ["--orphan-guard=off"], guarded: false },
+  ])(
+    "handles SIGKILL with orphan guard $mode",
+    async ({ mode, env, flags, guarded }) => {
+      const id = "orphan-guard";
+      const r = await start(id, env as Record<string, string>, flags);
+      await navigate(r);
+      const pid = chromePid(id);
+      const before = liveGroup(pid);
+      expect(before).toBeGreaterThan(1);
+      if (guarded && process.platform === "linux") {
+        for (const target of [r.pid, pid])
+          expect(readFileSync(`/proc/${target}/limits`, "utf8")).toMatch(/^Max core file size\s+0\s+0\s+bytes/m);
+        expect(readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")).not.toContain("--no-sandbox");
+      }
+      // Freeze Chrome so closing its DevTools pipe cannot take the place of the watchdog.
+      process.kill(pid, "SIGSTOP");
+      process.kill(r.pid, "SIGKILL");
+      expect(await waitFor(() => !alive(r.pid), 5_000)).toBe(true);
+      const ended = await waitFor(() => liveGroup(pid) === 0 && sandboxProcesses(sb.home).length === 0, 3_000);
+      const after = liveGroup(pid);
+      console.log(`orphan guard ${mode}: group members ${before} -> ${after}`);
+      expect(ended).toBe(guarded);
+    },
+    60_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps Chrome while a frozen server outlives its agent",
+    async () => {
+      const agent = spawn(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+         import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+         const [bin, url, ...flags] = process.argv.slice(1);
+         const transport = new StdioClientTransport({ command: process.execPath,
+           args: [bin, "--identity", "parent", ...flags], env: process.env });
+         const client = new Client({ name: "parent", version: "1" });
+         await client.connect(transport);
+         const result = await client.callTool({ name: "browser_navigate", arguments: { url } });
+         if (result.isError) process.exit(1);
+         process.send(transport.pid);`,
+          bin,
+          pages.url("<title>parent</title>"),
+          ...(HEADED ? [] : ["--headless"]),
+        ],
+        {
+          cwd: pkg,
+          env: { ...sb.env, TURNO_BROWSER_ORPHAN_GUARD: "on" },
+          stdio: ["ignore", "ignore", "ignore", "ipc"],
+        },
+      );
+      let server: number | undefined;
+      try {
+        const ended = once(agent, "exit");
+        server = await Promise.race([
+          once(agent, "message").then(([pid]) => pid as number),
+          ended.then(() => {
+            throw new Error("the agent exited before opening Chrome");
+          }),
+        ]);
+        const pid = chromePid("parent");
+        const before = liveGroup(pid);
+        expect(before).toBeGreaterThan(1);
+        process.kill(server, "SIGSTOP");
+        agent.kill("SIGKILL");
+        await ended;
+        expect(alive(server)).toBe(true);
+        expect(await waitFor(() => liveGroup(pid) === 0, 500)).toBe(false);
+        const held = liveGroup(pid);
+        process.kill(server, "SIGCONT");
+        expect(await waitFor(() => liveGroup(pid) === 0 && !alive(server!), 5_000)).toBe(true);
+        console.log(
+          `agent-only SIGKILL: group members ${before} -> ${held} while server halted -> ${liveGroup(pid)} after resume`,
+        );
+      } finally {
+        if (agent.exitCode === null && agent.signalCode === null) agent.kill("SIGKILL");
+        if (server !== undefined && alive(server)) {
+          process.kill(server, "SIGCONT");
+          process.kill(server, "SIGTERM");
+        }
+      }
+    },
+    60_000,
+  );
+
   it(`closes Chrome after the generated idle limit${HEADED ? " while headed" : ""}, and opens it again on the next call`, async () => {
     const r = await start("idle", { TURNO_BROWSER_IDLE: "2s" });
     await navigate(r);

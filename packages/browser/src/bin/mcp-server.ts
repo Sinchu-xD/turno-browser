@@ -123,6 +123,12 @@ Input (wins over the identity's identity.json):
                            fast: nothing drawn
   --cursor <auto|on|off>   deprecated: use --presence (on is visual, off is fast, auto is auto)
 
+Process lifetime:
+  --orphan-guard <on|off>  clean up launched Chrome if the server dies (Linux and macOS),
+                           and limit Chrome core dumps on both. On Linux, prlimit also sets
+                           the server limit when available. Off by default. Also
+                           TURNO_BROWSER_ORPHAN_GUARD=on. Windows beta uses the existing cleanup.
+
 Results:
   --verify-flows <on|off>  on: check read-only steps once when a named or taught flow is
                            saved. The save result marks missing and unverified steps.
