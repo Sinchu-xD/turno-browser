@@ -657,9 +657,22 @@ export class HumanInput {
   }
 
   private async interruptedDrag(page: Page): Promise<never> {
+    if (await this.players.get(page)?.reportDragTakeover?.()) {
+      this.released.delete(page);
+      throw InputError.fromReply("INPUT_TAKEN_OVER");
+    }
     await this.checkReleased(page, "move");
     // A locator drag has no separate button tool tracking its release.
     throw new InputError("INPUT_REFUSED", "The mouse button was released during the drag. Start a new drag.");
+  }
+
+  private async releaseAfterFailure(player?: InputPlayer) {
+    try {
+      await player?.releaseDrag?.();
+    } catch {
+      // Keep the original input error and avoid logging helper output.
+      process.stderr.write("turno-browser-mcp: could not release a failed drag\n");
+    }
   }
 
   private checkLocatorPointer(page: Page) {
@@ -1161,19 +1174,15 @@ export class HumanInput {
         const player = this.player(page);
         await player.down();
         const native = player.dragging;
-        const checkDrag = () => {
-          if (native && !player.dragging)
-            throw new InputError("INPUT_REFUSED", "The mouse button was released during the drag. Start a new drag.");
-        };
         let box: Box | null = null;
         try {
           await this.sleep(this.rng.range(80, 200));
           box = await to.boundingBox({ timeout: PREPARE_TIMEOUT_MS });
-          checkDrag();
+          if (native && !player.dragging) return await this.interruptedDrag(page);
           if (box)
             await this.travel(page, pickPoint(box, this.rng), Math.min(box.width, box.height), l, undefined, box);
           await this.sleep(this.rng.range(60, 150));
-          checkDrag();
+          if (native && !player.dragging) return await this.interruptedDrag(page);
         } finally {
           if (native && !player.dragging) await player.releaseDrag?.();
           else await player.up();
@@ -1247,7 +1256,7 @@ export class HumanInput {
         } catch (error) {
           this.clearDrag(page);
           // Preparation may fail before the first move reaches the player.
-          if (held) await this.players.get(page)?.releaseDrag?.();
+          if (held) await this.releaseAfterFailure(this.players.get(page));
           throw error;
         }
       },
@@ -1270,7 +1279,6 @@ export class HumanInput {
         if (this.players.get(page)?.usingCdp && !this.nativeDrag(page)) this.positioned.set(page, mouse);
       },
       wheel: async (dx: number, dy: number) => {
-        this.released.delete(page);
         const level = this.levelFor(page, true);
         const drag = this.nativeDrag(page);
         try {
@@ -1292,7 +1300,7 @@ export class HumanInput {
           }
         } catch (error) {
           // A pause can fail before the next notch reaches the player.
-          if (drag?.dragging) await drag.releaseDrag?.();
+          if (drag?.dragging) await this.releaseAfterFailure(drag);
           throw error;
         }
       },

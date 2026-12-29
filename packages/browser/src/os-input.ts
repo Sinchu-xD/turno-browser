@@ -121,9 +121,8 @@ function connect(path: string, display: Display, dragEnded: (reason?: string) =>
   lines.on("line", (line) => {
     try {
       const reply = JSON.parse(line);
-      // During a post, a stop interrupts the tool and pauses the host. Between
-      // tools the host checks activity on the next call. Release here so the
-      // person can use the mouse immediately, even if no further call arrives.
+      // Release even if no further call arrives. A drag in progress checks
+      // the reason when it resumes after a pause between posts.
       if (reply.event === "user-input") {
         if (posting) person = true;
         else if (held.size && !pending)
@@ -343,9 +342,18 @@ export class OsPlayer implements InputPlayer {
   }
 
   private dragEnded?: (reason?: string) => void;
+  private dragTakenOver = false;
+  private continuingDrag = false;
 
   onDragEnd(listener: (reason?: string) => void) {
     this.dragEnded = listener;
+  }
+
+  async reportDragTakeover() {
+    if (!this.dragTakenOver) return false;
+    this.dragTakenOver = false;
+    await this.options.takenOver?.(this.page);
+    return true;
   }
 
   async releaseDrag() {
@@ -418,7 +426,17 @@ export class OsPlayer implements InputPlayer {
       this.disable(`unavailable: ${helper.reason}`);
       return;
     }
-    const client = connect(helper.path, this.options.display, (reason) => this.dragEnded?.(reason), this.options.log);
+    const client = connect(
+      helper.path,
+      this.options.display,
+      (reason) => {
+        // A post reports its own interruption, even during focus preparation.
+        const pending = this.continuingDrag ? undefined : reason;
+        this.dragTakenOver = pending === PERSON_TOOK_OVER;
+        this.dragEnded?.(pending);
+      },
+      this.options.log,
+    );
     try {
       await client.hello(recoveryOnly);
       if (recoveryOnly) await client.close();
@@ -439,13 +457,13 @@ export class OsPlayer implements InputPlayer {
       this.checkDrag();
       // A popup can take focus between two steps. Keep the original mapping
       // while a button is held so a probe cannot move the drag.
-      const continuing = this.dragging;
-      if (continuing) await this.focus();
+      this.continuingDrag = this.dragging;
+      if (this.continuingDrag) await this.focus();
       if (!this.client) await this.open();
       if (!this.client) return fallback();
       await this.client.post(events, () => {
         this.checkInput();
-        if (continuing && !this.dragging) throw InputError.fromReply("INPUT_TAKEN_OVER");
+        if (this.continuingDrag && !this.dragging) throw InputError.fromReply("INPUT_TAKEN_OVER");
       });
     } catch (e) {
       if (e instanceof RecoveryRefused) {
@@ -479,11 +497,13 @@ export class OsPlayer implements InputPlayer {
       const takenOver = e instanceof InputError && e.code === "INPUT_TAKEN_OVER";
       // A post may stop before or during playback. Confirm release in both cases.
       try {
-        if (this.dragging) await this.client?.cancelDrag(takenOver ? PERSON_TOOK_OVER : undefined);
+        if (this.dragging) await this.client?.cancelDrag();
       } finally {
         if (takenOver) await this.options.takenOver?.(this.page);
       }
       throw e;
+    } finally {
+      this.continuingDrag = false;
     }
   }
 
