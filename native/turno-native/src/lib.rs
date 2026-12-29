@@ -10,7 +10,7 @@
 
 use napi::{
     Error, Result,
-    bindgen_prelude::{Float64Array, Utf16String},
+    bindgen_prelude::{Buffer, Float64Array, Utf16String},
 };
 use napi_derive::napi;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -275,6 +275,30 @@ pub fn fit_transform(fit: Float64Array, observations: Float64Array) -> Option<Fl
         bottom_chrome: fit[12],
     };
     turno_captcha_core::geometry::fit_transform(&observations, &f).map(|o| vec![o[0], o[1]].into())
+}
+
+/// The verdict as the twin's `verdictText` prints it: a short status line, never a token.
+#[napi(js_name = "parseRecaptcha")]
+pub fn parse_recaptcha(body: Buffer) -> String {
+    turno_captcha_core::signals::parse_recaptcha(&body).to_string()
+}
+
+/// GeeTest's answer, the same short status line.
+#[napi(js_name = "parseGeetest")]
+pub fn parse_geetest(body: Buffer) -> String {
+    turno_captcha_core::signals::parse_geetest(&body).to_string()
+}
+
+/// The cookie names one `set-cookie` header sets, comma-joined.
+#[napi(js_name = "setCookieNames")]
+pub fn set_cookie_names(header: String) -> String {
+    turno_captcha_core::signals::set_cookie_names(&header).join(",")
+}
+
+/// Whether any of these `set-cookie` headers carries Cloudflare's clearance cookie.
+#[napi(js_name = "hasClearance")]
+pub fn has_clearance(headers: Vec<String>) -> bool {
+    turno_captcha_core::signals::has_clearance(&headers)
 }
 
 /// The persona of a seed, as the twin draws it: speed (three decimals), key pace and bend.
