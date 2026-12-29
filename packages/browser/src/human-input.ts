@@ -385,7 +385,13 @@ export class HumanInput {
   private readonly dragging = new WeakSet<Page>();
   private readonly released = new WeakMap<Page, { reason: string; move: boolean; up: boolean }>();
 
-  private checkReleased(page: Page, step: "move" | "up") {
+  private async checkReleased(page: Page, step: "move" | "up") {
+    // An idle helper can exit between the tool that pressed and the next tool.
+    if (this.openDrags.has(page) && !this.players.get(page)?.dragging) {
+      this.clearDrag(page);
+      this.released.set(page, { reason: "when turno-input exited", move: true, up: true });
+      await this.players.get(page)?.releaseDrag?.();
+    }
     const release = this.released.get(page);
     if (!release?.[step]) return;
     release[step] = false;
@@ -1122,16 +1128,25 @@ export class HumanInput {
         if (!from) return await original.dragTo(to, options);
         const timing = clickTiming(l, this.rng);
         await this.sleep(timing.beforePress);
-        await this.player(page).down();
+        const player = this.player(page);
+        await player.down();
+        const native = player.dragging;
+        const checkDrag = () => {
+          if (native && !player.dragging)
+            throw new InputError("INPUT_REFUSED", "turno-input exited with a button held. Start a new drag.");
+        };
         let box: Box | null = null;
         try {
           await this.sleep(this.rng.range(80, 200));
           box = await to.boundingBox({ timeout: PREPARE_TIMEOUT_MS });
+          checkDrag();
           if (box)
             await this.travel(page, pickPoint(box, this.rng), Math.min(box.width, box.height), l, undefined, box);
           await this.sleep(this.rng.range(60, 150));
+          checkDrag();
         } finally {
-          await this.player(page).up();
+          if (native && !player.dragging) await player.releaseDrag?.();
+          else await player.up();
         }
         if (!box) await original.dragTo(to, options);
       },
@@ -1170,7 +1185,7 @@ export class HumanInput {
               this.watchDrag(page);
             },
             up: async (options?: Parameters<InputPlayer["up"]>[0]) => {
-              this.checkReleased(page, "up");
+              await this.checkReleased(page, "up");
               const transport = buttons();
               try {
                 await transport.up(options);
@@ -1183,7 +1198,7 @@ export class HumanInput {
       move: async (x: number, y: number, options?: { steps?: number }) => {
         const l = this.levelFor(page, true);
         if (this.makePlayer === playwrightPlayer && l === "off") return await mouse.move(x, y, options);
-        this.checkReleased(page, "move");
+        if (this.makePlayer !== playwrightPlayer) await this.checkReleased(page, "move");
         // A drag can span several calls, each with a different level override.
         const held = this.dragging.has(page) ? buttons() : undefined;
         try {

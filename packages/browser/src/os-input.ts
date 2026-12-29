@@ -93,6 +93,7 @@ function connect(path: string, display: Display) {
   const lines = createInterface({ input: child.stdout });
   let id = 0;
   let stopped = false;
+  let lostDrag = false;
   const held = new Set<Button>();
   let posting = false;
   let pending: { resolve: (result: Record<string, unknown>) => void; reject: (e: Error) => void } | undefined;
@@ -101,6 +102,7 @@ function connect(path: string, display: Display) {
     held.clear();
   }
   const exit = () => {
+    if (held.size) lostDrag = true;
     if (!stopped && (posting || held.size)) needsRecovery.add(display);
     clearHeld();
     stopped = true;
@@ -197,6 +199,9 @@ function connect(path: string, display: Display) {
     },
     get dragging() {
       return held.size > 0;
+    },
+    get lostDrag() {
+      return lostDrag;
     },
     async cancelDrag() {
       if (!held.size || stopped) return;
@@ -305,7 +310,21 @@ export class OsPlayer implements InputPlayer {
   }
 
   async releaseDrag() {
+    if (this.client?.lostDrag) return this.recoverExit();
     await this.client?.cancelDrag();
+  }
+
+  private async recoverExit() {
+    this.client = undefined;
+    const last = this.restarted;
+    this.restarted = true;
+    try {
+      // The final helper only releases keys and buttons. It never receives a post.
+      await this.open(last);
+    } catch {
+      this.disable(last ? "exited twice and recovery failed" : "could not restart");
+    }
+    if (last) this.disable("exited twice");
   }
 
   private checkInput() {
@@ -390,22 +409,26 @@ export class OsPlayer implements InputPlayer {
         return fallback();
       }
       if (e instanceof Exited) {
-        this.client = undefined;
-        const last = this.restarted;
-        this.restarted = true;
-        if (!last && !e.sent) return this.post(events, fallback);
-        // The final helper only releases keys. It never receives a post.
-        if (e.sent) {
-          try {
-            await this.open(last);
-          } catch {
-            this.disable(last ? "exited twice and recovery failed" : "could not restart");
+        if (e.sent || this.client?.lostDrag) {
+          await this.recoverExit();
+          // A written post may already have played events. Never repeat it.
+          if (e.sent)
+            throw new InputError(
+              "INPUT_HELPER",
+              "turno-input exited during the input; part of it may have been played",
+            );
+          // The helper can exit between the last drag check and the post.
+          if (events.some((event) => event.type === "move" || event.type === "up"))
+            throw new InputError("INPUT_REFUSED", "turno-input exited with a button held. Start a new drag.");
+          if (!this.disabled) return this.post(events, fallback);
+        } else {
+          this.client = undefined;
+          if (!this.restarted) {
+            this.restarted = true;
+            return this.post(events, fallback);
           }
+          this.disable("exited twice");
         }
-        if (last) this.disable("exited twice");
-        // Only a written post could have played events. Never replay it on either transport.
-        if (e.sent)
-          throw new InputError("INPUT_HELPER", "turno-input exited during the input; part of it may have been played");
         return fallback();
       }
       if (e instanceof InputError && e.code === "INPUT_TAKEN_OVER") await this.options.takenOver?.(this.page);
