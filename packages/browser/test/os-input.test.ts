@@ -499,6 +499,30 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     }
   });
 
+  it("lets a new press replace a lost drag at the last point", async () => {
+    const { player, view, requests } = setup("exit-held");
+    try {
+      await view.mouse.move(90, 80);
+      await view.mouse.down();
+      await expect.poll(() => player.dragging).toBe(false);
+      await view.mouse.down();
+      await view.mouse.up();
+      expect(requests().filter((r) => r.op === "recover")).toHaveLength(1);
+      expect(
+        requests()
+          .filter((r) => r.op === "post")
+          .slice(-2)
+          .flatMap((r) => r.events),
+      ).toEqual([
+        { type: "move", x: 204, y: 384 },
+        { type: "down", button: "left" },
+        { type: "up", button: "left" },
+      ]);
+    } finally {
+      await player.close();
+    }
+  });
+
   it("stops a locator drag when the helper exits during its pause", async () => {
     const { player, page, requests } = setup("exit-held");
     const input = new HumanInput(

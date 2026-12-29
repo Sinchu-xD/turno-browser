@@ -385,13 +385,15 @@ export class HumanInput {
   private readonly dragging = new WeakSet<Page>();
   private readonly released = new WeakMap<Page, { reason: string; move: boolean; up: boolean }>();
 
-  private async checkReleased(page: Page, step: "move" | "up") {
+  private async checkReleased(page: Page, step: "move" | "up" | "down") {
     // An idle helper can exit between the tool that pressed and the next tool.
     if (this.openDrags.has(page) && !this.players.get(page)?.dragging) {
       this.clearDrag(page);
       this.released.set(page, { reason: "when turno-input exited", move: true, up: true });
       await this.players.get(page)?.releaseDrag?.();
     }
+    // A fresh press starts another drag, even if the last helper exited.
+    if (step === "down") return;
     const release = this.released.get(page);
     if (!release?.[step]) return;
     release[step] = false;
@@ -1175,6 +1177,7 @@ export class HumanInput {
         ? {}
         : {
             down: async (options?: Parameters<InputPlayer["down"]>[0]) => {
+              await this.checkReleased(page, "down");
               const transport = buttons();
               await transport.down(options);
               this.released.delete(page);
