@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Locator, Page } from "patchright-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AgentCursor, CursorInput } from "../src/agent-cursor.js";
@@ -71,6 +72,7 @@ it("maps CSS coordinates to screen pixels without counting a right panel as a le
 
 const fake = `#!/usr/bin/env node
 const fs = require("node:fs");
+const reply = require(${JSON.stringify(fileURLToPath(new URL("./fixtures/os-input-reply.cjs", import.meta.url)))});
 const dir = process.env.TURNO_INPUT_LOCK_DIR;
 const mode = fs.readFileSync(dir + "/mode", "utf8");
 require("node:readline").createInterface({input: process.stdin}).on("line", line => {
@@ -81,14 +83,8 @@ require("node:readline").createInterface({input: process.stdin}).on("line", line
   if (op === "recover" && mode === "die-recover") process.exit(1);
   if (op === "post" && events.some(e=>e.type==="up") && fs.existsSync(dir+"/refuseUp"))
     return console.log(JSON.stringify({id, ok:false, code:"INPUT_REFUSED"}));
-  if (op === "post" && fs.existsSync(dir+"/killPost")) {
-    fs.unlinkSync(dir+"/killPost");
-    console.log(JSON.stringify({event:"kill"}));
-  }
-  if (op === "post" && fs.existsSync(dir+"/takeOver")) {
-    fs.unlinkSync(dir+"/takeOver");
-    return console.log(JSON.stringify({id, ok:false, code:"INPUT_TAKEN_OVER"}));
-  }
+  const fault = op === "post" && ["killPost","takeOver","exitPost","timeoutPost"].find(f=>fs.existsSync(dir+"/"+f));
+  if (fault) fs.unlinkSync(dir+"/"+fault);
   if (op === "post" && mode === "refuse-recover") process.exit(1);
   if (op === "post" && mode === "once") {
     fs.writeFileSync(dir + "/mode", "");
@@ -101,14 +97,12 @@ require("node:readline").createInterface({input: process.stdin}).on("line", line
   }
   if (op === "post" && mode.startsWith("INPUT_"))
     return console.log(JSON.stringify({id, ok:false, code:mode, message:"test error"}));
-  const result = op === "hello"
-    ? { platform:"linux", display:mode === "wrong" ? "record" : process.env.DISPLAY }
-    : { posted:events?.length };
   if (process.env.XAUTHORITY !== dir + "/auth") process.exit(2);
   const down = op === "post" && events.some(e=>e.type==="down");
   const person = () => console.log(JSON.stringify({event:"user-input", kind:"mouse", at:Date.now()}));
   if (down && mode === "person-post") person();
-  console.log(JSON.stringify({id, ok:true, result}));
+  reply({id, op, events}, mode === "wrong" ? "record" : process.env.DISPLAY, fault,
+    message => console.log(JSON.stringify(message)), () => process.exit(1));
   if (down && mode === "person-held") setTimeout(()=>{person();person();},20);
   if (op === "post" && mode === "kill-held" && events.some(e=>e.type==="down"))
     setTimeout(()=>console.log(JSON.stringify({event:"kill"})),20);
@@ -512,6 +506,27 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     }
   });
 
+  it.each(["exitPost", "timeoutPost"])("preserves the release notice after a drag post fails (%s)", async (fault) => {
+    const { player, view, requests, takenOver } = setup();
+    try {
+      await view.mouse.move(90, 80);
+      await view.mouse.down();
+      sb.write(fault, "1");
+      await expect(view.mouse.move(120, 90)).rejects.toMatchObject({ code: "INPUT_HELPER" });
+      expect(player.dragging).toBe(false);
+      expect(requests().filter((r) => r.op === "recover")).toHaveLength(1);
+      const count = requests().length;
+      await expect(view.mouse.move(130, 100)).rejects.toMatchObject({
+        code: "INPUT_REFUSED",
+        message: expect.stringMatching(/released when turno-input exited.*Start a new drag/),
+      });
+      expect(requests()).toHaveLength(count);
+      expect(takenOver).not.toHaveBeenCalled();
+    } finally {
+      await player.close();
+    }
+  });
+
   it("lets a new press replace a lost drag at the last point", async () => {
     const { player, view, requests } = setup("exit-held");
     try {
@@ -645,6 +660,24 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     },
   );
 
+  it("keeps a locator drag error when releasing the button fails", async () => {
+    const { player, page, input } = setup();
+    const failure = Error("target disappeared");
+    const from = {
+      scrollIntoViewIfNeeded: vi.fn(),
+      boundingBox: async () => ({ x: 30, y: 45, width: 100, height: 30 }),
+    } as unknown as Locator;
+    const to = { boundingBox: vi.fn().mockRejectedValue(failure) } as unknown as Locator;
+    try {
+      sb.write("refuseUp", "1");
+      const release = vi.spyOn(player, "releaseDrag").mockRejectedValueOnce(Error("release failed"));
+      await expect(input.wrapLocator(from, page).dragTo(to)).rejects.toBe(failure);
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      await player.close();
+    }
+  });
+
   it("releases a locator drag if the call aborts in the pause after down", async () => {
     const { player, page, requests } = setup();
     const controller = new AbortController();
@@ -734,19 +767,28 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     },
   );
 
-  it("releases a held button on a person's input without waiting for another tool", async () => {
-    const { player, view, requests } = setup("person-held");
-    try {
-      await view.mouse.move(100, 100);
-      await view.mouse.down();
-      await expect.poll(() => player.dragging).toBe(false);
-      expect(requests().filter((r) => r.op === "releaseAll")).toHaveLength(1);
-      await expect(view.mouse.up()).rejects.toThrow(/when a person took over.*Start a new drag/);
-      await view.mouse.move(110, 110);
-    } finally {
-      await player.close();
-    }
-  });
+  it.each(["move", "up"] as const)(
+    "releases immediately and pauses on %s after a person intervenes between tools",
+    async (step) => {
+      const { player, view, requests, takenOver, page } = setup("person-held");
+      try {
+        await view.mouse.move(100, 100);
+        await view.mouse.down();
+        await expect.poll(() => player.dragging).toBe(false);
+        expect(requests().filter((r) => r.op === "releaseAll")).toHaveLength(1);
+        const count = requests().length;
+        await expect(step === "move" ? view.mouse.move(120, 110) : view.mouse.up()).rejects.toMatchObject({
+          code: "INPUT_TAKEN_OVER",
+        });
+        await view.mouse.up();
+        expect(requests()).toHaveLength(count);
+        await view.mouse.move(110, 110);
+        expect(takenOver).toHaveBeenCalledExactlyOnceWith(page);
+      } finally {
+        await player.close();
+      }
+    },
+  );
 
   it("releases a newly pressed button if a person's input precedes the post reply", async () => {
     const { player, view, requests, takenOver } = setup("person-post");
@@ -966,6 +1008,11 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
             code: "INPUT_REFUSED",
             message: expect.stringMatching(/Escape.*Start a new drag/),
           });
+        } else {
+          const count = a.requests().length;
+          await a.view.mouse.up();
+          expect(a.requests()).toHaveLength(count);
+          expect(a.takenOver).toHaveBeenCalledOnce();
         }
         await a.view.mouse.move(150, 120);
         expect(a.mouse.up).not.toHaveBeenCalled();
