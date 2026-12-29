@@ -37,6 +37,7 @@ const dragging = new WeakSet<Display>();
 interface Options {
   display: Display;
   helper?: () => NativeHelper;
+  dialog?: () => boolean;
   log: (line: string) => void;
   takenOver?: (page: Page) => Promise<void>;
 }
@@ -170,12 +171,13 @@ function connect(path: string, display: Display) {
       await recover();
       if (!recoveryOnly) await request("watch", { on: true });
     },
-    async post(events: OsEvent[]) {
+    async post(events: OsEvent[], check: () => void) {
       const duration = events.reduce(
         (ms, e) => ms + (e.type === "sleep" ? e.ms : e.type === "char" ? (e.holdMs ?? 0) : 0),
         0,
       );
       await recover();
+      check();
       posting = true;
       try {
         const result = await request("post", { events, waitMs: 500 }, duration + 500);
@@ -304,12 +306,21 @@ export class OsPlayer implements InputPlayer {
     await this.client?.cancelDrag();
   }
 
+  private checkInput() {
+    const action = displayAction.getStore();
+    if (action?.modal || this.options.dialog?.()) {
+      if (action) action.modal = true;
+      throw new InputError("INPUT_REFUSED", "A dialog interrupted input on this page");
+    }
+  }
+
   private checkDrag() {
     if (dragging.has(this.options.display) && !this.client?.dragging)
       throw new InputError("INPUT_BUSY", "Another tab has a mouse button held on this display");
   }
 
   private async focus() {
+    this.checkInput();
     if (this.usingCdp) return;
     this.checkDrag();
     try {
@@ -359,13 +370,14 @@ export class OsPlayer implements InputPlayer {
   }
 
   private async post(events: OsEvent[], fallback: () => Promise<void>): Promise<void> {
+    this.checkInput();
     // Submitted CDP input can still land after a timer fires. Keep the queue until it settles.
     if (this.usingCdp) return fallback();
     this.checkDrag();
     try {
       if (!this.client) await this.open();
       if (!this.client) return fallback();
-      await this.client.post(events);
+      await this.client.post(events, () => this.checkInput());
     } catch (e) {
       if (e instanceof RecoveryRefused) {
         this.disable("recovery refused");
@@ -397,6 +409,7 @@ export class OsPlayer implements InputPlayer {
   }
 
   async prepare(target?: Point) {
+    this.checkInput();
     if (this.usingCdp || this.client?.dragging) return;
     this.checkDrag();
     try {

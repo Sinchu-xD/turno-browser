@@ -1202,6 +1202,36 @@ export class HumanInput {
     });
   }
 
+  // Upstream can return the modal state before the callback finishes. Stop the
+  // callback at the next input and keep the display until it has unwound.
+  private modalRaces(tab: object) {
+    if (this.makePlayer === playwrightPlayer) return {};
+    type Task = () => Promise<unknown>;
+    const races: Record<string, (task: Task) => Promise<unknown>> = {};
+    for (const name of ["raceAgainstNewModalState", "raceAgainstModalStates"] as const) {
+      const race = (tab as Record<string, unknown>)[name];
+      if (typeof race !== "function") continue;
+      races[name] = async (task) => {
+        let pending: Promise<unknown> | undefined;
+        try {
+          return await race.call(tab, () => {
+            pending = task().finally(() => {
+              pending = undefined;
+            });
+            return pending;
+          });
+        } finally {
+          if (pending) {
+            const action = displayAction.getStore();
+            if (action) action.modal = true;
+            await pending.catch(() => {});
+          }
+        }
+      };
+    }
+    return races;
+  }
+
   /** A view of one of upstream's tabs whose locators, mouse and keyboard are humanized. */
   wrapTab<T extends object>(tab: T): T {
     const page = (tab as unknown as { page: Page }).page;
@@ -1211,6 +1241,7 @@ export class HumanInput {
     };
     const view = overlay(page, { mouse: this.wrapMouse(page), keyboard: this.wrapKeyboard(page) });
     return overlay(tab, {
+      ...this.modalRaces(tab),
       page: view,
       targetLocator: async (params: unknown) => {
         const r = await t.targetLocator(params);

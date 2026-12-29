@@ -1566,6 +1566,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
                     new OsPlayer(page, {
                       display,
                       log: logInput,
+                      dialog: () => !!this.dialogIn(page),
                       takenOver: async (page) => {
                         const running = await this.current?.catch(() => undefined);
                         await this.pauseForInput(page, running?.activity, { count: 1, at: Date.now() });

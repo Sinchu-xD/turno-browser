@@ -3,7 +3,7 @@ import type { Page } from "patchright-core";
 import type { Box, Point } from "./humanize.js";
 
 /** A stalled browser read changes transport only for the current display action. */
-export const displayAction = new AsyncLocalStorage<{ timeout: number; cdp: boolean }>();
+export const displayAction = new AsyncLocalStorage<{ timeout: number; cdp: boolean; modal?: boolean }>();
 export class BrowserTimeout extends Error {}
 
 export function boundBrowserCall<T>(task: Promise<T>, ms = displayAction.getStore()?.timeout): Promise<T> {
