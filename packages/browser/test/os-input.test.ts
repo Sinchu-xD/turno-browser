@@ -458,6 +458,24 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     }
   });
 
+  it("does not probe from another tab while the display has a button held", async () => {
+    const display = { display: ":42", xauthority: join(sb.home, "auth") };
+    const first = setup("", display);
+    const second = setup("", display);
+    try {
+      await first.view.mouse.move(500, 300);
+      await first.view.mouse.down();
+      await expect(second.player.prepare()).rejects.toMatchObject({ code: "INPUT_BUSY" });
+      expect(second.page.bringToFront).not.toHaveBeenCalled();
+      await first.view.mouse.up();
+      await second.player.prepare();
+      expect(second.page.bringToFront).toHaveBeenCalledOnce();
+    } finally {
+      await first.player.close();
+      await second.player.close();
+    }
+  });
+
   it.each(["light", "full"] as const)("uses Chrome's measured 120 pixels per notch at %s", async (level) => {
     const { player, view, requests } = setup();
     try {

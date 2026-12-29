@@ -32,6 +32,7 @@ export function osInputEnabled(settings: IdentitySettings | undefined, env: Node
 type Display = Pick<VirtualDisplay, "display" | "xauthority">;
 // All tabs of the browser share this display, even when their helpers differ.
 const needsRecovery = new WeakSet<Display>();
+const dragging = new WeakSet<Display>();
 
 interface Options {
   display: Display;
@@ -90,8 +91,13 @@ function connect(path: string, display: Display) {
   const held = new Set<Button>();
   let posting = false;
   let pending: { resolve: (result: Record<string, unknown>) => void; reject: (e: Error) => void } | undefined;
+  function clearHeld() {
+    if (held.size) dragging.delete(display);
+    held.clear();
+  }
   const exit = () => {
     if (!stopped && (posting || held.size)) needsRecovery.add(display);
+    clearHeld();
     stopped = true;
     pending?.reject(new Exited(posting));
   };
@@ -137,11 +143,11 @@ function connect(path: string, display: Display) {
     if (!needsRecovery.has(display)) return;
     await request("recover");
     needsRecovery.delete(display);
-    held.clear();
+    clearHeld();
   }
   async function release() {
     await request("releaseAll");
-    held.clear();
+    clearHeld();
   }
   return {
     async hello() {
@@ -167,8 +173,11 @@ function connect(path: string, display: Display) {
         const result = await request("post", { events, waitMs: 500 }, duration + 500);
         if (result?.posted !== events.length) throw new InputError("INPUT_HELPER", "Incomplete turno-input post");
         for (const event of events) {
-          if (event.type === "down") held.add(event.button);
-          if (event.type === "up") held.delete(event.button);
+          if (event.type === "down") {
+            held.add(event.button);
+            dragging.add(display);
+          }
+          if (event.type === "up" && held.delete(event.button) && !held.size) dragging.delete(display);
         }
       } finally {
         posting = false;
@@ -270,7 +279,13 @@ export class OsPlayer implements InputPlayer {
     return this.disabled || displayAction.getStore()?.cdp;
   }
 
+  private checkDrag() {
+    if (dragging.has(this.options.display) && !this.client?.dragging)
+      throw new InputError("INPUT_BUSY", "Another tab has a mouse button held on this display");
+  }
+
   private async focus() {
+    this.checkDrag();
     if (this.usingCdp) return;
     try {
       await boundBrowserCall(this.page.bringToFront(), displayAction.getStore()?.timeout ?? 3000);
@@ -312,6 +327,7 @@ export class OsPlayer implements InputPlayer {
   }
 
   private async post(events: OsEvent[], fallback: () => Promise<void>): Promise<void> {
+    this.checkDrag();
     if (this.usingCdp) return boundBrowserCall(fallback());
     try {
       if (!this.client) await this.open();
@@ -346,6 +362,7 @@ export class OsPlayer implements InputPlayer {
   }
 
   async prepare() {
+    this.checkDrag();
     if (this.usingCdp || this.client?.dragging) return;
     try {
       await this.calibrate();
