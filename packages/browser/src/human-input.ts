@@ -139,6 +139,7 @@ export function budgetWatched(id: string, env: NodeJS.ProcessEnv, health?: Healt
 export interface HumanInputOptions {
   player?: (page: Page) => InputPlayer;
   actionTimeout?: number;
+  session?: () => string | undefined;
   /** A stable name for the persona (the identity id); without it the seed or a random one. */
   persona?: string;
   /** Sites (host names) where `adaptive` starts at `full`. */
@@ -372,6 +373,50 @@ export class HumanInput {
   private readonly makePlayer: (page: Page) => InputPlayer;
   private readonly positioned = new WeakMap<Page, Pick<Page["mouse"], "move" | "down" | "up">>();
   private readonly dragging = new WeakSet<Page>();
+  private readonly session?: () => string | undefined;
+  private readonly openDrags = new Map<Page, { session: string | undefined; timer: ReturnType<typeof setTimeout> }>();
+
+  private clearDrag(page: Page) {
+    this.dragging.delete(page);
+    clearTimeout(this.openDrags.get(page)?.timer);
+    this.openDrags.delete(page);
+  }
+
+  /** Separate mouse tools can leave a button down after the call that pressed it. */
+  private watchDrag(page: Page) {
+    const player = this.players.get(page);
+    if (!player?.dragging) return;
+    const previous = this.openDrags.get(page);
+    clearTimeout(previous?.timer);
+    const timer = setTimeout(() => {
+      if (this.openDrags.get(page)?.timer === timer) void this.releaseDrag(page);
+    }, this.actionTimeout);
+    timer.unref();
+    this.openDrags.set(page, { session: previous?.session ?? this.session?.(), timer });
+  }
+
+  private async releaseDrag(page: Page) {
+    const drag = this.openDrags.get(page);
+    try {
+      await this.play(async () => {
+        // A queued cleanup must never release a newer drag.
+        if (!drag || this.openDrags.get(page) !== drag) return;
+        this.clearDrag(page);
+        await this.players.get(page)?.releaseDrag?.();
+      });
+    } catch {
+      if (this.openDrags.get(page) === drag) this.watchDrag(page);
+      process.stderr.write("turno-browser-mcp: could not release an idle drag\n");
+    }
+  }
+
+  endSession(session: string): Promise<void> | undefined {
+    // Only one page can hold the display's buttons.
+    for (const [page, drag] of this.openDrags) {
+      if (drag.session === session) return this.releaseDrag(page);
+    }
+    return undefined;
+  }
 
   handlesTool(name: string): boolean {
     return (
@@ -387,6 +432,7 @@ export class HumanInput {
     if (!player) {
       player = this.makePlayer(page);
       this.players.set(page, player);
+      if (player.releaseDrag) page.once("close", () => this.clearDrag(page));
     }
     return player;
   }
@@ -456,6 +502,7 @@ export class HumanInput {
   ) {
     this.makePlayer = options.player ?? playwrightPlayer;
     this.actionTimeout = options.actionTimeout ?? 5000;
+    this.session = options.session;
     const seed = settings.seed ?? randomInt(0, 2 ** 32);
     this.rng = new Rng(seed);
     this.persona = personaFor(settings.seed ?? (options.persona !== undefined ? hashSeed(options.persona) : seed));
@@ -1046,13 +1093,15 @@ export class HumanInput {
             down: async (options?: Parameters<InputPlayer["down"]>[0]) => {
               const transport = buttons();
               await transport.down(options);
-              this.positioned.set(page, transport);
+              this.positioned.set(page, displayAction.getStore()?.cdp ? mouse : transport);
               this.dragging.add(page);
+              this.watchDrag(page);
             },
             up: async (options?: Parameters<InputPlayer["up"]>[0]) => {
               const transport = buttons();
-              this.dragging.delete(page);
               await transport.up(options);
+              if (this.players.get(page)?.dragging) this.watchDrag(page);
+              else this.clearDrag(page);
             },
           }),
       move: async (x: number, y: number, options?: { steps?: number }) => {
@@ -1068,8 +1117,9 @@ export class HumanInput {
             await held!.move(x, y);
             this.pointers.set(page, { x, y });
           } else await this.travel(page, { x, y }, 40, l);
+          if (held) this.watchDrag(page);
         } catch (error) {
-          this.dragging.delete(page);
+          this.clearDrag(page);
           throw error;
         }
       },

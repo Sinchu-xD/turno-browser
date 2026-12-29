@@ -195,7 +195,15 @@ function connect(path: string, display: Display) {
       return held.size > 0;
     },
     async cancelDrag() {
-      if (held.size && !stopped) await release();
+      if (!held.size || stopped) return;
+      try {
+        await release();
+      } catch (error) {
+        needsRecovery.add(display);
+        clearHeld();
+        child.kill("SIGTERM");
+        throw error;
+      }
     },
     async close() {
       if (stopped) return;
@@ -286,6 +294,14 @@ export class OsPlayer implements InputPlayer {
 
   private get usingCdp() {
     return this.disabled || displayAction.getStore()?.cdp;
+  }
+
+  get dragging() {
+    return this.client?.dragging ?? false;
+  }
+
+  async releaseDrag() {
+    await this.client?.cancelDrag();
   }
 
   private checkDrag() {

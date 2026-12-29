@@ -18,6 +18,8 @@ export function boundBrowserCall<T>(task: Promise<T>, ms = displayAction.getStor
 export type InputPlayer = Pick<Page["mouse"], "move" | "down" | "up" | "click" | "wheel"> &
   Pick<Page["keyboard"], "press" | "insertText"> & {
     readonly wheelPixels?: number;
+    readonly dragging?: boolean;
+    releaseDrag?(): Promise<void>;
     /** Refresh the screen mapping before playing a pointer path. */
     prepare?(): Promise<void>;
     /** Prepare the page and return the part of a target reachable on the display. */

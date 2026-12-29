@@ -497,6 +497,7 @@ const calls = new AsyncLocalStorage<CallState>();
  * `actionBegan` says one did, which the watchdog's answer tells the agent.
  */
 interface CallState {
+  session: string;
   started: number;
   limit?: ScriptLimit;
   part?: string;
@@ -1560,6 +1561,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
             ...(display && helper?.state === "ok"
               ? {
                   actionTimeout: this.actionTimeout(),
+                  session: () => calls.getStore()?.session,
                   player: (page: Page) =>
                     new OsPlayer(page, {
                       display,
@@ -2220,6 +2222,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
         : [];
     };
     const state: CallState = {
+      session: key,
       started: performance.now(),
       ...(typeof limit === "number" ? {} : { limit, dialogCutoff: dialogRecheck(dialogs) }),
       ...(this.touchesBrowser(name) && (!this.launched?.isOpen() || this.sharing?.hasTab(key) === false)
@@ -5240,6 +5243,8 @@ class SessionBackend extends EventEmitter implements ServerBackend {
     const running = await current.catch(() => undefined);
     if (!running) return;
     running.cursor?.forget(session);
+    const release = running.input?.endSession(session);
+    if (release) await release;
     for (const [pattern, rule] of rules ?? []) await running.launched.context.unroute(pattern, rule).catch(() => {});
     const media = launchMedia(this.host.config.browser?.contextOptions);
     // A page a dialog holds does not answer: each tab gets 1 s, and one it misses keeps what it had.
