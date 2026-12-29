@@ -636,7 +636,9 @@ export class OsPlayer implements InputPlayer {
   async insertText(text: string) {
     // Text insertion is literal. X11 maps tabs and line breaks to focus and submit keys.
     if (this.usingCdp || /\p{Cc}/u.test(text)) return this.cdp.insertText(text);
-    await this.focus();
-    for (const ch of text) await this.post([{ type: "char", ch }], () => this.cdp.insertText(ch));
+    for (const ch of text) {
+      await this.focus();
+      await this.post([{ type: "char", ch }], () => this.cdp.insertText(ch));
+    }
   }
 }
