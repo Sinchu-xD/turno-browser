@@ -2,6 +2,7 @@ import { inspect } from "node:util";
 import type { Locator, Page } from "patchright-core";
 import type { ToolResult } from "./upstream.js";
 import { tokenLike } from "./storage-mask.js";
+import { MultiMatch } from "./multi-match.js";
 import { STAND_IN, UrlMask, standIn } from "./url-mask.js";
 
 /**
@@ -322,8 +323,49 @@ const MAX_MASKED_VALUES = 4096;
  */
 const MAX_LIVE_VALUES = 512;
 
+/**
+ * Shortest text the one-pass search (`TURNO_BROWSER_REDACT_ONE_PASS`) reads when the values
+ * changed since its last text: below it, building the search costs more than the searches it saves.
+ */
+const ONE_PASS_FROM = 16_384;
+/**
+ * Most UTF-16 code units of whole-value forms the one-pass search indexes: at most about 70 MB
+ * kept, and about 150 MB while it builds. Past it (a few very long masked values), the text is
+ * searched value by value, as with the setting off: the same result, without a search that could
+ * take the memory.
+ */
+const ONE_PASS_BUDGET = 2_000_000;
+
+/** The setting that turns the one-pass search of masked values on (off by default). */
+export function onePassByEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = env.TURNO_BROWSER_REDACT_ONE_PASS?.trim().toLowerCase();
+  return v === "1" || v === "on" || v === "true" || v === "yes";
+}
+
+/** What `e`'s value reads in a result. */
+function markOf(e: Entry): string {
+  return e.mark ?? `[vault: ${e.label}]`;
+}
+
+/** A map that counts its changes, so what is built from its values knows when to build again. */
+class CountedMap<K, V> extends Map<K, V> {
+  version = 0;
+  override set(key: K, value: V): this {
+    this.version++;
+    return super.set(key, value);
+  }
+  override delete(key: K): boolean {
+    this.version++;
+    return super.delete(key);
+  }
+  override clear(): void {
+    this.version++;
+    super.clear();
+  }
+}
+
 export class Redactor {
-  private readonly entries = new Map<string, Entry>();
+  private readonly entries = new CountedMap<string, Entry>();
   private readonly fields = new Set<string>();
   /** The newest strings of the guard's latest read (`maskLive`), masked whatever came after it. */
   private live = new Set<string>();
@@ -335,12 +377,36 @@ export class Redactor {
   /** How many strings of the latest read `maskLive` keeps: `MAX_LIVE_VALUES`. */
   private readonly maxLive: number;
 
+  /** Shortest text the one-pass search reads on fresh values, and its budget; undefined: off. */
+  private readonly onePass: { from: number; budget: number } | undefined;
+  /**
+   * The one-pass search over the masked values' whole-value forms, the values it holds, and the
+   * `entries` version it is of; no `match` when the forms were over the budget.
+   */
+  private search: { version: number; match?: MultiMatch; values: Set<string> } | undefined;
+
   /**
    * @param options.markId a new URL mark's id (`url-mask.ts`); random unless a test sets it.
    * @param options.liveValues in place of `MAX_LIVE_VALUES`, for a test.
+   * @param options.onePass search the masked values in one pass of a text (`onePassByEnv`): the
+   *   same result, found without reading the text once per value; `from` and `budget` in place of
+   *   `ONE_PASS_FROM` and `ONE_PASS_BUDGET`, for a test.
    */
-  constructor(options: { markId?: () => string; liveValues?: number } = {}) {
+  constructor(
+    options: {
+      markId?: () => string;
+      liveValues?: number;
+      onePass?: boolean | { from?: number; budget?: number };
+    } = {},
+  ) {
     this.maxLive = options.liveValues ?? MAX_LIVE_VALUES;
+    const { onePass } = options;
+    this.onePass = onePass
+      ? {
+          from: (onePass === true ? undefined : onePass.from) ?? ONE_PASS_FROM,
+          budget: (onePass === true ? undefined : onePass.budget) ?? ONE_PASS_BUDGET,
+        }
+      : undefined;
     // A value the URL mask learns may hold a vault value's stand-in (`alice.<token>` read as
     // `<stand-in>.<token>`): each piece around the stand-ins that reads as a token is learned, so
     // it is hidden in the page's text too, where the stand-in never shows.
@@ -540,7 +606,6 @@ export class Redactor {
       }
       if (!this.isMasked(value)) first.push([value, e]);
     }
-    const markOf = (e: Entry) => e.mark ?? `[vault: ${e.label}]`;
     // Longest first, so a value inside another value is handled by the longer one.
     const replace = (from: string, list: [string, Entry][], mark: (e: Entry) => string) => {
       let out = from;
@@ -573,11 +638,68 @@ export class Redactor {
         const e = this.entries.get(value);
         if (e) (e.word ? words : later).push([value, e]);
       }
-    if (later.length) out = replace(out, later, markOf);
+    if (later.length) out = replace(out, this.couldMatch(out, later), markOf);
     if (!words.length) return out;
     let low: string | undefined;
     const found = words.filter(([, e]) => matches(e, out, () => (low ??= out.toLowerCase())));
     return found.length ? this.urls.outside(out, (prose) => replace(prose, found, markOf)) : out;
+  }
+
+  /**
+   * The entries of `later` that can match at their turn in `text`'s replace, in their order; all
+   * of them unless the one-pass search is on (and worth building for `text`). The replace hides
+   * each in turn, longest first, in the text the earlier ones left, so a value can match there
+   * only if it is in `text` or crosses a mark put in before it. A mark starts and ends with one of
+   * a few characters (`[` and `]`), and any run of marks in the text starts with one and ends
+   * with one, so a value that crosses a mark holds one of those characters or lies inside a single
+   * mark. Every other entry (only whole-value forms, none of them in `text`) cannot match, and its
+   * search is skipped: the result is the same, without a walk of `text` per value. An entry the
+   * search does not hold (it came after the search was built) is always kept.
+   */
+  private couldMatch(text: string, later: [string, Entry][]): [string, Entry][] {
+    const options = this.onePass;
+    if (!options) return later;
+    let search = this.search;
+    if (search?.version !== this.entries.version) {
+      if (text.length < options.from) return later;
+      search = this.buildSearch(options.budget);
+      this.search = search;
+    }
+    const { match, values } = search;
+    if (!match) return later;
+    const found = match.find(text);
+    const marks = [...new Set(later.map(([, e]) => markOf(e)))];
+    const edges = [...new Set(marks.flatMap((m) => [m.charAt(0), m.charAt(m.length - 1)]))];
+    // Marks joined: one that crosses from a mark into the next holds the next one's first character.
+    const inMarks = match.find(marks.join(""));
+    const crosses = (v: string) => edges.some((c) => v.includes(c)) || inMarks.has(v);
+    return later.filter(
+      ([value, e]) => e.pattern || e.words || !values.has(value) || e.variants.some((v) => found.has(v) || crosses(v)),
+    );
+  }
+
+  /**
+   * The one-pass search over the whole-value forms of the masked values (those `text` may skip),
+   * without a matcher when they hold more than `budget` code units.
+   */
+  private buildSearch(budget: number): { version: number; match?: MultiMatch; values: Set<string> } {
+    const version = this.entries.version;
+    const values = new Set<string>();
+    const needles = new Set<string>();
+    let units = 0;
+    for (const set of [this.stale, this.live])
+      for (const value of set) {
+        const e = this.entries.get(value);
+        if (!e || e.word || values.has(value)) continue;
+        values.add(value);
+        for (const v of e.variants) {
+          if (needles.has(v)) continue;
+          needles.add(v);
+          units += v.length;
+          if (units > budget) return { version, values };
+        }
+      }
+    return { version, match: new MultiMatch([...needles]), values };
   }
 
   /** A tool result with every text part (and any string in structured content) redacted. */
