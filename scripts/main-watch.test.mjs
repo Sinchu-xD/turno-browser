@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -36,7 +36,7 @@ test("names a retried test once, without the attempts Vitest lists after it", ()
 
 test("main-watch: reports a failed push, nightly or by-hand run on main, and names the macOS ones", () => {
   const yml = readFileSync(new URL("../.github/workflows/main-watch.yml", import.meta.url), "utf8");
-  const when = /^ {4}if: (.*)$/m.exec(yml)?.[1] ?? "";
+  const when = yml.split("    if: >-\n")[1].split("\n    runs-on:")[0];
   for (const event of ["push", "schedule", "workflow_dispatch"])
     assert.match(when, new RegExp(`github\\.event\\.workflow_run\\.event == '${event}'`), event);
   const run = { html_url: "https://example.test/run", head_sha: "abcdef1234567890" };
@@ -180,7 +180,7 @@ test("main-watch: a nightly's Windows failures go apart, on the windows backlog 
 });
 
 /** Runs main-watch.mjs on `run` with a fake `gh` that answers `answers` (path -> JSON) and records every call. */
-function watch(run, answers, { labelExists = false } = {}) {
+function watch(run, answers, { labelExists = false, history, mode } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "main-watch-"));
   try {
     const gh = `#!/usr/bin/env node
@@ -193,29 +193,181 @@ const path = args[1].replace(/^repos\\/owner\\/repo\\//, "");
 if (path === "labels" && ${labelExists}) { console.error("gh: Validation Failed (HTTP 422) already_exists"); process.exit(1); }
 const answers = ${JSON.stringify(answers)};
 const key = Object.keys(answers).find((k) => path.startsWith(k));
+if (path.endsWith("/dispatches")) {
+  process.stdout.write(JSON.stringify({ workflow_run_id: answers[key][JSON.parse(input).inputs.linux_sha] }));
+  process.exit(0);
+}
 process.stdout.write(key ? JSON.stringify(answers[key]) : "{}");
 `;
     writeFileSync(join(dir, "gh"), gh, { mode: 0o755 });
     writeFileSync(join(dir, "event.json"), JSON.stringify({ workflow_run: run }));
-    const r = spawnSync(process.execPath, [new URL("./main-watch.mjs", import.meta.url).pathname], {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        PATH: `${dir}:${process.env.PATH}`,
-        GITHUB_REPOSITORY: "owner/repo",
-        GITHUB_EVENT_PATH: join(dir, "event.json"),
+    const r = spawnSync(
+      process.execPath,
+      [new URL("./main-watch.mjs", import.meta.url).pathname, ...(mode ? [mode] : [])],
+      {
+        encoding: "utf8",
+        cwd: history,
+        env: {
+          ...process.env,
+          PATH: `${dir}:${process.env.PATH}`,
+          GITHUB_REPOSITORY: "owner/repo",
+          GITHUB_EVENT_PATH: join(dir, "event.json"),
+          GITHUB_OUTPUT: join(dir, "output"),
+        },
       },
-    });
+    );
     const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n").map(JSON.parse);
     return {
       code: r.status,
       err: r.stderr,
+      output: existsSync(join(dir, "output")) ? readFileSync(join(dir, "output"), "utf8") : "",
       calls: calls.map((c) => ({ ...c, input: c.input && JSON.parse(c.input) })),
     };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+function mainHistory(t) {
+  const history = mkdtempSync(join(tmpdir(), "main-watch-history-"));
+  t.after(() => rmSync(history, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: history, encoding: "utf8" }).trim();
+  git("init", "-q");
+  const runs = ["success", "cancelled", "failure"].map((conclusion, sequence) => {
+    const id = sequence + 1;
+    git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", conclusion);
+    return {
+      id,
+      run_number: id,
+      run_attempt: 1,
+      workflow_id: 9,
+      event: "push",
+      name: "ci",
+      status: "completed",
+      created_at: new Date(0).toISOString(),
+      head_branch: "main",
+      head_repository: { full_name: "owner/repo" },
+      head_sha: git("rev-parse", "HEAD"),
+      conclusion,
+      html_url: `https://example.test/runs/${id}`,
+    };
+  });
+  return { history, runs };
+}
+
+test("main-watch records superseded install commits as unverified when the successor fails", (t) => {
+  const { history, runs } = mainHistory(t);
+  const [, skipped, head] = runs.map((run) => ({ ...run, name: "install" }));
+  const result = watch(
+    head,
+    {
+      "actions/runs/2/attempts/1/jobs": [{ jobs: [] }],
+      "actions/runs/3/attempts/1/jobs": [
+        { jobs: [{ id: 6, name: "install (ubuntu-latest)", conclusion: "failure", steps: [] }] },
+      ],
+      "actions/workflows/9/runs?": { workflow_runs: runs.toReversed() },
+      "issues?labels=main-red": [[{ number: 17, state: "open" }]],
+    },
+    { history },
+  );
+  assert.equal(result.code, 0, result.err);
+  assert.equal(result.output, "");
+  assert.match(
+    result.calls.at(-1).input.body,
+    new RegExp(
+      `${skipped.head_sha.slice(0, 7)}\u0060 unverified, install did not pass at ${head.head_sha.slice(0, 7)}`,
+    ),
+  );
+});
+
+test("main-watch resumes bisect after a dispatch error, preserving its run ids and remaining budget", (t) => {
+  const { history, runs } = mainHistory(t);
+  const [, skipped, head] = runs;
+  const check = (name) => ({ name, conclusion: "success", steps: [{ conclusion: "success" }] });
+  const linux = [
+    check("linux commit"),
+    check("build"),
+    check("turno-input (linux)"),
+    ...Array.from({ length: 6 }, (_, index) => check(`browser (ubuntu-latest, node 24, ${index})`)),
+  ];
+  const jobs = [{ jobs: linux }];
+  const finished = (id) => ({
+    ...head,
+    id,
+    status: "completed",
+    conclusion: "success",
+    html_url: `https://example.test/runs/${id}`,
+  });
+  const dispatch = "actions/workflows/ci.yml/dispatches";
+  const answers = {
+    "actions/runs/2/attempts/1/jobs": [{ jobs: [] }],
+    "actions/runs/3": head,
+    "actions/workflows/9/runs?": { workflow_runs: runs.toReversed() },
+    "issues/17/comments": [[]],
+    "issues?labels=main-red": [[{ number: 17, state: "open" }]],
+    "actions/workflows/ci.yml/runs?": [{ workflow_runs: [] }],
+    [dispatch]: { [skipped.head_sha]: 91, [head.head_sha]: 92 },
+    "actions/runs/91/attempts/1/jobs": jobs,
+    "actions/runs/92/attempts/1/jobs": jobs,
+    "actions/runs/91": finished(91),
+    "actions/runs/92": finished(92),
+  };
+  const save = (result) => {
+    for (const { path, input } of result.calls)
+      if (path.endsWith("/issues/17/comments") && input)
+        answers["issues/17/comments"][0].push({ user: { login: "github-actions[bot]" }, body: input.body });
+  };
+  const dispatched = (result) => result.calls.filter(({ path }) => path.endsWith("/dispatches"));
+  const failed = watch(head, { ...answers, [dispatch]: {} }, { history, mode: "bisect" });
+  assert.equal(failed.code, 1);
+  assert.match(failed.err, /did not return a run id/);
+  save(failed);
+  const recovered = watch(
+    head,
+    {
+      "actions/workflows/ci.yml/runs?event=workflow_dispatch&branch=main&actor=github-actions%5Bbot%5D&per_page=100&created=":
+        [
+          {
+            workflow_runs: [{ id: 91, display_title: `ci linux for ${skipped.head_sha} (${head.head_sha})` }],
+          },
+        ],
+      ...answers,
+    },
+    { history, mode: "bisect" },
+  );
+  assert.equal(recovered.code, 0, recovered.err);
+  assert.deepEqual(
+    dispatched(recovered).map(({ input }) => input.inputs.linux_sha),
+    [head.head_sha],
+  );
+  const interrupted = watch(head, { ...answers, [dispatch]: { [skipped.head_sha]: 91 } }, { history, mode: "bisect" });
+  assert.equal(interrupted.code, 1);
+  const probes = dispatched(interrupted);
+  assert.equal(probes.length, 2);
+  assert.ok(
+    interrupted.calls.indexOf(probes[1]) >
+      interrupted.calls.findIndex(({ path }) => path.endsWith("/91/attempts/1/jobs")),
+  );
+  save(interrupted);
+  const result = watch(head, answers, { history, mode: "bisect" });
+  assert.equal(result.code, 0, result.err);
+  assert.deepEqual(
+    dispatched(result).map(({ input }) => input),
+    [
+      {
+        ref: "main",
+        return_run_details: true,
+        inputs: { linux_sha: head.head_sha, bisect_head: head.head_sha },
+      },
+    ],
+  );
+  assert.match(result.calls.at(-1).input.body, /No commit reproduced the failure.*\n.*#665.*pull request/);
+  assert.match(result.calls.at(-1).input.body, /covered by [0-9a-f]{7}, green/);
+  save(result);
+  const replay = watch(head, answers, { history, mode: "bisect" });
+  assert.equal(replay.code, 0, replay.err);
+  assert.deepEqual(dispatched(replay), []);
+});
 
 test("main-watch: a failed nightly opens its backlog issue with the labels, or comments on the open one", () => {
   const run = {
@@ -266,7 +418,7 @@ test("main-watch: a failed nightly opens its backlog issue with the labels, or c
 
 test("main-watch: watches and reports a failed workflow analysis on main", () => {
   const yml = readFileSync(new URL("../.github/workflows/main-watch.yml", import.meta.url), "utf8");
-  assert.match(yml, /workflows: \[ci, zizmor\]/);
+  assert.match(yml, /workflows: \[ci, install, zizmor\]/);
   const run = { name: "zizmor", html_url: "https://example.test/run", head_sha: "abcdef1234567890", event: "push" };
   const jobs = [{ id: 1, name: "workflow analysis", conclusion: "failure", steps: [{ name: "Run zizmor" }] }];
   const result = comment(run, jobs, () => "adhoc-packages");
