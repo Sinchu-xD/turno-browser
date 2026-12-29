@@ -142,6 +142,19 @@ Process lifetime:
                            the server limit when available. Off by default. Also
                            TURNO_BROWSER_ORPHAN_GUARD=on. Windows beta uses the existing cleanup.
 
+Network:
+  --block-private <on|off> refuse requests to private, loopback and link-local addresses
+                           after resolution for HTTP(S), WebSocket and subresources through
+                           the proxy. Chrome launched by this server only. Speculative DNS
+                           and WebRTC or UDP outside the proxy are outside this check.
+                           Chrome disables QUIC and limits direct WebRTC UDP while enabled.
+                           The local SOCKS listener takes no authentication. It relays only
+                           to public addresses already reachable by local processes or to
+                           permitted loopback destinations.
+                           Off by default. Also TURNO_BROWSER_BLOCK_PRIVATE=on.
+  --allow-local <host:port> allow an exact destination that resolves only to loopback.
+                           Repeat for each destination. The server's own listeners are allowed.
+
 Results:
   --verify-flows <on|off>  on: check read-only steps once when a named or taught flow is
                            saved. The save result marks missing and unverified steps.
@@ -286,6 +299,8 @@ try {
 }
 if (connect !== undefined) {
   try {
+    if (process.env.TURNO_BROWSER_BLOCK_PRIVATE === "on")
+      throw new Error("set --block-private on the background server before connecting");
     await runConnect(connect, process.env, connectArgs);
   } catch (err) {
     process.stderr.write(`turno-browser-mcp: ${(err as Error).message}\n`);
@@ -414,6 +429,7 @@ await runHost(built.args, {
   ...(built.tuning ? { tuning: built.tuning } : {}),
   ...(built.engineFlags ? { engineFlags: built.engineFlags } : {}),
   ...(built.live ? { live: built.live } : {}),
+  ...(built.blockPrivate ? { blockPrivate: built.blockPrivate } : {}),
   nearest: nearestSetting(built.nearest, identity?.env ?? process.env),
   changeWaits: changeWaitsSetting(built.changeWaits, identity?.env ?? process.env),
   strictCaptures: strictCapturesSetting(built.strictCaptures, identity?.env ?? process.env),
