@@ -121,6 +121,7 @@ import { PageActivity } from "./page-activity.js";
 import { pageScriptsOn } from "./page-script-tool.js";
 import { consented } from "./consent.js";
 import { names } from "./names.js";
+import { withoutRefusedLaunchOptions } from "./launch-hygiene.js";
 import { NETWORK_TOOLS, redactNetworkText } from "./network-redact.js";
 import { CAPTURE_TOOL, type CaptureAccess, type SessionCapture, endCapture } from "./capture.js";
 import { SAVE_TOOL, type SaveAccess } from "./save-page.js";
@@ -1514,15 +1515,21 @@ class SessionBackend extends EventEmitter implements ServerBackend {
       const launched = await engine.launch({
         // Playwright writes a trace's raw files to tracesDir as it records: an identity's
         // recording keeps them in its own folder instead of the workspace (`recordings.ts`).
-        config: traces
-          ? {
-              ...config,
-              browser: {
-                ...config.browser,
-                launchOptions: { ...config.browser.launchOptions, tracesDir: tracesTmpDir(identity.id, identity.env) },
-              },
-            }
-          : config,
+        // The two refused flags come out whatever the source (`launch-hygiene.ts`).
+        config: withoutRefusedLaunchOptions(
+          traces
+            ? {
+                ...config,
+                browser: {
+                  ...config.browser,
+                  launchOptions: {
+                    ...config.browser.launchOptions,
+                    tracesDir: tracesTmpDir(identity.id, identity.env),
+                  },
+                },
+              }
+            : config,
+        ),
         clientInfo,
         cliOptions,
         title,

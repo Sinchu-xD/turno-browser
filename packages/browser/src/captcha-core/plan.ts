@@ -12,7 +12,7 @@
  * steps, and a release exactly on the answer.
  */
 
-import { type ActionLevel, type Box, type Persona, type Point, Rng, pickPoint } from "../humanize.js";
+import { type ActionLevel, type Box, type Persona, type Point, type Rng, pickPoint } from "../humanize.js";
 
 /**
  * The random state after a draw, as the addon returns it with every plan: moving a key seed

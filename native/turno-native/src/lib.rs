@@ -8,7 +8,10 @@
 //! Every export is wrapped in `catch_unwind`: a panic becomes an error with the code
 //! `NATIVE_PANIC`, which the facade turns into the TS twin for the rest of the process.
 
-use napi::{Error, Result, bindgen_prelude::Float64Array};
+use napi::{
+    Error, Result,
+    bindgen_prelude::{Float64Array, Utf16String},
+};
 use napi_derive::napi;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use turno_captcha_core::plan::{self, DragOptions, HoldOptions, Level, Point, Rect};
@@ -172,6 +175,30 @@ pub fn plan_along(
         let rows = quantized(plan::plan_along(&path, level, &mut rng, persona));
         packed(rng.state(), rows)
     })
+}
+
+/// The kit: 0 turnstile, 1 recaptcha, 2 hcaptcha, 3 friendlycaptcha, 4 geetest, 5 datadome,
+/// 6 perimeterx; -1 none. The same order as `KINDS` in `captcha-core/detect.ts`.
+const KINDS: [&str; 7] = [
+    "turnstile",
+    "recaptcha",
+    "hcaptcha",
+    "friendlycaptcha",
+    "geetest",
+    "datadome",
+    "perimeterx",
+];
+
+/// The widget a page holds, from its HTML, or -1 for none.
+#[napi(js_name = "scanHtml")]
+pub fn scan_html(html: Utf16String) -> i32 {
+    match turno_captcha_core::detect::scan_html(&html) {
+        Some(kind) => KINDS
+            .iter()
+            .position(|k| *k == kind.name())
+            .map_or(-1, |at| at as i32),
+        None => -1,
+    }
 }
 
 /// The persona of a seed, as the twin draws it: speed (three decimals), key pace and bend.

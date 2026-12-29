@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod detect;
 pub mod plan;
 pub mod rng;
 

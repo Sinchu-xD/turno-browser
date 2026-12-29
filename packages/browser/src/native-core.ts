@@ -22,6 +22,7 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { KINDS, type WidgetKind, scanHtml as twinScanHtml } from "./captcha-core/detect.js";
 import { type PlanRow, nextSeed, planHold, snappedDrag } from "./captcha-core/plan.js";
 import { type Persona, type Point, Rng, planMove } from "./humanize.js";
 
@@ -80,6 +81,7 @@ interface Addon {
   ): NativePlan;
   planHold(seed: number, rect: Float64Array, holdMs: number, wander: number, wanderMs: number): NativePlan;
   planAlong(seed: number, points: Float64Array, level: string, personaSeed: number): NativePlan;
+  scanHtml(html: string): number;
 }
 
 type PlannerName = "move" | "drag" | "hold" | "along";
@@ -136,6 +138,13 @@ function load(opts: LoadOptions = {}): State {
   } catch (err) {
     return { kind: "ts", reason: `${found.file}: ${(err as Error).message}` };
   }
+}
+
+/** A failed addon call: the twins from now on, said once, with no input in the line. */
+function fail(err: unknown): void {
+  const reason = (err as Error).message || "unknown error";
+  state = { kind: "fallback", reason };
+  console.error(`turno-browser: native planners unavailable (${reason}), using TS`);
 }
 
 function current(): State {
@@ -207,12 +216,29 @@ function run(
       }
       return unpack(plan);
     } catch (err) {
-      const reason = (err as Error).message || "unknown error";
-      state = { kind: "fallback", reason };
-      console.error(`turno-browser: native planners unavailable (${reason}), using TS`);
+      fail(err);
     }
   }
   return twin();
+}
+
+/**
+ * The widget a page holds, from its HTML: the addon's one-pass scan, or the twin's per-marker
+ * `includes` over `toLowerCase()` when it is off or fails. `undefined` for none, including a page
+ * too short to read (still loading).
+ */
+export function scanHtml(html: string): WidgetKind | undefined {
+  const now = current();
+  if (now.kind === "native") {
+    try {
+      const at = now.addon.scanHtml(html);
+      if (at < -1 || at >= KINDS.length) throw new Error("NATIVE_OUTPUT");
+      return at === -1 ? undefined : KINDS[at];
+    } catch (err) {
+      fail(err);
+    }
+  }
+  return twinScanHtml(html);
 }
 
 /** A move from `from` to `to`, ending exactly on `to`. `targetWidth` feeds Fitts' law. */
