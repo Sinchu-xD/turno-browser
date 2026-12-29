@@ -2,9 +2,10 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { type Gray, bestX, imageKind, scoreAt, slideDistance } from "../src/captcha-core/image.js";
-import { slideAnswer } from "../src/native-core.js";
+import { type Gray, bestX, imageKind, planeOf, scoreAt, slideDistance } from "../src/captcha-core/image.js";
+import { decodeGray, slideAnswer } from "../src/native-core.js";
 
 /**
  * The image work's first step: what a puzzle's body is, where a piece sits in a background, and
@@ -78,5 +79,55 @@ describe("the drag a slider asks for", () => {
       expect(native).toEqual(twin ?? null);
       expect(slideAnswer(best, start, scale)).toEqual(twin);
     }
+  });
+});
+
+/** The smallest PNG the decoder should read: two columns, black and white, a 2 by 1 RGB image. */
+function tinyPng(): Uint8Array {
+  const table = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (bytes: number[]) => {
+    let c = 0xffffffff;
+    for (const x of bytes) c = (table[(c ^ x) & 255]! ^ (c >>> 8)) >>> 0;
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const u32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  const chunk = (type: string, data: number[]) => {
+    const body = [...new TextEncoder().encode(type), ...data];
+    return [...u32(data.length), ...body, ...u32(crc(body))];
+  };
+  // The scanline filter byte and the two pixels, deflated as a PNG expects.
+  const compressed = deflateSync(Buffer.from([0, 0, 0, 0, 255, 255, 255]));
+  return Uint8Array.from([
+    0x89,
+    0x50,
+    0x4e,
+    0x47,
+    0x0d,
+    0x0a,
+    0x1a,
+    0x0a,
+    ...chunk("IHDR", [...u32(2), ...u32(1), 8, 2, 0, 0, 0]),
+    ...chunk("IDAT", [...compressed]),
+    ...chunk("IEND", []),
+  ]);
+}
+
+describe("decoding a puzzle's image", () => {
+  it.runIf(addon)("reads a PNG to its luma plane, black left and white right", () => {
+    const packed = addon!.decodeGray(tinyPng());
+    expect(packed).not.toBeNull();
+    const gray = planeOf(packed!);
+    expect([gray.width, gray.height]).toEqual([2, 1]);
+    expect(gray.pixels[0]).toBeLessThan(16);
+    expect(gray.pixels[1]).toBeGreaterThan(239);
+  });
+
+  it.runIf(addon)("has no plane for a body that is not an image", () => {
+    expect(addon!.decodeGray(Uint8Array.from([0x47, 0x49, 0x46]))).toBeNull();
+    expect(decodeGray(Uint8Array.from([0x47, 0x49, 0x46]))).toBeUndefined();
   });
 });

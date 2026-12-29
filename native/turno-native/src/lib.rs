@@ -369,7 +369,19 @@ pub fn turnstile_parts(
         .collect()
 }
 
-/// The CSS px a slider's drag covers: best minus start, scaled; `null` when there is no drag.
+/// A puzzle's image as the grayscale plane the scorer reads: `width`, `height`, then one byte per
+/// pixel row after row; `null` for a body that is not a PNG, a JPEG or a WebP, or is too large.
+#[napi(js_name = "decodeGray")]
+pub fn decode_gray(body: Buffer) -> Option<Buffer> {
+    let gray = turno_captcha_core::image::decode(&body).ok()?;
+    let mut out = Vec::with_capacity(8 + gray.pixels.len());
+    out.extend_from_slice(&gray.width.to_le_bytes());
+    out.extend_from_slice(&gray.height.to_le_bytes());
+    out.extend_from_slice(&gray.pixels);
+    Some(out.into())
+}
+
+/// The CSS px a slider's drag covers: best minus start, scaled; `null` when there is no drag./// The CSS px a slider's drag covers: best minus start, scaled; `null` when there is no drag.
 #[napi(js_name = "slideAnswer")]
 pub fn slide_answer(best_x_px: u32, start_x_px: u32, css_per_px: f64) -> Option<f64> {
     turno_captcha_core::image::slide_answer(best_x_px, start_x_px, css_per_px)

@@ -20,20 +20,50 @@ pub struct Gray {
     pub pixels: Vec<u8>,
 }
 
-/// A PNG or a JPEG, decoded to [`Gray`], or why it was not.
-pub fn decode(bytes: &[u8]) -> Result<Gray, String> {
-    let kind = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        "png"
+/// The image's format from its first bytes, or `None` when it is none of the three.
+pub fn format(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
     } else if bytes.starts_with(&[0xFF, 0xD8]) {
-        "jpeg"
+        Some("jpeg")
     } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        "webp"
+        Some("webp")
     } else {
-        return Err("not a PNG, a JPEG or a WebP image".to_string());
+        None
+    }
+}
+
+/// The largest image the core decodes: a puzzle's piece and background are a few hundred
+/// kilobytes, and a body over this is refused before it is expanded (a claimed size is a way to
+/// ask a process for memory it does not have).
+pub const MAX_PIXELS: u64 = 20_000_000;
+
+/// A PNG, a JPEG or a WebP body, decoded to [`Gray`] with the luma of its pixels, or why not.
+pub fn decode(bytes: &[u8]) -> Result<Gray, String> {
+    let kind = format(bytes).ok_or_else(|| "not a PNG, a JPEG or a WebP image".to_string())?;
+    let format = match kind {
+        "png" => image::ImageFormat::Png,
+        "jpeg" => image::ImageFormat::Jpeg,
+        _ => image::ImageFormat::WebP,
     };
-    // The decoders land in a later step of the image work; every caller that reaches this
-    // function today gets a sentence it can print instead of an answer.
-    Err(format!("{kind} decode is not in the core yet"))
+    let decoded = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .decode()
+        .map_err(|e| format!("{kind}: {e}"))?;
+    let (width, height) = (decoded.width(), decoded.height());
+    if width == 0 || height == 0 {
+        return Err(format!("{kind}: no pixels"));
+    }
+    if u64::from(width) * u64::from(height) > MAX_PIXELS {
+        return Err(format!(
+            "{kind}: {width} by {height} pixels, over the {MAX_PIXELS} the core decodes"
+        ));
+    }
+    let luma = decoded.to_luma8();
+    Ok(Gray {
+        width,
+        height,
+        pixels: luma.into_raw(),
+    })
 }
 
 /// A point on a plane.
@@ -171,17 +201,39 @@ mod tests {
 
     #[test]
     fn an_unknown_image_is_a_sentence_not_a_panic() {
+        assert_eq!(format(b""), None);
+        assert_eq!(format(b"GIF89a"), None);
+        assert_eq!(format(b"\x89PNG\r\n\x1a\nrest"), Some("png"));
+        assert_eq!(format(&[0xFF, 0xD8, 0xFF, 0xD9]), Some("jpeg"));
         assert!(decode(b"").is_err());
-        assert!(decode(b"GIF89a").is_err());
+        // A header that says PNG but holds no image: the decoder says so, and nothing panics.
         assert!(
-            decode(b"\x89PNG\r\n\x1a\nrest")
+            decode(b"\x89PNG\r\n\x1a\ntruncated")
                 .unwrap_err()
                 .contains("png")
         );
-        assert!(
-            decode(&[0xFF, 0xD8, 0xFF, 0xD9])
-                .unwrap_err()
-                .contains("jpeg")
-        );
+    }
+
+    #[test]
+    fn a_png_decodes_to_its_luma() {
+        // Two columns, black and white: the luma of each is exact whatever the encoder's gamma.
+        let mut png = Vec::new();
+        {
+            use image::ImageEncoder;
+            let encoder = image::codecs::png::PngEncoder::new(&mut png);
+            encoder
+                .write_image(
+                    &[0u8, 0, 0, 255, 255, 255],
+                    2,
+                    1,
+                    image::ExtendedColorType::Rgb8,
+                )
+                .unwrap();
+        }
+        let gray = decode(&png).expect("a two pixel PNG decodes");
+        assert_eq!((gray.width, gray.height), (2, 1));
+        assert_eq!(gray.pixels.len(), 2);
+        assert!(gray.pixels[0] < 16, "black column {}", gray.pixels[0]);
+        assert!(gray.pixels[1] > 239, "white column {}", gray.pixels[1]);
     }
 }

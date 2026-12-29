@@ -24,7 +24,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KINDS, type WidgetKind, scanHtml as twinScanHtml } from "./captcha-core/detect.js";
 import { type PlanRow, nextSeed, planHold, snappedDrag } from "./captcha-core/plan.js";
-import { slideDistance } from "./captcha-core/image.js";
+import { type Gray, planeOf, slideDistance } from "./captcha-core/image.js";
 import { recaptchaParts, turnstileParts } from "./captcha-core/token.js";
 import { type Persona, type Point, Rng, clickTiming, keyDelays, planMove } from "./humanize.js";
 
@@ -89,6 +89,7 @@ interface Addon {
   recaptchaParts(token: string, rresp: string): string[];
   turnstileParts(token: string, sitekey: string | null, action: string | null): string[];
   slideAnswer(bestXpx: number, startXpx: number, cssPerPx: number): number | null;
+  decodeGray(body: Uint8Array): Uint8Array | null;
 }
 
 type PlannerName = "move" | "drag" | "hold" | "along";
@@ -247,6 +248,24 @@ function tokenFields(
     }
   }
   return twin();
+}
+
+/**
+ * A puzzle's image decoded to the grayscale plane the scorer reads, from the addon when it loaded
+ * (`undefined` for a body it cannot read). The twin has no decoder: without the addon, an image
+ * stays a body the caller passes on to the solver.
+ */
+export function decodeGray(body: Uint8Array): Gray | undefined {
+  const now = current();
+  if (now.kind === "native") {
+    try {
+      const packed = now.addon.decodeGray(body);
+      return packed === null ? undefined : planeOf(packed);
+    } catch (err) {
+      fail(err);
+    }
+  }
+  return undefined;
 }
 
 /**

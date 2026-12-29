@@ -54,6 +54,12 @@ export function scoreAt(bg: Gray, piece: Gray, pieceTop: number, x: number): num
   return cov / Math.sqrt(varP * varB);
 }
 
+/** The plane a `decodeGray` answer carries: `width`, `height` as little-endian u32, then the pixels. */
+export function planeOf(packed: Uint8Array): Gray {
+  const view = new DataView(packed.buffer, packed.byteOffset, packed.byteLength);
+  return { width: view.getUint32(0, true), height: view.getUint32(4, true), pixels: packed.subarray(8) };
+}
+
 /** The x with the best score between `left` and `right`, and that score. */
 export function bestX(
   bg: Gray,
