@@ -391,6 +391,8 @@ export interface Host {
   factory: ServerBackendFactory;
   /** Hides vault values in a text this server is about to send. */
   redact(text: string): string;
+  /** Releases the host's stderr redactor after its writers have finished. */
+  close?(): void;
   /** The live view server, when the live view is on for the identity served. */
   live?: LiveServer;
   allowOwnPort?: PrivateNetwork["allowHostPort"];
@@ -6135,7 +6137,7 @@ export function createHost(options: HostOptions): Host {
     : undefined;
   void vaultRedaction?.refresh();
   // What the server says on stderr (server.log for a background server) leaves through it too.
-  if (options.identity) redactStream(process.stderr, redactor);
+  const stopRedacting = options.identity ? redactStream(process.stderr, redactor) : undefined;
   const guard = new VaultGuard();
   const agentCode = new AgentCode();
   // A page the guard holds is one a value went into: a route with a body of its own stays off its site.
@@ -6195,6 +6197,7 @@ export function createHost(options: HostOptions): Host {
     ...(live ? { live } : {}),
     ...(options.privateNetwork ? { allowOwnPort: options.privateNetwork.allowHostPort } : {}),
     redact: (text) => redactor.text(text),
+    ...(stopRedacting ? { close: stopRedacting } : {}),
     ...(pace ? { holding: () => pace.holding() } : {}),
     listTools: (client) => (client?.sampling === false ? withoutSampling : schemas).map(toMcpTool),
     factory: {
@@ -6425,7 +6428,11 @@ function createServer(host: Host, shared?: SharedBackend): Server {
   server.onclose = () => {
     previous?.();
     if (shared) shared.servers.delete(server);
-    else void own?.then((b) => b.dispose()).catch(() => {});
+    else {
+      // The live view and pending diagnostics can still log after the stdio connection ends.
+      // Keep stderr redaction active until the process exits.
+      void own?.then((b) => b.dispose()).catch(() => {});
+    }
   };
   return server;
 }
