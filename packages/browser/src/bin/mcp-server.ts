@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { type BuiltArgv, buildArgv, extractVerifyFlows } from "../argv.js";
 import { CURSOR_DEPRECATED } from "../presence.js";
 import { type BackgroundFlags, extractBackground, serveBackground, sharingOf } from "../background.js";
+import { takeCompact } from "../compact-output.js";
 import { extractConnect, runConnect } from "../connect.js";
 import { engineChoice } from "../engine.js";
 import { lightpandaCookieJar, sweepOrphanLightpandas } from "../engine-lightpanda.js";
@@ -44,6 +45,9 @@ Which browser: the identity's identity.json browser (chrome, edge, brave, chromi
 chrome-for-testing or a path; turno-browser set <id> --browser), else Google Chrome. The
 Playwright MCP flags --browser and --executable-path win over identity.json for this server.
 
+  --compact-output auto|on|off
+                           short plain text, auto for agents outside a terminal
+                           (TURNO_BROWSER_COMPACT, default off)
   --identity <id>          use the identity's saved profile (every agent session at once, each
                            in its own tabs, unless the identity's "sharing" is "session" or it
                            attaches to your Chrome)
@@ -240,8 +244,25 @@ Every other flag is a Playwright MCP flag:
 // Started by turno: its messages name commands the way turno types them.
 useNames(namesFor(process.env));
 
+let compact: boolean;
+try {
+  const parsed = takeCompact(process.argv.slice(2), process.env, Boolean(process.stdout.isTTY));
+  compact = parsed.compact;
+  process.argv.splice(2, process.argv.length - 2, ...parsed.argv);
+} catch (error) {
+  process.stderr.write(`turno-browser-mcp: ${(error as Error).message}\n`);
+  process.exit(2);
+}
 const help = process.argv.includes("--help") || process.argv.includes("-h");
-if (help) process.stdout.write(`${HELP}\n`);
+if (help) {
+  const text = compact
+    ? HELP.split("\n")
+        .map((line) => line.trim().replace(/ +/g, " "))
+        .filter(Boolean)
+        .join("\n")
+    : HELP;
+  process.stdout.write(`${text}\n`);
+}
 
 let connect: string | undefined;
 let connectArgs: string[] = [];
@@ -382,6 +403,7 @@ if (!captureCover && !help) process.stderr.write(`${COVER_OFF_LINE}\n`);
 if (identity && !background.background && !help) watchStdinCalls(identity.id, identity.env);
 await runHost(built.args, {
   browserFlag: process.argv.slice(2).some((arg) => arg === "--browser" || arg.startsWith("--browser=")),
+  compact,
   ...(identity ? { identity } : {}),
   ...(built.tuning ? { tuning: built.tuning } : {}),
   ...(built.engineFlags ? { engineFlags: built.engineFlags } : {}),

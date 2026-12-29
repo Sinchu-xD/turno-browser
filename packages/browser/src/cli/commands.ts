@@ -1,3 +1,4 @@
+import { isCompact } from "../compact-output.js";
 import {
   type Command,
   DRY_RUN,
@@ -148,7 +149,8 @@ function identities(c: Ctx, args: string[], io: Io): number {
   const width = Math.max(...list.map((i) => i.id.length));
   for (const i of list) {
     const state = i.inUse ? paint(io, "in use    ", "33") : paint(io, "not in use", "32");
-    io.out(`${i.id.padEnd(width)}  ${state}  ${tildify(i.dir, io.env)}`);
+    const dir = tildify(i.dir, io.env);
+    io.out(isCompact(io) ? `${i.id} ${state.trim()} ${dir}` : `${i.id.padEnd(width)}  ${state}  ${dir}`);
   }
   return 0;
 }
