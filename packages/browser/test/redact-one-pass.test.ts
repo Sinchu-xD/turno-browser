@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { redactorImplementation } from "../src/native.js";
 import { MultiMatch } from "../src/multi-match.js";
 import { onePassByEnv, Redactor, variantsOf, wellFormed } from "../src/redact.js";
 
@@ -150,13 +151,32 @@ function pair(liveValues?: number, budget?: number) {
     onePass: { from: 0, ...(budget === undefined ? {} : { budget }) },
     ...(liveValues === undefined ? {} : { liveValues }),
   });
+  let c = 0;
+  const native =
+    process.env.NATIVE_ORACLE === "1"
+      ? new Redactor({
+          markId: () => `m${++c}`,
+          onePass: { from: 0, budget },
+          liveValues,
+        })
+      : undefined;
   const both = (op: (r: Redactor) => void) => {
     op(reference);
     op(onePass);
+    if (native) op(native);
   };
   const same = (input: string, now = 1_000) => {
     const want = reference.text(input, now);
     const got = onePass.text(input, now);
+    if (native) {
+      vi.stubEnv("TURNO_BROWSER_NATIVE", "on");
+      try {
+        if (native.text(input, now) !== got || redactorImplementation() !== "native")
+          throw new Error("native one-pass difference or fallback");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
     if (got !== want) {
       let at = 0;
       while (at < want.length && want[at] === got[at]) at++;

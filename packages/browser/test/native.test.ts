@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type NativeManifest, nativeHelper, nativePackageName, nativeTarget } from "../src/native.js";
+import { type NativeManifest, nativeAddon, nativeHelper, nativePackageName, nativeTarget } from "../src/native.js";
 import { type Sandbox, sandbox } from "./helpers/sandbox.js";
 
 /** Which turno-input binary turno-browser would run, and when it refuses one. */
@@ -214,5 +214,29 @@ describe("nativeHelper", () => {
   it("finds no digest in a build from source, which writes no native.json", () => {
     // The tests run from src/, where no dist/native.json is written: absent, never an error.
     expect(nativeHelper({ platform: "linux", arch: "x64" })).toMatchObject({ state: "absent", target: "linux-x64" });
+  });
+});
+
+describe("native redactor", () => {
+  it("checks the addon independently and copies only its verified bytes", () => {
+    const dir = install();
+    const file = join(dir, "turno-native.node");
+    writeFileSync(file, BYTES, { mode: 0o644 });
+    const options = {
+      platform: "linux" as const,
+      arch: "x64",
+      version: "1.2.3",
+      packageDir: () => dir,
+      manifest: { ...manifest(), "turno-native": manifest()["turno-input"] },
+    };
+    expect(nativeAddon({ ...options, manifest: manifest() }).state).toBe("absent");
+    expect(nativeAddon({ ...options, version: "1.2.4" }).state).toBe("mismatch");
+    expect(nativeAddon(options)).toMatchObject({ state: "ok", path: file });
+    const extractDir = join(sb.home, "cache", "turno", "native");
+    const copy = join(extractDir, SHA, "turno-native.node");
+    expect(nativeAddon({ ...options, extractDir })).toMatchObject({ state: "ok", path: copy });
+    expect(readFileSync(copy, "utf8")).toBe(BYTES);
+    writeFileSync(file, BYTES.toUpperCase());
+    expect(nativeAddon(options)).toMatchObject({ state: "mismatch", reason: expect.stringContaining("SHA-256") });
   });
 });

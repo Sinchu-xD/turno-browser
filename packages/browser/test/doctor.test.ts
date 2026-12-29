@@ -64,6 +64,7 @@ const find = (checks: DoctorCheck[], area: string, text: RegExp) =>
 describe("browser doctor: Chrome and the system", () => {
   it("reports Chrome with its version and a smoke launch on a temporary profile", async () => {
     const { checks } = await doctor();
+    expect(find(checks, "system", /^one-pass redactor: TS/)).toMatchObject({ level: "info" });
     expect(checks.slice(0, 3)).toEqual([
       {
         area: "chrome",

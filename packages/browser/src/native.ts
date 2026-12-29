@@ -1,4 +1,4 @@
-// The turno-input binary turno-browser runs on Linux. It comes from the optional package of this
+// The Linux helper and optional redactor come from the native package of this
 // platform (turno-browser-native-linux-x64 or -arm64), which npm installs only on a matching
 // machine. The release workflow builds the binary, stages it in that package, and records its
 // SHA-256 in turno-browser's own dist/native.json, in the same run that packs both. A binary is
@@ -27,6 +27,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
+import { MultiMatch } from "./multi-match.js";
 
 /** The platforms that have a turno-input package: `${process.platform}-${process.arch}`. */
 const NATIVE_TARGETS = ["linux-x64", "linux-arm64"] as const;
@@ -34,6 +35,7 @@ export type NativeTarget = (typeof NATIVE_TARGETS)[number];
 
 /** dist/native.json: per target, the version and digest of the binary packed with this release. */
 export interface NativeManifest {
+  "turno-native"?: Partial<Record<NativeTarget, { version: string; sha256: string }>>;
   "turno-input"?: Partial<Record<NativeTarget, { version: string; sha256: string }>>;
 }
 
@@ -108,12 +110,24 @@ function readBytes(file: string): Buffer | string {
 
 /** Where turno-input is for this machine, and whether turno-browser may run it. */
 export function nativeHelper(opts: NativeOptions = {}): NativeHelper {
+  return checkedBinary("turno-input", opts);
+}
+
+export function nativeAddon(opts: NativeOptions = {}): NativeHelper {
+  return checkedBinary("turno-native", opts);
+}
+
+function checkedBinary(key: keyof NativeManifest, opts: NativeOptions): NativeHelper {
+  const helper = key === "turno-input";
+  const file = helper ? "bin/turno-input" : "turno-native.node";
   const target = nativeTarget(opts.platform ?? process.platform, opts.arch ?? process.arch);
-  if (!target) return { state: "absent", reason: "no turno-input package for this platform" };
+  if (!target) return { state: "absent", reason: `no ${key} package for this platform` };
   const manifest =
-    opts.manifest === undefined ? readJson<NativeManifest>(join(HERE, "native.json")) : (opts.manifest ?? undefined);
-  const want = manifest?.["turno-input"]?.[target];
-  if (!want) return { state: "absent", target, reason: "this turno-browser build records no turno-input digest" };
+    opts.manifest === undefined
+      ? readJson<NativeManifest>(join(HERE, "..", "dist", "native.json"))
+      : (opts.manifest ?? undefined);
+  const want = manifest?.[key]?.[target];
+  if (!want) return { state: "absent", target, reason: `this turno-browser build records no ${key} digest` };
   const name = nativePackageName(target);
   const dir = (opts.packageDir ?? defaultPackageDir)(name);
   if (!dir) return { state: "absent", target, reason: `${name} is not installed` };
@@ -125,18 +139,18 @@ export function nativeHelper(opts: NativeOptions = {}): NativeHelper {
       target,
       reason: `${name}@${pkg?.version ?? "?"} is not the version of turno-browser (${version ?? "?"})`,
     };
-  const path = join(dir, "bin", "turno-input");
+  const path = join(dir, file);
   let st: ReturnType<typeof statSync>;
   try {
-    st = statSync(path);
+    st = helper ? statSync(path) : lstatSync(path);
   } catch {
-    return { state: "mismatch", target, reason: `${name}@${pkg.version} has no bin/turno-input` };
+    return { state: "mismatch", target, reason: `${name}@${pkg.version} has no ${file}` };
   }
   if (!st.isFile()) return { state: "mismatch", target, path, reason: `${path} is not a file` };
   const extractDir = "extractDir" in opts ? opts.extractDir : isSea() ? nativeCacheDir() : undefined;
   // npm keeps the mode the tarball records, and the release workflow packs the binary as 755. A
   // copy gets its own mode, so the source's does not matter then.
-  if (!extractDir && (st.mode & 0o111) === 0)
+  if (helper && !extractDir && (st.mode & 0o111) === 0)
     return { state: "mismatch", target, path, reason: `${path} is not executable` };
   const bytes = readBytes(path);
   if (typeof bytes === "string")
@@ -146,13 +160,19 @@ export function nativeHelper(opts: NativeOptions = {}): NativeHelper {
     return { state: "mismatch", target, path, reason: `${path} does not have the SHA-256 this release recorded` };
   if (!extractDir) return { state: "ok", target, path, version: pkg.version, sha256 };
   try {
-    return { state: "ok", target, path: extract(bytes, sha256, extractDir), version: pkg.version, sha256 };
+    return {
+      state: "ok",
+      target,
+      path: extract(bytes, sha256, extractDir, helper ? key : file),
+      version: pkg.version,
+      sha256,
+    };
   } catch (err) {
     return {
       state: "mismatch",
       target,
       path,
-      reason: `could not copy turno-input to ${extractDir}: ${(err as Error).message}`,
+      reason: `could not copy ${key} to ${extractDir}: ${(err as Error).message}`,
     };
   }
 }
@@ -196,23 +216,23 @@ function goodCopy(file: string, sha256: string): boolean {
 }
 
 /**
- * The checked copy of `bytes` (whose digest is `sha256`) at `dir`/<sha256>/turno-input, mode 700:
+ * The checked copy of `bytes` (whose digest is `sha256`) at `dir`/<sha256>/<name>, mode 700:
  * kept when it still is this user's file with that digest, written again otherwise. `dir`, its
  * parent and the digest's folder must be private to this user (turno creates them so), and the
  * folder above them must not be writable by others. The copy is written to a new file of a random
  * name, opened exclusively without following links, then renamed into place, so a reader never
  * sees half a file and a link planted there is never written through.
  */
-function extract(bytes: Buffer, sha256: string, dir: string): string {
+function extract(bytes: Buffer, sha256: string, dir: string, name: string): string {
   if (!isAbsolute(dir)) throw new Error(`${dir} is not an absolute path`);
   const folder = join(dir, sha256);
-  const file = join(folder, "turno-input");
+  const file = join(folder, name);
   // The cache root may not exist yet on a new account: created private, like turno's own folders.
   mkdirSync(dirname(dirname(dir)), { recursive: true, mode: 0o700 });
   safeRoot(dirname(dirname(dir)));
   for (const d of [dirname(dir), dir, folder]) privateFolder(d);
   if (goodCopy(file, sha256)) return file;
-  const tmp = join(folder, `.turno-input-${process.pid}-${randomBytes(6).toString("hex")}`);
+  const tmp = join(folder, `.${name}-${process.pid}-${randomBytes(6).toString("hex")}`);
   const fd = openSync(
     tmp,
     constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0),
@@ -231,4 +251,72 @@ function extract(bytes: Buffer, sha256: string, dir: string): string {
   }
   if (!goodCopy(file, sha256)) throw new Error(`${file} does not hold what was written`);
   return file;
+}
+
+type Matcher = new (needles: readonly string[]) => { find(text: string): Uint32Array };
+let loaded: Matcher | null | undefined;
+
+function disable() {
+  if (loaded === null) return;
+  loaded = null;
+  // stderr may itself go through the redactor. Disable first and never print input or errors.
+  console.error("turno-browser: native redactor unavailable, using TS");
+}
+
+function matcherClass() {
+  if (process.env.TURNO_BROWSER_NATIVE !== "on") return;
+  if (loaded !== undefined) return loaded;
+  try {
+    const binary = nativeAddon();
+    if (binary.state === "ok") {
+      const { NativeMatcher } = createRequire(import.meta.url)(binary.path);
+      if (typeof NativeMatcher === "function" && typeof NativeMatcher.prototype?.find === "function") {
+        loaded = NativeMatcher as Matcher;
+        return loaded;
+      }
+    }
+  } catch {
+    // A missing dependency or an incompatible ABI has the same fallback as a rejected file.
+  }
+  disable();
+  return null;
+}
+
+export function redactorImplementation() {
+  return matcherClass() ? "native" : "TS";
+}
+
+/** A failed construction or search repeats that work in TS, including for existing redactors. */
+export function redactorMatcher(needles: readonly string[]): Pick<MultiMatch, "find"> {
+  const Matcher = matcherClass();
+  if (Matcher) {
+    try {
+      const matcher = new Matcher(needles);
+      let twin: MultiMatch | undefined;
+      return {
+        find(text) {
+          if (loaded && process.env.TURNO_BROWSER_NATIVE === "on") {
+            try {
+              const ids = matcher.find(text);
+              if (!(ids instanceof Uint32Array)) throw new Error("invalid result");
+              const found = new Set<string>();
+              for (const id of ids) {
+                const needle = needles[id];
+                if (!needle) throw new Error("invalid index");
+                found.add(needle);
+              }
+              return found;
+            } catch {
+              disable();
+            }
+          }
+          twin ??= new MultiMatch(needles);
+          return twin.find(text);
+        },
+      };
+    } catch {
+      disable();
+    }
+  }
+  return new MultiMatch(needles);
 }

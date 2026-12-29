@@ -2,7 +2,7 @@ import { inspect } from "node:util";
 import type { Locator, Page } from "patchright-core";
 import type { ToolResult } from "./upstream.js";
 import { tokenLike } from "./storage-mask.js";
-import { MultiMatch } from "./multi-match.js";
+import { redactorImplementation, redactorMatcher } from "./native.js";
 import { STAND_IN, UrlMask, standIn } from "./url-mask.js";
 
 /**
@@ -606,7 +606,13 @@ const ONE_PASS_BUDGET = 2_000_000;
 /** The setting that turns the one-pass search of masked values on (off by default). */
 export function onePassByEnv(env: NodeJS.ProcessEnv = process.env): boolean {
   const v = env.TURNO_BROWSER_REDACT_ONE_PASS?.trim().toLowerCase();
-  return v === "1" || v === "on" || v === "true" || v === "yes";
+  return (
+    v === "1" ||
+    v === "on" ||
+    v === "true" ||
+    v === "yes" ||
+    (env.TURNO_BROWSER_NATIVE === "on" && redactorImplementation() === "native")
+  );
 }
 
 /** What `e`'s value reads in a result. */
@@ -650,7 +656,7 @@ export class Redactor {
    * The one-pass search over the masked values' whole-value forms, the values it holds, and the
    * `entries` version it is of; no `match` when the forms were over the budget.
    */
-  private search: { version: number; match?: MultiMatch; values: Set<string> } | undefined;
+  private search: { version: number; match?: ReturnType<typeof redactorMatcher>; values: Set<string> } | undefined;
 
   /**
    * @param options.markId a new URL mark's id (`url-mask.ts`); random unless a test sets it.
@@ -1030,7 +1036,11 @@ export class Redactor {
    * The one-pass search over the whole-value forms of the masked values (those `text` may skip),
    * without a matcher when they hold more than `budget` code units.
    */
-  private buildSearch(budget: number): { version: number; match?: MultiMatch; values: Set<string> } {
+  private buildSearch(budget: number): {
+    version: number;
+    match?: ReturnType<typeof redactorMatcher>;
+    values: Set<string>;
+  } {
     const version = this.entries.version;
     const values = new Set<string>();
     const needles = new Set<string>();
@@ -1047,7 +1057,7 @@ export class Redactor {
           if (units > budget) return { version, values };
         }
       }
-    return { version, match: new MultiMatch([...needles]), values };
+    return { version, match: redactorMatcher([...needles]), values };
   }
 
   /** A tool result with every text part (and any string in structured content) redacted. */

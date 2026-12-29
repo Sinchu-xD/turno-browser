@@ -79,7 +79,7 @@ import {
 } from "./agent-mcp.js";
 import { vaultItem, vaultSite, vaultSummary } from "./vault.js";
 import { NEAREST_MS, nearestSetting } from "./nearest.js";
-import { type NativeHelper, nativeHelper, nativePackageName, nativeTarget } from "./native.js";
+import { type NativeHelper, nativeHelper, nativePackageName, nativeTarget, redactorImplementation } from "./native.js";
 
 /**
  * `turno browser doctor`: what a browser identity needs to work, one check per row,
@@ -1394,6 +1394,7 @@ async function collect(
     secretStoreCheck(env, platform, opts),
     ...codeHelperCheck(env, platform),
     ...nativeCheck(platform, opts.native),
+    { area: "system", level: "info", text: `one-pass redactor: ${redactorImplementation()}` },
     await memoryCheck(opts.memory ?? memoryPressureProbe()),
   );
   const ids = identityIds(env);
