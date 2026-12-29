@@ -370,6 +370,9 @@ export function callHumanizeLevel(args: Record<string, unknown>): { level?: Huma
   return { error: `_meta.humanize must be ${names}, not ${JSON.stringify(value)}` };
 }
 
+/** Cursor views and plain button tools share one page's input and dialog state. */
+export const cursorPages = new WeakMap<Page, Page>();
+
 /** The cursor consumes this plan on the first mouse move, without another locator read. */
 export const pointerPlans = new WeakMap<Page["mouse"], { from: Point; box: Box }>();
 
@@ -1122,19 +1125,19 @@ export class HumanInput {
     return wrapped;
   }
 
-  private cdpMouse(page: Page) {
+  private cdpMouse(page: Page, source = page) {
     if (this.makePlayer === playwrightPlayer) return page.mouse;
     let mouse = this.mice.get(page);
     if (!mouse) {
-      mouse = scopedCdp(page, page.mouse);
+      mouse = scopedCdp(page, source.mouse);
       this.mice.set(page, mouse);
     }
     return mouse;
   }
 
   /** A humanized view of the page's mouse (the coordinate tools). */
-  private wrapMouse(page: Page): Page["mouse"] {
-    const mouse = this.cdpMouse(page);
+  private wrapMouse(page: Page, source: Page): Page["mouse"] {
+    const mouse = this.cdpMouse(page, source);
     const buttons = () =>
       this.positioned.get(page) ?? (this.levelFor(page, true) === "off" ? mouse : this.player(page));
     return overlay(mouse, {
@@ -1214,8 +1217,8 @@ export class HumanInput {
   }
 
   /** A humanized view of the page's keyboard. */
-  private wrapKeyboard(page: Page): Page["keyboard"] {
-    const keyboard = this.makePlayer === playwrightPlayer ? page.keyboard : scopedCdp(page, page.keyboard);
+  private wrapKeyboard(page: Page, source: Page): Page["keyboard"] {
+    const keyboard = this.makePlayer === playwrightPlayer ? page.keyboard : scopedCdp(page, source.keyboard);
     return overlay(keyboard, {
       press: async (key: string, options?: { delay?: number }) => {
         // As typing does: no key to press for it, so it goes in like an IME commit. Only a text field
@@ -1277,12 +1280,13 @@ export class HumanInput {
 
   /** A view of one of upstream's tabs whose locators, mouse and keyboard are humanized. */
   wrapTab<T extends object>(tab: T): T {
-    const page = (tab as unknown as { page: Page }).page;
+    const source = (tab as unknown as { page: Page }).page;
+    const page = this.makePlayer === playwrightPlayer ? source : (cursorPages.get(source) ?? source);
     const t = tab as unknown as {
       targetLocator(params: unknown): Promise<TargetResult>;
       targetLocators(params: unknown): Promise<TargetResult[]>;
     };
-    const view = overlay(page, { mouse: this.wrapMouse(page), keyboard: this.wrapKeyboard(page) });
+    const view = overlay(source, { mouse: this.wrapMouse(page, source), keyboard: this.wrapKeyboard(page, source) });
     return overlay(tab, {
       ...this.modalRaces(tab),
       page: view,

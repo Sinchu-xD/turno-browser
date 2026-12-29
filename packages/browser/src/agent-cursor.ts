@@ -10,7 +10,7 @@ import {
   cursorOverlay,
 } from "./agent-cursor-overlay.js";
 import type { ActionKind, HumanCue, MarkKind } from "./live-effects.js";
-import { HUMANIZED_TOOLS, overlay as override, pointerPlans } from "./human-input.js";
+import { cursorPages, HUMANIZED_TOOLS, overlay as override, pointerPlans } from "./human-input.js";
 import type { PresenceLevel } from "./presence.js";
 import type { CursorMode } from "./settings.js";
 import { type UiLocale, uiStrings } from "./ui-strings.js";
@@ -1067,6 +1067,7 @@ export class CursorInput {
     if (!v) {
       v = override(page, { mouse: this.wrapMouse(page), keyboard: this.wrapKeyboard(page) });
       this.views.set(page, v);
+      cursorPages.set(v, page);
     }
     return v;
   }
