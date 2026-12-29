@@ -693,6 +693,21 @@ export function solveCaptchaTool(): TurnoTool {
       if (widget.kind === "geetest" && click) {
         const run = await solveGeetest({
           page,
+          // The tab's own requests hold the challenge the page asked for while it loaded: the
+          // same list `browser_network_requests` numbers (the first is the page itself).
+          requests: async () => {
+            const listed = (await ctx.stock?.tabRequests?.()) ?? [];
+            return listed.map(({ request }) => ({
+              url: request.url(),
+              body: async () =>
+                String(
+                  (await request
+                    .existingResponse()
+                    ?.body()
+                    .catch(() => "")) ?? "",
+                ),
+            }));
+          },
           context: page.context(),
           input: click!,
           identity,

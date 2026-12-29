@@ -5,12 +5,12 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { CreateMessageRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { deflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { flowsDir, readFlow } from "../src/flows.js";
 import { addIdentity } from "../src/identities.js";
 import { readSolves, reputationPath } from "../src/reputation.js";
 import { writeIdentitySettings } from "../src/settings.js";
+import { pngBytes } from "./helpers/captcha-fixture.js";
 import { chromeUnavailable, stopSandboxProcesses } from "./helpers/chrome.js";
 import { type FakeSecretStore, fakeSecretStore } from "./helpers/fake-secret-store.js";
 import { type Sandbox, sandbox } from "./helpers/sandbox.js";
@@ -79,39 +79,6 @@ const FRIENDLY = `<title>Sign up</title><form id="f"><div class="frc-captcha" da
  * Checkbox widgets for the click under consent: a frame of another origin (localhost) that
  * answers only a trusted click, with a token (Turnstile) or image puzzles (hCaptcha).
  */
-/** A 2 by 1 RGB PNG of two colors, as base64, and the bytes to read it back. */
-function pngBytes(width: number, height: number, f: (x: number, y: number) => [number, number, number]): Uint8Array {
-  const raw = Buffer.alloc((width * 3 + 1) * height);
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) raw.set(f(x, y), y * (width * 3 + 1) + 1 + x * 3);
-  const table = Array.from({ length: 256 }, (_, n) => {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    return c >>> 0;
-  });
-  const crc = (bytes: number[]) => {
-    let c = 0xffffffff;
-    for (const x of bytes) c = (table[(c ^ x) & 255]! ^ (c >>> 8)) >>> 0;
-    return (c ^ 0xffffffff) >>> 0;
-  };
-  const u32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
-  const chunk = (type: string, data: number[]) => {
-    const body = [...new TextEncoder().encode(type), ...data];
-    return [...u32(data.length), ...body, ...u32(crc(body))];
-  };
-  return Uint8Array.from([
-    0x89,
-    0x50,
-    0x4e,
-    0x47,
-    0x0d,
-    0x0a,
-    0x1a,
-    0x0a,
-    ...chunk("IHDR", [...u32(width), ...u32(height), 8, 2, 0, 0, 0]),
-    ...chunk("IDAT", [...deflateSync(raw)]),
-    ...chunk("IEND", []),
-  ]);
-}
 
 /** The GeeTest emulator's two images: a background with a stripe of the piece at x 120. */
 function geetestImages(): { bg: string; slice: string } {

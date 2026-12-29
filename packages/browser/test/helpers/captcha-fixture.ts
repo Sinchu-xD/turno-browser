@@ -1,5 +1,44 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { deflateSync } from "node:zlib";
+
+/** A PNG of the given size, each pixel from `f`, as the bytes a browser downloads. */
+export function pngBytes(
+  width: number,
+  height: number,
+  f: (x: number, y: number) => [number, number, number],
+): Uint8Array {
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) raw.set(f(x, y), y * (width * 3 + 1) + 1 + x * 3);
+  const table = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (bytes: number[]) => {
+    let c = 0xffffffff;
+    for (const x of bytes) c = (table[(c ^ x) & 255]! ^ (c >>> 8)) >>> 0;
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const u32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  const chunk = (type: string, data: number[]) => {
+    const body = [...new TextEncoder().encode(type), ...data];
+    return [...u32(data.length), ...body, ...u32(crc(body))];
+  };
+  return Uint8Array.from([
+    0x89,
+    0x50,
+    0x4e,
+    0x47,
+    0x0d,
+    0x0a,
+    0x1a,
+    0x0a,
+    ...chunk("IHDR", [...u32(width), ...u32(height), 8, 2, 0, 0, 0]),
+    ...chunk("IDAT", [...deflateSync(raw)]),
+    ...chunk("IEND", []),
+  ]);
+}
 
 /**
  * A captcha fixture site for the tests: one local server, one host name, pages that carry each

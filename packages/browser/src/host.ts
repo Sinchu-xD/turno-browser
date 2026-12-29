@@ -5233,6 +5233,11 @@ class SessionBackend extends EventEmitter implements ServerBackend {
         }
       },
       currentPage: current,
+      // The tab's own list: `browser_network_requests` reads the same one.
+      tabRequests: async () => {
+        const tab = backendContext(view.backend)?.currentTab();
+        return tab ? await tab.requests(false) : [];
+      },
       familyDialog: (own = false) => {
         const page = current();
         return page ? this.familyDialog(page, !own) : undefined;

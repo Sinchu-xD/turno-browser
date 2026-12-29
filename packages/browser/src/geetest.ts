@@ -22,6 +22,13 @@ import { personaFor } from "./humanize.js";
 import { decodeGray, drag, outlineAnswer } from "./native-core.js";
 import { type CaptchaSettings, allowedEndpoint } from "./opt-in-settings.js";
 
+/** One request of the tab, as upstream's tab keeps it (`upstream.ts`, `browser_network_requests`). */
+export interface TabRequest {
+  url: string;
+  /** The response body as text, when the tab still holds it; a request still arriving has none. */
+  body?: () => Promise<string | undefined>;
+}
+
 /** What a `/load` body told the page: the challenge it is, and the images it draws. */
 export interface GeetestChallenge {
   /** `slide` and the beta types (`nine`, `icon`, `winlinze`, `canvas`, `ai`...). */
@@ -101,6 +108,11 @@ interface GeetestSettings {
 
 export interface GeetestOptions {
   page: Page;
+  /**
+   * The tab's own requests, in order: the challenge the page asked for while it loaded is here
+   * even when the solver is called after it (the common case). Absent in a caller without a tab.
+   */
+  requests?: () => Promise<readonly TabRequest[]>;
   context: BrowserContext;
   /** The identity's human input, which keeps where its own pointer last was. */
   input: HumanInput;
@@ -113,7 +125,14 @@ export interface GeetestOptions {
   timeoutMs?: number;
 }
 
-const LOAD_PATTERN = /gcaptcha4\.geetest\.com\/(?:load|verify)/;
+// The GeeTest traffic, as the tab's request list names it.
+const GEETEST_TRAFFIC = "/gcaptcha4.geetest.com/";
+const VERIFY_TRAFFIC = `${GEETEST_TRAFFIC}verify`;
+
+/** Whether a request URL is a GeeTest `/load` answer or a `/verify` one. */
+export function isGeetestTraffic(url: string): boolean {
+  return url.includes(GEETEST_TRAFFIC);
+}
 
 /**
  * Answers one GeeTest slide. It listens to the page's network, waits for the challenge the page
@@ -128,19 +147,17 @@ export async function solveGeetest(options: GeetestOptions): Promise<GeetestRun>
     return { refusal: "captchaLocal.geetest is off and no solver is configured" };
   if (options.budgetExhausted) return { refusal: options.budgetExhausted };
 
+  // What the page asked for while it loaded, from the tab's own requests, before new listeners.
+  const early = options.requests ? await earlyChallenge(options.requests) : undefined;
   // The last challenge and the last verdict the page saw, filled as its answers arrive, in order.
   const seen: { challenge?: GeetestChallenge; verdict?: GeetestVerdict } = {};
   let proof: Promise<void> = Promise.resolve();
   const onResponse = (response: { url(): string; text(): Promise<string> }) => {
     const url = response.url();
-    if (!LOAD_PATTERN.test(url)) return;
+    if (!isGeetestTraffic(url)) return;
     proof = proof.then(async () => {
       const text = await response.text().catch(() => "");
       const parsed = readGeetest(text, url);
-      if (parsed?.kind === "verify") {
-        seen.verdict = parsed.verdict;
-        return;
-      }
       if (parsed?.kind !== "load") return;
       const json = /\{[\s\S]*\}/.exec(text)?.[0];
       const images = json ? geetestImages(JSON.parse(json) as Record<string, unknown>) : {};
@@ -165,8 +182,11 @@ export async function solveGeetest(options: GeetestOptions): Promise<GeetestRun>
     if (!allowed) return { state: "asked-again" };
     const started = Date.now();
     while (Date.now() - started < timeoutMs) {
+      // The verdict is read from the tab's own list: this page emits no network event here.
+      const verdict = await lateVerdict(options.requests);
+      if (verdict) return verdict;
       if (seen.verdict) return seen.verdict;
-      const challenge = seen.challenge;
+      const challenge = seen.challenge ?? early;
       if (challenge?.type === "slide" && challenge.bg && challenge.slice) {
         const button = page.locator(".geetest_btn").first();
         const box = await button.boundingBox({ timeout: 3_000 }).catch(() => null);
@@ -214,6 +234,32 @@ export async function solveGeetest(options: GeetestOptions): Promise<GeetestRun>
     if (!bg || !piece) return left;
     return bestX(bg, piece, Math.round(top), Math.max(0, left), bg.width - piece.width)?.x ?? left;
   }
+}
+
+/** The verdict of the last `/verify` the tab holds, from its own request list. */
+async function lateVerdict(requests: GeetestOptions["requests"]): Promise<GeetestVerdict | undefined> {
+  if (!requests) return undefined;
+  const list = await requests().catch(() => [] as readonly TabRequest[]);
+  const verify = [...list].reverse().find((r) => r.url.includes(VERIFY_TRAFFIC));
+  const text = await verify?.body?.().catch(() => undefined);
+  if (!verify || !text) return undefined;
+  const parsed = readGeetest(text, verify.url);
+  return parsed?.kind === "verify" ? parsed.verdict : undefined;
+}
+
+/** The last GeeTest `/load` the tab holds, with its images, from its own request list. */
+async function earlyChallenge(requests: () => Promise<readonly TabRequest[]>): Promise<GeetestChallenge | undefined> {
+  const list = await requests().catch(() => [] as readonly TabRequest[]);
+  for (const request of [...list].reverse()) {
+    if (!isGeetestTraffic(request.url)) continue;
+    const text = (await request.body?.().catch(() => undefined)) ?? "";
+    const parsed = readGeetest(text, request.url);
+    if (parsed?.kind !== "load") continue;
+    const json = /\{[\s\S]*\}/.exec(text)?.[0];
+    const images = json ? geetestImages(JSON.parse(json) as Record<string, unknown>) : {};
+    return { ...parsed.challenge, ...images };
+  }
+  return undefined;
 }
 
 /**
