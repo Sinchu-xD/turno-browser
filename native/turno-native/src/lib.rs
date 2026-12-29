@@ -1,0 +1,189 @@
+//! The captcha planners of `turno-captcha-core`, on the Node boundary.
+//!
+//! One call is one whole plan, never a step: crossing the boundary costs about a hundred
+//! nanoseconds, so a batched call is what keeps it out of the cadence. Rows go out as a
+//! `Float64Array` of `x, y, waitMs, buttons`, and every call returns the random state after the
+//! plan, so a run that mixes this addon with the TypeScript twin stays on one sequence.
+//!
+//! Every export is wrapped in `catch_unwind`: a panic becomes an error with the code
+//! `NATIVE_PANIC`, which the facade turns into the TS twin for the rest of the process.
+
+use napi::{Error, Result, bindgen_prelude::Float64Array};
+use napi_derive::napi;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use turno_captcha_core::plan::{self, DragOptions, HoldOptions, Level, Point, Rect};
+use turno_captcha_core::rng::{Persona, Rng};
+
+fn guarded<T>(run: impl FnOnce() -> T) -> Result<T> {
+    catch_unwind(AssertUnwindSafe(run)).map_err(|_| Error::from_reason("NATIVE_PANIC"))
+}
+
+fn level(name: &str) -> Result<Level> {
+    match name {
+        "light" => Ok(Level::Light),
+        "full" => Ok(Level::Full),
+        _ => Err(Error::from_reason("NATIVE_INPUT")),
+    }
+}
+
+/// A plan and the random state after it. Rows are `x, y, waitMs, buttons`.
+#[napi(object)]
+pub struct PackedPlan {
+    /// The random state after the plan. A number, not a `u32`: napi reads a `u32` back through a
+    /// `u32`, which JavaScript passes as a signed 32-bit integer, so the upper half would flip
+    /// negative. The twin's state is a double, and this one is too.
+    pub seed: f64,
+    pub rows: Float64Array,
+    /// The contract this build speaks; the oracle refuses a build whose value is not the one it
+    /// was written against.
+    pub abi: u32,
+}
+
+fn packed(seed: u32, rows: Vec<plan::PlanRow>) -> PackedPlan {
+    let mut out = Vec::with_capacity(rows.len() * 4);
+    for row in rows {
+        out.extend_from_slice(&row);
+    }
+    PackedPlan {
+        seed: f64::from(seed),
+        rows: out.into(),
+        abi: 1,
+    }
+}
+
+// The number of typed arguments is the JS signature; an options object would add a parse per
+// call and the plans are the hot path.
+#[allow(clippy::too_many_arguments)]
+#[napi(js_name = "planMove")]
+pub fn plan_move(
+    seed: u32,
+    from_x: f64,
+    from_y: f64,
+    to_x: f64,
+    to_y: f64,
+    target_width: f64,
+    level_name: String,
+    persona_seed: u32,
+) -> Result<PackedPlan> {
+    let level = level(&level_name)?;
+    guarded(|| {
+        let mut rng = Rng::new(seed);
+        let persona = turno_captcha_core::rng::persona_for(persona_seed);
+        let from = Point {
+            x: from_x,
+            y: from_y,
+        };
+        let to = Point { x: to_x, y: to_y };
+        let rows = plan::plan_move(from, to, target_width, level, &mut rng, persona);
+        packed(rng.state(), rows)
+    })
+}
+
+/// One CSS px in 256 steps: the `u16` subpixel of the input, so 256 x 256 px is the screen.
+const SUBPIXEL: f64 = 256.0;
+
+/// What the drag, the hold and the path return: every coordinate snapped to the 256th of a px
+/// the input draws, to the same place as their twin, so the oracle compares them exactly. The
+/// pointer's own physics, which reads a curve V8 computes, holds to a millionth.
+fn quantized(rows: Vec<plan::PlanRow>) -> Vec<plan::PlanRow> {
+    rows.into_iter()
+        .map(|[x, y, wait, buttons]| {
+            let q = |v: f64| (v * SUBPIXEL).round() / SUBPIXEL;
+            [q(x), q(y), wait, buttons]
+        })
+        .collect()
+}
+
+/// A drag from one point to another: `overshoot` px past the answer, then a settle back onto it,
+/// or a release where it stops (`release_at_overshoot`, DataDome's drop).
+#[allow(clippy::too_many_arguments)]
+#[napi(js_name = "planDrag")]
+pub fn plan_drag(
+    seed: u32,
+    from_x: f64,
+    from_y: f64,
+    to_x: f64,
+    to_y: f64,
+    overshoot: f64,
+    release_at_overshoot: bool,
+    level_name: String,
+    persona_seed: u32,
+) -> Result<PackedPlan> {
+    let level = level(&level_name)?;
+    guarded(|| {
+        let mut rng = Rng::new(seed);
+        let persona = turno_captcha_core::rng::persona_for(persona_seed);
+        let opts = DragOptions {
+            overshoot,
+            release_at_overshoot,
+        };
+        let from = Point {
+            x: from_x,
+            y: from_y,
+        };
+        let to = Point { x: to_x, y: to_y };
+        let rows = quantized(plan::plan_drag(from, to, opts, level, &mut rng, persona));
+        packed(rng.state(), rows)
+    })
+}
+
+/// A press and hold inside a box until `hold_ms` has passed, capped in the core.
+#[napi(js_name = "planHold")]
+pub fn plan_hold(
+    seed: u32,
+    rect: Float64Array,
+    hold_ms: f64,
+    wander: f64,
+    wander_ms: f64,
+) -> Result<PackedPlan> {
+    if rect.len() != 4 {
+        return Err(Error::from_reason("NATIVE_INPUT"));
+    }
+    guarded(|| {
+        let mut rng = Rng::new(seed);
+        let opts = HoldOptions { wander, wander_ms };
+        let box_: Rect = [rect[0], rect[1], rect[2], rect[3]];
+        let rows = quantized(plan::plan_hold(box_, hold_ms, opts, &mut rng));
+        packed(rng.state(), rows)
+    })
+}
+
+/// A drag along a polyline, as `x, y` pairs.
+#[napi(js_name = "planAlong")]
+pub fn plan_along(
+    seed: u32,
+    points: Float64Array,
+    level_name: String,
+    persona_seed: u32,
+) -> Result<PackedPlan> {
+    let level = level(&level_name)?;
+    if !points.len().is_multiple_of(2) || points.len() / 2 > plan::MAX_STEPS {
+        return Err(Error::from_reason("NATIVE_INPUT"));
+    }
+    guarded(|| {
+        let mut rng = Rng::new(seed);
+        let persona = turno_captcha_core::rng::persona_for(persona_seed);
+        let path: Vec<Point> = points
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| Point { x: p[0], y: p[1] })
+            .collect();
+        let rows = quantized(plan::plan_along(&path, level, &mut rng, persona));
+        packed(rng.state(), rows)
+    })
+}
+
+/// The persona of a seed, as the twin draws it: speed (three decimals), key pace and bend.
+#[napi(js_name = "personaFor")]
+pub fn persona_for(seed: u32) -> Persona {
+    turno_captcha_core::rng::persona_for(seed)
+}
+
+/// The contract this file was built against. A build tool that keeps older object files across
+/// a change of `PackedPlan` keeps the older reader; this value moves when the struct does, and
+/// the oracle refuses a build whose value is not the one it was written against.
+#[napi(js_name = "abiFingerprint")]
+pub fn abi_fingerprint() -> u32 {
+    2
+}

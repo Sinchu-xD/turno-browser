@@ -11,14 +11,6 @@
 export const BROWSER = "packages/browser/src/doctor.ts";
 
 export const DOCTOR_CHECKS = [
-  {
-    id: "browser-profile-permissions",
-    source: BROWSER,
-    match: "profile permissions:",
-    title: "Identity path permissions need attention",
-    why: "The optional check looks at the identity's profile and data folders and its vault index. It reports access for group or other accounts, different ownership, or an unreadable path.",
-    fix: "Run the command shown in the warning. Use mode 700 for a folder and mode 600 for the vault index. The check prints actions for you to run.",
-  },
   // turno browser doctor
   {
     id: "browser-ssh-session",
@@ -85,6 +77,13 @@ export const DOCTOR_CHECKS = [
     match: "one-time code helper unusable",
     title: "The one-time code helper cannot run",
     why: "TURNO_BROWSER_CODE_HELPER names the program browser_login asks for a code a site sends by email or SMS. Its value must be command: followed by the absolute path of an executable file; turno refuses any other value instead of signing in without the code.",
+  },
+  {
+    id: "browser-native-refused",
+    source: BROWSER,
+    match: "turno-input refused",
+    title: "turno-browser refuses its turno-input binary",
+    why: "On Linux, turno-browser takes turno-input from its optional package turno-browser-native-linux-x64 or -arm64, and accepts it only when that package has turno-browser's version and the binary has the SHA-256 the release recorded in turno-browser itself. A package left from another version, a partial install, a changed file or one this user cannot read fails that check, so turno-browser does not use the binary.",
   },
   {
     id: "browser-display-not-set",

@@ -110,6 +110,10 @@ export const MACOS_PATHS = [
  */
 export const MACOS_LEFT_OUT = [
   {
+    path: "packages/browser/src/native-core.ts",
+    why: "picks the shared library's file by platform; the loader tests run on every platform's job",
+  },
+  {
     path: "packages/browser/src/doctor.ts",
     why: "picks the text of a doctor check by its platform argument, tested per platform on Linux",
   },
