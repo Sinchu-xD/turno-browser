@@ -79,7 +79,7 @@ class Exited extends InputError {
 }
 
 /** One request at a time. Unsolicited notifications have no request id. */
-function connect(path: string, display: Display) {
+function connect(path: string, display: Display, dragEnded: (reason?: string) => void) {
   const child = spawn(path, [], {
     env: {
       PATH: process.env.PATH,
@@ -94,17 +94,20 @@ function connect(path: string, display: Display) {
   let id = 0;
   let stopped = false;
   let lostDrag = false;
+  let killed = false;
   const held = new Set<Button>();
   let posting = false;
   let pending: { resolve: (result: Record<string, unknown>) => void; reject: (e: Error) => void } | undefined;
-  function clearHeld() {
-    if (held.size) dragging.delete(display);
+  function clearHeld(reason?: string) {
+    if (!held.size) return;
+    dragging.delete(display);
     held.clear();
+    dragEnded(reason);
   }
   const exit = () => {
     if (held.size) lostDrag = true;
     if (!stopped && (posting || held.size)) needsRecovery.add(display);
-    clearHeld();
+    clearHeld("when turno-input exited");
     stopped = true;
     pending?.reject(new Exited(posting));
   };
@@ -112,15 +115,19 @@ function connect(path: string, display: Display) {
   child.stdin.on("error", exit);
   lines.on("close", exit);
   lines.on("line", (line) => {
-    if (!pending) return;
     try {
       const reply = JSON.parse(line);
-      if (reply.event) return;
+      // Double Escape releases the buttons even between requests.
+      if (reply.event === "kill") {
+        killed = true;
+        clearHeld("after double Escape");
+      }
+      if (reply.event || !pending) return;
       if (reply.id !== id || typeof reply.ok !== "boolean") throw Error();
       if (reply.ok) pending.resolve(reply.result);
       else pending.reject(InputError.fromReply(reply.code));
     } catch {
-      pending.reject(new InputError("INPUT_HELPER", "Invalid turno-input response"));
+      pending?.reject(new InputError("INPUT_HELPER", "Invalid turno-input response"));
     }
   });
   async function request(op: string, args: object = {}, duration = 0) {
@@ -158,9 +165,9 @@ function connect(path: string, display: Display) {
     needsRecovery.delete(display);
     clearHeld();
   }
-  async function release() {
+  async function release(reason?: string) {
     await request("releaseAll");
-    clearHeld();
+    clearHeld(reason);
   }
   return {
     async hello(recoveryOnly: boolean) {
@@ -183,15 +190,20 @@ function connect(path: string, display: Display) {
       await recover();
       check();
       posting = true;
+      killed = false;
       try {
         const result = await request("post", { events, waitMs: 500 }, duration + 500);
+        if (killed) throw InputError.fromReply("INPUT_TAKEN_OVER");
         if (result?.posted !== events.length) throw new InputError("INPUT_HELPER", "Incomplete turno-input post");
         for (const event of events) {
           if (event.type === "down") {
             held.add(event.button);
             dragging.add(display);
           }
-          if (event.type === "up" && held.delete(event.button) && !held.size) dragging.delete(display);
+          if (event.type === "up" && held.has(event.button)) {
+            if (held.size === 1) clearHeld();
+            else held.delete(event.button);
+          }
         }
       } finally {
         posting = false;
@@ -203,13 +215,13 @@ function connect(path: string, display: Display) {
     get lostDrag() {
       return lostDrag;
     },
-    async cancelDrag() {
+    async cancelDrag(reason?: string) {
       if (!held.size || stopped) return;
       try {
-        await release();
+        await release(reason);
       } catch (error) {
         needsRecovery.add(display);
-        clearHeld();
+        clearHeld(reason);
         child.kill("SIGTERM");
         throw error;
       }
@@ -309,6 +321,12 @@ export class OsPlayer implements InputPlayer {
     return this.client?.dragging ?? false;
   }
 
+  private dragEnded?: (reason?: string) => void;
+
+  onDragEnd(listener: (reason?: string) => void) {
+    this.dragEnded = listener;
+  }
+
   async releaseDrag() {
     if (this.client?.lostDrag) return this.recoverExit();
     await this.client?.cancelDrag();
@@ -379,7 +397,7 @@ export class OsPlayer implements InputPlayer {
       this.disable(`unavailable: ${helper.reason}`);
       return;
     }
-    const client = connect(helper.path, this.options.display);
+    const client = connect(helper.path, this.options.display, (reason) => this.dragEnded?.(reason));
     try {
       await client.hello(recoveryOnly);
       if (recoveryOnly) await client.close();
@@ -431,8 +449,14 @@ export class OsPlayer implements InputPlayer {
         }
         return fallback();
       }
-      if (e instanceof InputError && e.code === "INPUT_TAKEN_OVER") await this.options.takenOver?.(this.page);
       if (e instanceof InputError && e.code === "INPUT_UNTYPABLE") return fallback();
+      const takenOver = e instanceof InputError && e.code === "INPUT_TAKEN_OVER";
+      // A post may stop before or during playback. Confirm release in both cases.
+      try {
+        if (this.dragging) await this.client?.cancelDrag(takenOver ? "when a person took over" : undefined);
+      } finally {
+        if (takenOver) await this.options.takenOver?.(this.page);
+      }
       throw e;
     }
   }

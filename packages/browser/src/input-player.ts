@@ -110,6 +110,8 @@ export type InputPlayer = Pick<Page["mouse"], "move" | "down" | "up" | "click" |
     readonly dragging?: boolean;
     readonly usingCdp?: boolean;
     releaseDrag?(): Promise<void>;
+    /** The last button was released. A reason marks an interrupted drag. */
+    onDragEnd?(listener: (reason?: string) => void): void;
     /** Refresh the screen mapping before playing a pointer path. */
     prepare?(target?: Point): Promise<void>;
     /** Prepare the page and return the part of a target reachable on the display. */

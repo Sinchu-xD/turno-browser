@@ -386,16 +386,11 @@ export class HumanInput {
   private readonly released = new WeakMap<Page, string>();
 
   private async checkReleased(page: Page, step: "move" | "up" | "down") {
-    // An idle helper can exit between the tool that pressed and the next tool.
-    if (this.openDrags.has(page) && !this.players.get(page)?.dragging) {
-      this.clearDrag(page);
-      this.released.set(page, "when turno-input exited");
-      await this.players.get(page)?.releaseDrag?.();
-    }
-    // A fresh press starts another drag, even if the last helper exited.
-    if (step === "down") return;
     const reason = this.released.get(page);
     if (!reason) return;
+    // A helper that exited with a button held needs recovery before the next action.
+    await this.players.get(page)?.releaseDrag?.();
+    if (step === "down") return;
     this.released.delete(page);
     throw new InputError("INPUT_REFUSED", `The mouse button was released ${reason}. Start a new drag.`);
   }
@@ -450,7 +445,7 @@ export class HumanInput {
     for (const [page, drag] of this.openDrags) {
       if (drag.session === session) pending.push(this.releaseDrag(page, "when its session ended"));
     }
-    if (pending.length) return Promise.all(pending).then(() => {});
+    return pending.length ? Promise.all(pending).then(() => {}) : undefined;
   }
 
   handlesTool(name: string): boolean {
@@ -467,6 +462,10 @@ export class HumanInput {
     if (!player) {
       player = this.makePlayer(page);
       this.players.set(page, player);
+      player.onDragEnd?.((reason) => {
+        if (reason && this.openDrags.has(page)) this.released.set(page, reason);
+        this.clearDrag(page);
+      });
       if (player.releaseDrag) page.once("close", () => this.clearDrag(page));
     }
     return player;
@@ -1152,7 +1151,7 @@ export class HumanInput {
         const native = player.dragging;
         const checkDrag = () => {
           if (native && !player.dragging)
-            throw new InputError("INPUT_REFUSED", "turno-input exited with a button held. Start a new drag.");
+            throw new InputError("INPUT_REFUSED", "The mouse button was released during the drag. Start a new drag.");
         };
         let box: Box | null = null;
         try {
