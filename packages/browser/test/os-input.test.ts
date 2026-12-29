@@ -807,7 +807,10 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
       const controller = new AbortController();
       const input = new HumanInput(
         { level: "light" },
-        { player: () => player, watchdog: () => (source === "watchdog" ? controller.signal : undefined) },
+        {
+          player: () => player,
+          watchdog: vi.fn().mockReturnValueOnce(source === "watchdog" ? controller.signal : undefined),
+        },
       );
       let finish!: () => void;
       const started = new Promise<void>((ready) => {
@@ -843,6 +846,40 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
       }
     },
   );
+
+  it("uses only tab-scoped CDP elsewhere until a cancelled command settles", async () => {
+    const display = { display: ":42", xauthority: join(sb.home, "auth") };
+    const a = setup("", display);
+    const b = setup("", display);
+    const controller = new AbortController();
+    let finish!: () => void;
+    const started = new Promise<void>((ready) => {
+      a.keyboard.press.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve;
+            ready();
+          }),
+      );
+    });
+    const action = a.input.play(() => a.player.press("ControlOrMeta+a"), controller.signal).catch((e) => e);
+    await started;
+    controller.abort();
+    const other = a.input.play(() => b.player.press("Enter"));
+    try {
+      await expect.poll(() => b.keyboard.press.mock.calls.length, { timeout: 500 }).toBe(1);
+      expect(b.page.bringToFront).not.toHaveBeenCalled();
+      finish();
+      await Promise.all([action, other]);
+      await a.input.play(() => b.player.press("Enter"));
+      expect(b.page.bringToFront).toHaveBeenCalledOnce();
+    } finally {
+      finish();
+      await Promise.all([action, other]);
+      await a.player.close();
+      await b.player.close();
+    }
+  });
 
   it("stops before another X11 post while a modal dialog is open", async () => {
     const { player, view, dialog, requests } = setup();

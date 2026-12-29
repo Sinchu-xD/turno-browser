@@ -74,7 +74,8 @@ it.skipIf(reason)(
       });
     expect(helper().state).toBe("ok");
     const log = vi.fn();
-    const player = new OsPlayer(page, { display, helper, log });
+    let modal = false;
+    const player = new OsPlayer(page, { display, helper, log, dialog: () => modal });
     onTestFinished(() => player.close());
     const human = new HumanInput({ level: "light", seed: 14 }, { player: () => player });
     const view = human.wrapTab({ page }).page;
@@ -109,6 +110,17 @@ it.skipIf(reason)(
     const pixels = await page.evaluate(() => scrollY);
     console.log("Xvfb wheel pixels per notch", pixels);
     expect(pixels).toBe(120);
+    const opened = page.waitForEvent("dialog");
+    const closed = page.evaluate(() => window.alert("test")).catch(() => {});
+    const dialog = await opened;
+    modal = true;
+    try {
+      await expect(player.press("Enter")).rejects.toThrow(/dialog/);
+    } finally {
+      await dialog.dismiss().catch(() => {});
+      await closed;
+      modal = false;
+    }
     expect(log.mock.calls).toEqual([]);
     expect(click).not.toHaveBeenCalled();
     expect(press).not.toHaveBeenCalled();
