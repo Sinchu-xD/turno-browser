@@ -75,6 +75,7 @@ export interface BuiltArgv {
   /** `--capture-cover`, when given: whether screenshots cover secret fields (`capture-mask.ts`). */
   captureCover?: "on" | "off";
   blockPrivate?: PrivateNetworkOptions;
+  fastActions?: "on" | "off";
   /** `--virtual-display`: start an Xvfb of the server's own where there is no display (`virtual-display.ts`). */
   virtualDisplay?: boolean;
 }
@@ -400,7 +401,7 @@ export function playwrightFlags(rawArgs: string[]): string[] {
   // Every option turno-browser-mcp takes out before the agent's parser runs (buildArgv, and the
   // driver patches' settings in bin/mcp.ts): one left in makes that parser refuse the arguments.
   const afterLive = extractLive(extractEngine(afterTuning).rest).rest;
-  const afterOwn = ["--nearest", "--change-waits", "--strict-captures", "--capture-cover"].reduce(
+  const afterOwn = ["--nearest", "--change-waits", "--strict-captures", "--capture-cover", "--fast-actions"].reduce(
     (args, flag) => extractOnOff(args, flag).rest,
     afterLive,
   );
@@ -423,7 +424,8 @@ export function buildArgv(rawArgs: string[], options: BuildOptions = {}): BuiltA
   const { value: changeWaits, rest: afterChangeWaits } = extractOnOff(afterNearest, "--change-waits");
   const { value: strictCaptures, rest: afterStrict } = extractOnOff(afterChangeWaits, "--strict-captures");
   const { value: captureCover, rest: afterCaptureCover } = extractOnOff(afterStrict, "--capture-cover");
-  const { blockPrivate, rest } = extractPrivateNetwork(afterCaptureCover, env);
+  const { blockPrivate, rest: afterPrivateNetwork } = extractPrivateNetwork(afterCaptureCover, env);
+  const { value: fastActions, rest } = extractOnOff(afterPrivateNetwork, "--fast-actions");
   // The live view's control socket and live.json belong to the identity's state folder.
   if (live && identity === undefined) throw new Error("--live and --live-wait apply only with --identity");
   const allowHttp = rest.includes(ALLOW_HTTP_IDENTITY);
@@ -442,6 +444,7 @@ export function buildArgv(rawArgs: string[], options: BuildOptions = {}): BuiltA
     ...(strictCaptures ? { strictCaptures } : {}),
     ...(captureCover ? { captureCover } : {}),
     ...(blockPrivate ? { blockPrivate } : {}),
+    ...(fastActions ? { fastActions } : {}),
     ...(virtualDisplay ? { virtualDisplay } : {}),
   };
   const otherEngine =

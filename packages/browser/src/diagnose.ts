@@ -396,9 +396,30 @@ function targetOf(args: Record<string, unknown>): string {
  * or the look fails. The timeout bounds finding the element, not the look itself, which reads the
  * element at once.
  */
-async function lookAt(page: Page, target: string, timeout = 500, scroll = false): Promise<Diagnosis | undefined> {
+async function lookAt(
+  page: Page,
+  target: string,
+  timeout = 500,
+  scroll = false,
+  fast = false,
+): Promise<Diagnosis | { state: "detached" } | undefined> {
   try {
     const locator = locatorOf(page, target);
+    if (fast) {
+      const read = (): Diagnosis | { state: "detached" } | undefined => undefined;
+      read.toString = () =>
+        `(els, scroll) => els.length === 1 ? (els[0].isConnected ? (${inspect.toString()})(els[0], scroll) : { state: "detached" }) : undefined`;
+      const result = await locator.evaluateAll(read, scroll);
+      if (result?.state !== "detached") return result;
+      try {
+        const retry = (): Diagnosis | { state: "detached" } => ({ state: "detached" });
+        retry.toString = () =>
+          `(el, scroll) => el.isConnected ? (${inspect.toString()})(el, scroll) : { state: "detached" }`;
+        return await locator.evaluate(retry, scroll, { timeout });
+      } catch {
+        return { state: "detached" };
+      }
+    }
     if ((await locator.count()) !== 1) return undefined;
     return await locator.evaluate(inspect, scroll, { timeout });
   } catch {
@@ -427,6 +448,7 @@ export async function coveredBeforeCall(
   args: Record<string, unknown>,
   json: boolean,
   wait: (ms: number) => Promise<void> = defaultWait,
+  fast = false,
 ): Promise<ToolResult | undefined> {
   if (!page || !(tool in DIAGNOSED_TOOLS)) return undefined;
   const target = targetOf(args);
@@ -434,12 +456,34 @@ export async function coveredBeforeCall(
   // A typing, a select or a plain left click (`resolveFailure` presses it) goes through the target's own label.
   const through =
     tool === "browser_click" ? plainLeft(args) : tool === "browser_type" || tool === "browser_select_option";
-  const blocks = (d?: Diagnosis): d is Covered => d?.state === "covered" && !(d.through && through);
-  const first = await lookAt(page, target);
+  const blocks = (d?: Diagnosis | { state: "detached" }): d is Covered =>
+    d?.state === "covered" && !(d.through && through);
+  const first = await lookAt(page, target, 500, false, fast);
+  const detached = (): ToolResult => ({
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: json
+          ? JSON.stringify({
+              isError: true,
+              code: "ELEMENT_GONE",
+              error: `ELEMENT_GONE: ${target} changed during the check; retry the action.`,
+            })
+          : `### Error\nELEMENT_GONE: ${target} changed during the check; retry the action.`,
+      },
+    ],
+  });
+  if (first?.state === "detached") return detached();
   if (!blocks(first)) return undefined;
-  if (first.pinned && !blocks(await lookAt(page, target, 500, true))) return undefined;
+  if (first.pinned) {
+    const scrolled = await lookAt(page, target, 500, true, fast);
+    if (scrolled?.state === "detached") return detached();
+    if (!blocks(scrolled)) return undefined;
+  }
   await wait(COVER_STABLE_MS);
-  const again = await lookAt(page, target);
+  const again = await lookAt(page, target, 500, false, fast);
+  if (again?.state === "detached") return detached();
   if (!blocks(again) || again.cover.selector !== first.cover.selector) return undefined;
   return coveredError(tool, target, again, "the call did not run: the target is covered", json);
 }

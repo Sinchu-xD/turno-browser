@@ -672,6 +672,38 @@ describe("coveredBeforeCall", () => {
     expect(await coveredBeforeCall(undefined, "browser_click", { target: "#save" }, false, noWait)).toBeUndefined();
   });
 
+  it("uses one combined read when fast actions are on", async () => {
+    let calls = 0;
+    const page = {
+      locator: () => ({
+        evaluateAll: async (_fn: unknown, scroll: unknown) => {
+          expect(scroll).toBe(false);
+          calls++;
+          return covered("div.cookie");
+        },
+      }),
+    } as unknown as Page;
+    const result = await coveredBeforeCall(page, "browser_click", { target: "#save" }, false, noWait, true);
+    expect(result?.isError).toBe(true);
+    expect(calls).toBe(2);
+  });
+
+  it("rechecks a detached target and refuses if it cannot be read", async () => {
+    let attempts = 0;
+    const locator = {
+      evaluateAll: async () => ({ state: "detached" }),
+      evaluate: async () => {
+        attempts++;
+        throw new Error("gone");
+      },
+    };
+    const page = { locator: () => locator } as unknown as Page;
+    const result = await coveredBeforeCall(page, "browser_type", { target: "#save" }, false, noWait, true);
+    expect(attempts).toBe(1);
+    expect(result?.isError).toBe(true);
+    expect((result!.content[0] as { text: string }).text).toMatch(/^### Error\nELEMENT_GONE:/);
+  });
+
   it("answers in JSON when the call asked for it", async () => {
     const { page } = pageWith([covered("div.cookie"), covered("div.cookie")]);
     const res = await coveredBeforeCall(page, "browser_click", { target: "#save" }, true, noWait);
