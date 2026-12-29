@@ -25,6 +25,7 @@
     "native:gate": "node scripts/redactor-gate.mjs",
     "bench:redactor": "node bench/browser/redactor.mjs",
     "bench:native": "cd native && cargo bench --locked --bench redactor",
+    "bench:native:node": "node bench/native/redactor.mjs",
     "bench:reputation": "node bench/browser/reputation.mjs",
     "bench:snapshot": "node bench/browser/snapshot.mjs",
     "bench:steps": "node bench/browser/steps.mjs",
