@@ -157,6 +157,10 @@ turno-browser set app --geolocation none                # the system's again
 
 `turno-browser set <id> --os-input on` sets `osInput` in `identity.json` (format 21). On Linux, when the server starts its own Xvfb for headed Chrome, humanized pointer and keyboard actions use the verified `turno-input` helper. Key combinations, text containing literal control characters such as tabs, and characters the layout cannot type use Chrome's DevTools connection.
 
+The tabs share one pointer and keyboard. Each action keeps the display until it finishes, including pauses between keystrokes. Other actions wait in order for up to 30 seconds or the action timeout, whichever is longer. A caller that runs out of time gets `INPUT_BUSY`. The server releases a held mouse button when its session ends, its page closes or the drag has been idle for ten minutes. If the button was released automatically, start a new drag.
+
+To calibrate the pointer, the server moves it to a visible point in the main document. When it knows the target, it chooses the available probe farthest from that target to reduce the chance of opening a hover menu there. A dialog stops the current input sequence. If a cancelled DevTools command is still awaiting confirmation, new input on that page gets `INPUT_BUSY` until the command settles or the page closes. Other tabs use their own DevTools connections during that time.
+
 If the helper exits while playing input, the action stops because some events may already have run. The server restarts the helper immediately to release held keys and buttons. After a second exit during playback, the server makes one last attempt to release them and uses the DevTools connection for subsequent actions on that page. The page also uses that connection if recovery is refused or Chrome cannot measure the pointer position.
 
 The setting is off by default. Use `--os-input off` to remove it or set `TURNO_BROWSER_OS_INPUT=on` or `off` for a server. The server also accepts `true`, `yes`, `1`, `false`, `no` and `0`, ignoring case. On Linux, `turno-browser doctor` reports invalid overrides and which identities can use OS input.
