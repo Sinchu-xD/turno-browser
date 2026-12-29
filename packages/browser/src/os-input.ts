@@ -329,7 +329,7 @@ export class OsPlayer implements InputPlayer {
     try {
       await boundBrowserCall(this.page.bringToFront(), displayAction.getStore()?.timeout ?? 3000);
     } catch (error) {
-      if (!(error instanceof BrowserTimeout)) throw error;
+      if (!(error instanceof BrowserTimeout) || this.dragging) throw error;
       this.timeoutFallback();
     }
   }
@@ -377,6 +377,9 @@ export class OsPlayer implements InputPlayer {
     if (this.dragging && this.usingCdp) throw new InputError("INPUT_REFUSED", "Cannot continue a native drag over CDP");
     if (this.usingCdp) return fallback();
     this.checkDrag();
+    // A popup can take focus between two steps. Keep the original mapping
+    // while a button is held so a probe cannot move the drag.
+    if (this.dragging) await this.focus();
     try {
       if (!this.client) await this.open();
       if (!this.client) return fallback();
