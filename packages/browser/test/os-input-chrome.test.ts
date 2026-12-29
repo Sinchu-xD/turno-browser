@@ -110,6 +110,17 @@ it.skipIf(reason)(
     const pixels = await page.evaluate(() => scrollY);
     console.log("Xvfb wheel pixels per notch", pixels);
     expect(pixels).toBe(120);
+    await view.mouse.move(250, 200);
+    await view.mouse.down();
+    try {
+      await other.bringToFront();
+      await view.mouse.move(262, 205);
+      expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
+      await other.bringToFront();
+    } finally {
+      await view.mouse.up();
+    }
+    expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
     const opened = page.waitForEvent("dialog");
     const closed = page.evaluate(() => window.alert("test")).catch(() => {});
     const dialog = await opened;

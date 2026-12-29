@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Locator, Page } from "patchright-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HumanInput, humanizeTools, withHumanizeLevel } from "../src/human-input.js";
+import { displayAction } from "../src/input-player.js";
 import { OsPlayer, osInputEnabled, screenPoint } from "../src/os-input.js";
 import { writeIdentitySettings } from "../src/settings.js";
 import type { UpstreamTool } from "../src/upstream.js";
@@ -77,6 +78,8 @@ require("node:readline").createInterface({input: process.stdin}).on("line", line
   if (op === "recover" && mode === "refuse-recover")
     return console.log(JSON.stringify({id, ok:false, code:"INPUT_REFUSED"}));
   if (op === "recover" && mode === "die-recover") process.exit(1);
+  if (op === "post" && events.some(e=>e.type==="up") && fs.existsSync(dir+"/refuseUp"))
+    return console.log(JSON.stringify({id, ok:false, code:"INPUT_REFUSED"}));
   if (op === "post" && mode === "refuse-recover") process.exit(1);
   if (op === "post" && mode === "once") {
     fs.writeFileSync(dir + "/mode", "");
@@ -387,6 +390,117 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
         .filter((e) => e.type === "move");
       expect(Math.max(...moves.map((e) => e.y))).toBe(1079);
       expect(moves.at(-1)).toEqual({ type: "move", x: 484, y: 1064 });
+    } finally {
+      await player.close();
+    }
+  });
+
+  it.each(["down", "up", "wheel"] as const)(
+    "restores the native point before a %s that starts on CDP",
+    async (step) => {
+      const { player, mouse } = setup();
+      try {
+        await player.prepare();
+        await player.move(60, 70);
+        await displayAction.run({ cdp: true, timeout: 5000, pending: new Set() }, async () => {
+          if (step === "wheel") await player.wheel(0, 120);
+          else await player[step]();
+        });
+        expect(mouse.move).toHaveBeenCalledExactlyOnceWith(60, 70);
+        expect(mouse.move).toHaveBeenCalledBefore(mouse[step]);
+      } finally {
+        await player.close();
+      }
+    },
+  );
+
+  it("releases a locator drag if the call aborts in the pause after down", async () => {
+    const { player, page, requests } = setup();
+    const controller = new AbortController();
+    const input = new HumanInput(
+      { level: "light", seed: 1 },
+      {
+        player: () => player,
+        sleep: async () => {
+          if (player.dragging) controller.abort();
+        },
+      },
+    );
+    const from = {
+      scrollIntoViewIfNeeded: vi.fn(),
+      boundingBox: async () => ({ x: 30, y: 45, width: 100, height: 30 }),
+    } as unknown as Locator;
+    const to = { boundingBox: async () => ({ x: 300, y: 140, width: 100, height: 40 }) } as unknown as Locator;
+    try {
+      const locator = input.wrapLocator(from, page);
+      await expect(input.play(() => locator.dragTo(to), controller.signal)).rejects.toThrow(/cancelled/);
+      expect(requests().at(-1).op).toBe("releaseAll");
+      expect(player.dragging).toBe(false);
+    } finally {
+      await player.close();
+    }
+  });
+
+  it.each(["dialog", "refused", "move"] as const)("clears a wrapped drag after a %s interruption", async (kind) => {
+    const display = { display: ":42", xauthority: join(sb.home, "auth") };
+    const a = setup("", display);
+    const b = setup("", display);
+    try {
+      await a.view.mouse.move(60, 70);
+      await a.view.mouse.down();
+      if (kind === "refused") sb.write("refuseUp", "1");
+      else a.dialog.mockReturnValue(true);
+      const action = kind === "move" ? a.view.mouse.move(90, 100) : a.view.mouse.up();
+      await expect(action).rejects.toMatchObject({ code: "INPUT_REFUSED" });
+      expect(a.requests().at(-1).op).toBe("releaseAll");
+      expect(a.player.dragging).toBe(false);
+      await b.player.prepare();
+      a.dialog.mockReturnValue(false);
+      await withHumanizeLevel("off", () => a.view.mouse.move(55, 65));
+      expect(a.mouse.move).toHaveBeenCalledOnce();
+    } finally {
+      await a.player.close();
+      await b.player.close();
+    }
+  });
+
+  it("refocuses the drag tab for every move and release without probing again", async () => {
+    const display = { display: ":42", xauthority: join(sb.home, "auth") };
+    const a = setup("", display);
+    const b = setup("", display);
+    try {
+      await a.view.mouse.move(60, 70);
+      await a.view.mouse.down();
+      const focus = vi.mocked(a.page.bringToFront);
+      focus.mockClear();
+      a.send.mockClear();
+      await b.page.bringToFront();
+      const start = a.requests().length;
+      await a.view.mouse.move(160, 140);
+      const moves = a
+        .requests()
+        .slice(start)
+        .filter((r) => r.op === "post").length;
+      expect(moves).toBeGreaterThan(1);
+      expect(focus).toHaveBeenCalledTimes(moves);
+      await b.page.bringToFront();
+      await a.view.mouse.up();
+      expect(focus).toHaveBeenCalledTimes(moves + 1);
+      expect(a.send).not.toHaveBeenCalled();
+    } finally {
+      await a.player.close();
+      await b.player.close();
+    }
+  });
+
+  it("releases a native drag if the next call must use tab-scoped CDP", async () => {
+    const { player, view, requests } = setup();
+    try {
+      await view.mouse.move(60, 70);
+      await view.mouse.down();
+      await displayAction.run({ cdp: true, timeout: 5000, pending: new Set() }, () => view.mouse.up()).catch(() => {});
+      expect(requests().at(-1).op).toBe("releaseAll");
+      expect(player.dragging).toBe(false);
     } finally {
       await player.close();
     }
@@ -889,6 +1003,40 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
       await expect(view.keyboard.press("Enter")).rejects.toThrow(/dialog/);
       expect(requests().filter((r) => r.op === "post")).toHaveLength(1);
     } finally {
+      await player.close();
+    }
+  });
+
+  it("returns on a modal during a CDP click and isolates the outstanding command", async () => {
+    const { player, input, page, mouse } = setup("miss");
+    let finish!: () => void;
+    const opened = new Promise<void>((resolve) => {
+      mouse.click.mockImplementationOnce(
+        () =>
+          new Promise<void>((done) => {
+            finish = done;
+            resolve();
+          }),
+      );
+    });
+    const tab = {
+      page,
+      raceAgainstNewModalState: async (action: () => Promise<void>) => {
+        await Promise.race([action(), opened]);
+        return [{ type: "dialog" }];
+      },
+    };
+    const view = input.wrapTab(tab);
+    const result = input.play(() => view.raceAgainstNewModalState(() => view.page.mouse.click(85, 65)));
+    try {
+      await opened;
+      await expect(
+        Promise.race([result, new Promise((resolve) => setTimeout(() => resolve("blocked"), 250))]),
+      ).resolves.toEqual([{ type: "dialog" }]);
+      await expect(input.play(() => player.press("Enter"))).rejects.toThrow(/unconfirmed/);
+    } finally {
+      finish();
+      await result;
       await player.close();
     }
   });
