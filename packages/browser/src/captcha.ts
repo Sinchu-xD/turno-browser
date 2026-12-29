@@ -6,10 +6,12 @@ import {
   captchaLocalAllowed,
   captchaLocalModes,
 } from "./captcha-local.js";
+import { placeable } from "./captcha-core/token.js";
 import { classifyChallenge } from "./detectors.js";
 import { siteKey } from "./health.js";
 import type { HumanInput } from "./human-input.js";
 import { type CaptchaSettings, allowedEndpoint, captchaTimeoutMs } from "./opt-in-settings.js";
+import { recaptchaTokenParts, turnstileTokenParts } from "./native-core.js";
 import { readLoggedSites, readSolves, recordSolve } from "./reputation.js";
 import { readIdentitySettings } from "./settings.js";
 import type { TurnoTool } from "./tools.js";
@@ -140,7 +142,16 @@ export interface CaptchaSolver {
   readonly label: string;
   /** The provider id for the reputation log. */
   readonly provider: string;
-  solve(request: SolveRequest): Promise<{ token: string }>;
+  solve(request: SolveRequest): Promise<SolvedCaptcha>;
+}
+
+/**
+ * What a solver answers: one token for the widget's response field, or the parts its own script
+ * would have written (`parts`), in which case `token` is the value the caller reports.
+ */
+interface SolvedCaptcha {
+  token: string;
+  parts?: { name: string; value: string }[];
 }
 
 class SolverError extends Error {
@@ -233,9 +244,25 @@ export function taskApiSolver(options: {
         });
         const result = await post("getTaskResult", { taskId }, signal);
         if (result.status === "processing") continue;
-        const solution = result.solution as { gRecaptchaResponse?: unknown; token?: unknown } | undefined;
+        const solution = result.solution as
+          | {
+              gRecaptchaResponse?: unknown;
+              token?: unknown;
+              recaptchaToken?: unknown;
+              rresp?: unknown;
+              action?: unknown;
+            }
+          | undefined;
         const token = solution?.gRecaptchaResponse ?? solution?.token;
-        if (result.status === "ready" && typeof token === "string" && token) return { token };
+        if (result.status === "ready" && typeof token === "string" && token) {
+          // Some services answer a reCAPTCHA with the parts its script writes instead of one token.
+          const recaptchaToken = solution?.recaptchaToken;
+          const rresp = solution?.rresp;
+          if (typeof recaptchaToken === "string" && recaptchaToken && typeof rresp === "string" && rresp) {
+            return { token, parts: recaptchaTokenParts(recaptchaToken, rresp) };
+          }
+          return { token };
+        }
         throw new SolverError(`${host} answered without a token`);
       }
     },
@@ -482,7 +509,33 @@ async function applyToken(
   page: Page,
   widget: CaptchaWidget,
   token: string,
-): Promise<{ fields: number; callback: boolean }> {
+  parts: { name: string; value: string }[] = [],
+): Promise<{ fields: number; callback: boolean; missing: string[] }> {
+  // A solution with parts goes into the fields its own script writes, and only there: a part the
+  // page has no field for is dropped and named, never written into a field of another name.
+  let missing: string[] = [];
+  if (parts.length > 0) {
+    const present = await page
+      .evaluate(
+        (names: string[]) =>
+          names.filter((name) => Boolean(document.querySelector(`[name="${CSS.escape(name)}"], #${CSS.escape(name)}`))),
+        parts.map((p) => p.name),
+      )
+      .catch(() => [] as string[]);
+    const has = new Set<string>(present);
+    const { placed, missing: dropped } = placeable(parts, (name) => has.has(name));
+    missing = dropped;
+    if (placed.length > 0)
+      await page
+        .evaluate((fields: { name: string; value: string }[]) => {
+          for (const { name, value } of fields)
+            for (const el of Array.from(
+              document.querySelectorAll(`[name="${CSS.escape(name)}"], #${CSS.escape(name)}`),
+            ))
+              (el as HTMLTextAreaElement).value = value;
+        }, placed)
+        .catch(() => undefined);
+  }
   const fields = await page.evaluate(
     ({ names, token, frc }: { names: string[]; token: string; frc: boolean }) => {
       const boxes = frc ? Array.from(document.querySelectorAll<HTMLElement>(".frc-captcha")) : [];
@@ -518,7 +571,7 @@ async function applyToken(
       )
       .catch(() => false);
   }
-  return { fields, callback };
+  return { fields, callback, missing };
 }
 
 /** The configured solver, its key from the environment or the secret store; the key joins the redactor first. */
@@ -644,8 +697,14 @@ export function solveCaptchaTool(): TurnoTool {
       };
       try {
         const solver = ctx.providers?.solver ?? (await resolveSolver(ctx, source));
-        const { token } = await solver.solve({ widget, pageUrl: page.url(), signal: controller.signal });
-        const applied = await applyToken(page, widget, token);
+        const solved = await solver.solve({ widget, pageUrl: page.url(), signal: controller.signal });
+        // Turnstile answers with a token and, when the solution also names the sitekey and action
+        // it was solved for, the values its script would have written beside the token.
+        const answer =
+          widget.kind === "turnstile" && solved.parts === undefined && solved.token
+            ? { ...solved, parts: turnstileTokenParts(solved.token) }
+            : solved;
+        const applied = await applyToken(page, widget, answer.token, answer.parts);
         log(true);
         const seconds = ((Date.now() - started) / 1000).toFixed(1);
         const placed =

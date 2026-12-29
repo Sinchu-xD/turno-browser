@@ -346,6 +346,29 @@ pub fn reading_pause(seed: u32) -> f64 {
     plan::reading_pause(&mut rng)
 }
 
+/// The parts a reCAPTCHA solution fills, as `name\u{1f}value` pairs: `recaptcha-token` and `rresp`.
+#[napi(js_name = "recaptchaParts")]
+pub fn recaptcha_parts(token: String, rresp: String) -> Vec<String> {
+    turno_captcha_core::token::recaptcha_parts(&token, &rresp)
+        .into_iter()
+        .map(|f| format!("{}\u{001f}{}", f.name, f.value))
+        .collect()
+}
+
+/// The parts a Turnstile solution fills, in the same form: the response, and the sitekey and
+/// action when the solution carries them.
+#[napi(js_name = "turnstileParts")]
+pub fn turnstile_parts(
+    token: String,
+    sitekey: Option<String>,
+    action: Option<String>,
+) -> Vec<String> {
+    turno_captcha_core::token::turnstile_parts(&token, sitekey.as_deref(), action.as_deref())
+        .into_iter()
+        .map(|f| format!("{}\u{001f}{}", f.name, f.value))
+        .collect()
+}
+
 /// The persona of a seed, as the twin draws it: speed (three decimals), key pace and bend.
 #[napi(js_name = "personaFor")]
 pub fn persona_for(seed: u32) -> Persona {

@@ -20,6 +20,7 @@ pub mod geometry;
 pub mod plan;
 pub mod rng;
 pub mod signals;
+pub mod token;
 
 pub use plan::{
     DragOptions, HoldOptions, Level, PlanRow, Point, Rect, plan_along, plan_drag, plan_hold,

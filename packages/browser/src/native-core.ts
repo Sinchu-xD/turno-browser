@@ -24,6 +24,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KINDS, type WidgetKind, scanHtml as twinScanHtml } from "./captcha-core/detect.js";
 import { type PlanRow, nextSeed, planHold, snappedDrag } from "./captcha-core/plan.js";
+import { recaptchaParts, turnstileParts } from "./captcha-core/token.js";
 import { type Persona, type Point, Rng, clickTiming, keyDelays, planMove } from "./humanize.js";
 
 /** What a planner takes, and where it runs. */
@@ -84,6 +85,8 @@ interface Addon {
   scanHtml(html: string): number;
   clickTiming(seed: number, level: string): Float64Array;
   keyDelays(seed: number, text: string, level: string, personaSeed: number, pace: number): Float64Array;
+  recaptchaParts(token: string, rresp: string): string[];
+  turnstileParts(token: string, sitekey: string | null, action: string | null): string[];
 }
 
 type PlannerName = "move" | "drag" | "hold" | "along";
@@ -222,6 +225,46 @@ function run(
     }
   }
   return twin();
+}
+
+/** A solution's parts as `(name, value)` pairs, from the addon or from the twin. */
+function tokenFields(
+  native: (a: Addon) => string[],
+  twin: () => { name: string; value: string }[],
+): { name: string; value: string }[] {
+  const now = current();
+  if (now.kind === "native") {
+    try {
+      return native(now.addon).map((pair) => {
+        const at = pair.indexOf("\x1f");
+        if (at < 1) throw new Error("NATIVE_OUTPUT");
+        return { name: pair.slice(0, at), value: pair.slice(at + 1) };
+      });
+    } catch (err) {
+      fail(err);
+    }
+  }
+  return twin();
+}
+
+/** The parts a reCAPTCHA solution fills: its token and the `rresp` answer. */
+export function recaptchaTokenParts(token: string, rresp: string): { name: string; value: string }[] {
+  return tokenFields(
+    (a) => a.recaptchaParts(token, rresp),
+    () => recaptchaParts(token, rresp),
+  );
+}
+
+/** The parts a Turnstile solution fills: its response, and the sitekey and action it carries. */
+export function turnstileTokenParts(
+  token: string,
+  sitekey?: string,
+  action?: string,
+): { name: string; value: string }[] {
+  return tokenFields(
+    (a) => a.turnstileParts(token, sitekey ?? null, action ?? null),
+    () => turnstileParts(token, sitekey, action),
+  );
 }
 
 /** The pauses around a click at `level`: after arriving, and while the button is down, in ms. */
