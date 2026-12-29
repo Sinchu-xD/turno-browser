@@ -34,6 +34,7 @@ import {
   boundBrowserCall,
   BrowserTimeout,
   displayAction,
+  scopedCdp,
 } from "./input-player.js";
 import { readDetectedHealth } from "./health-detect.js";
 import { readChallenges, readLoggedSites } from "./reputation.js";
@@ -142,6 +143,7 @@ export interface HumanInputOptions {
   player?: (page: Page) => InputPlayer;
   actionTimeout?: number;
   session?: () => string | undefined;
+  watchdog?: () => AbortSignal | undefined;
   /** A stable name for the persona (the identity id); without it the seed or a random one. */
   persona?: string;
   /** Sites (host names) where `adaptive` starts at `full`. */
@@ -386,6 +388,9 @@ export class HumanInput {
   }
 
   private readonly session?: () => string | undefined;
+  private readonly watchdog?: () => AbortSignal | undefined;
+  private readonly pending = new Set<Page>();
+  private readonly mice = new WeakMap<Page, Page["mouse"]>();
   private readonly openDrags = new Map<Page, { session: string | undefined; timer: ReturnType<typeof setTimeout> }>();
 
   private clearDrag(page: Page) {
@@ -410,13 +415,17 @@ export class HumanInput {
   private async releaseDrag(page: Page, reason: string) {
     const drag = this.openDrags.get(page);
     try {
-      await this.play(async () => {
-        // A queued cleanup must never release a newer drag.
-        if (!drag || this.openDrags.get(page) !== drag) return;
-        this.clearDrag(page);
-        this.released.set(page, { reason, move: true, up: true });
-        await this.players.get(page)?.releaseDrag?.();
-      });
+      await this.playExclusive(
+        async () => {
+          // A queued cleanup must never release a newer drag.
+          if (!drag || this.openDrags.get(page) !== drag) return;
+          this.clearDrag(page);
+          this.released.set(page, { reason, move: true, up: true });
+          await this.players.get(page)?.releaseDrag?.();
+        },
+        undefined,
+        this.actionTimeout,
+      );
     } catch {
       if (this.openDrags.get(page) === drag) this.watchDrag(page);
       process.stderr.write("turno-browser-mcp: could not release an idle drag\n");
@@ -457,7 +466,8 @@ export class HumanInput {
 
   play<T>(run: () => Promise<T>, signal?: AbortSignal, timeout = this.actionTimeout): Promise<T> {
     if (this.makePlayer === playwrightPlayer) return run();
-    return this.playExclusive(run, signal, timeout);
+    const watch = this.watchdog?.();
+    return this.playExclusive(run, signal && watch ? AbortSignal.any([signal, watch]) : (signal ?? watch), timeout);
   }
 
   private async playExclusive<T>(run: () => Promise<T>, signal: AbortSignal | undefined, timeout: number): Promise<T> {
@@ -485,7 +495,17 @@ export class HumanInput {
     this.playing = true;
     try {
       signal?.throwIfAborted();
-      return await displayAction.run({ timeout: timeout > 0 ? timeout : this.actionTimeout, cdp: false }, run);
+      // Pending CDP input belongs to one tab. Until it settles, keep the
+      // shared X11 pointer and keyboard idle and address other tabs directly.
+      return await displayAction.run(
+        {
+          timeout: timeout > 0 ? timeout : this.actionTimeout,
+          cdp: this.pending.size > 0,
+          signal,
+          pending: this.pending,
+        },
+        run,
+      );
     } finally {
       const next = this.waiting.values().next().value;
       if (next) next();
@@ -516,6 +536,7 @@ export class HumanInput {
     this.makePlayer = options.player ?? playwrightPlayer;
     this.actionTimeout = options.actionTimeout ?? 5000;
     this.session = options.session;
+    this.watchdog = options.watchdog;
     const seed = settings.seed ?? randomInt(0, 2 ** 32);
     this.rng = new Rng(seed);
     this.persona = personaFor(settings.seed ?? (options.persona !== undefined ? hashSeed(options.persona) : seed));
@@ -639,7 +660,7 @@ export class HumanInput {
         action.cdp = true;
         const player = this.player(page);
         await player.move(to.x, to.y);
-        this.positioned.set(page, page.mouse);
+        this.positioned.set(page, this.cdpMouse(page));
         this.pointers.set(page, to);
         return;
       }
@@ -674,7 +695,7 @@ export class HumanInput {
     }
     this.pointers.set(page, to);
     if (this.makePlayer !== playwrightPlayer)
-      this.positioned.set(page, displayAction.getStore()?.cdp ? page.mouse : player);
+      this.positioned.set(page, displayAction.getStore()?.cdp ? this.cdpMouse(page) : player);
   }
 
   /** Scrolls the element into view in wheel notches, with the pointer over the page (`full`). */
@@ -979,7 +1000,7 @@ export class HumanInput {
   }
 
   private locatorView(locator: Locator, page: Page): Locator {
-    const original = locator;
+    const original = this.makePlayer === playwrightPlayer ? locator : scopedCdp(page, locator);
     type Options = Record<string, unknown> | undefined;
     const level = () => this.levelFor(page);
     const wrapped = overlay(locator, {
@@ -1095,13 +1116,23 @@ export class HumanInput {
         if (!box) await original.dragTo(to, options);
       },
     });
-    this.originals.set(wrapped, original);
+    this.originals.set(wrapped, locator);
     return wrapped;
+  }
+
+  private cdpMouse(page: Page) {
+    if (this.makePlayer === playwrightPlayer) return page.mouse;
+    let mouse = this.mice.get(page);
+    if (!mouse) {
+      mouse = scopedCdp(page, page.mouse);
+      this.mice.set(page, mouse);
+    }
+    return mouse;
   }
 
   /** A humanized view of the page's mouse (the coordinate tools). */
   private wrapMouse(page: Page): Page["mouse"] {
-    const mouse = page.mouse;
+    const mouse = this.cdpMouse(page);
     const buttons = () =>
       this.positioned.get(page) ?? (this.levelFor(page, true) === "off" ? mouse : this.player(page));
     return overlay(mouse, {
@@ -1177,7 +1208,7 @@ export class HumanInput {
 
   /** A humanized view of the page's keyboard. */
   private wrapKeyboard(page: Page): Page["keyboard"] {
-    const keyboard = page.keyboard;
+    const keyboard = this.makePlayer === playwrightPlayer ? page.keyboard : scopedCdp(page, page.keyboard);
     return overlay(keyboard, {
       press: async (key: string, options?: { delay?: number }) => {
         // As typing does: no key to press for it, so it goes in like an IME commit. Only a text field

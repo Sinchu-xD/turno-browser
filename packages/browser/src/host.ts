@@ -498,6 +498,7 @@ const calls = new AsyncLocalStorage<CallState>();
  */
 interface CallState {
   session: string;
+  inputAbort?: AbortController;
   started: number;
   limit?: ScriptLimit;
   part?: string;
@@ -1562,6 +1563,13 @@ class SessionBackend extends EventEmitter implements ServerBackend {
               ? {
                   actionTimeout: this.actionTimeout(),
                   session: () => calls.getStore()?.session,
+                  watchdog: () => {
+                    const call = calls.getStore();
+                    if (!call) return undefined;
+                    call.inputAbort ??= new AbortController();
+                    if (call.answered || call.cancelled) call.inputAbort.abort();
+                    return call.inputAbort.signal;
+                  },
                   player: (page: Page) =>
                     new OsPlayer(page, {
                       display,
@@ -2233,6 +2241,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
     // The client's own cancel marks the call as the watchdog's answer does.
     const cancel = () => {
       state.cancelled = true;
+      state.inputAbort?.abort();
     };
     if (signal?.aborted) cancel();
     else signal?.addEventListener("abort", cancel, { once: true });
@@ -2262,6 +2271,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
         // Marked before anything awaits: from here no stock action of the call starts, and one
         // that had not started was not run.
         state.answered = true;
+        state.inputAbort?.abort();
         const notRun = !state.actionBegan && startsAction(name, args);
         for (const call of scriptCalls) call.answered();
         // What held the call, read together as it is answered, before anything is awaited: the part,

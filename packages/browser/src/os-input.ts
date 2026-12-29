@@ -11,6 +11,8 @@ import {
   boundBrowserCall,
   BrowserTimeout,
   displayAction,
+  scopedCdp,
+  checkInputPage,
 } from "./input-player.js";
 import { type NativeHelper, nativeHelper } from "./native.js";
 import type { IdentitySettings } from "./settings.js";
@@ -287,7 +289,7 @@ export class OsPlayer implements InputPlayer {
     private readonly page: Page,
     private readonly options: Options,
   ) {
-    this.cdp = playwrightPlayer(page);
+    this.cdp = scopedCdp(page, playwrightPlayer(page));
     page.once(
       "close",
       () => void this.close().catch(() => options.log("turno-input could not release input on close")),
@@ -307,6 +309,7 @@ export class OsPlayer implements InputPlayer {
   }
 
   private checkInput() {
+    checkInputPage(this.page);
     const action = displayAction.getStore();
     if (action?.modal || this.options.dialog?.()) {
       if (action) action.modal = true;
@@ -371,7 +374,6 @@ export class OsPlayer implements InputPlayer {
 
   private async post(events: OsEvent[], fallback: () => Promise<void>): Promise<void> {
     this.checkInput();
-    // Submitted CDP input can still land after a timer fires. Keep the queue until it settles.
     if (this.usingCdp) return fallback();
     this.checkDrag();
     try {

@@ -3,7 +3,84 @@ import type { Page } from "patchright-core";
 import type { Box, Point } from "./humanize.js";
 
 /** A stalled browser read changes transport only for the current display action. */
-export const displayAction = new AsyncLocalStorage<{ timeout: number; cdp: boolean; modal?: boolean }>();
+export const displayAction = new AsyncLocalStorage<{
+  timeout: number;
+  cdp: boolean;
+  modal?: boolean;
+  signal?: AbortSignal;
+  pending: Set<Page>;
+}>();
+
+export function checkInputPage(page: Page) {
+  const action = displayAction.getStore();
+  if (!action) return;
+  if (action.signal?.aborted) throw new InputError("INPUT_REFUSED", "The input action was cancelled");
+  if (action.modal) throw new InputError("INPUT_REFUSED", "A dialog interrupted input on this page");
+  if (action.pending.has(page))
+    throw new InputError("INPUT_BUSY", "A cancelled input on this page is still unconfirmed");
+}
+
+// Once Chrome has the command we cannot recall it. Ordinarily keep the display
+// until it settles. On cancellation, isolate this target until settlement or close.
+async function submit<T>(page: Page, run: () => Promise<T>): Promise<T> {
+  checkInputPage(page);
+  const action = displayAction.getStore();
+  const signal = action?.signal;
+  if (!action || !signal) return run();
+  let cancel!: () => void;
+  const sent = run();
+  const aborted = new Promise<never>((_, reject) => {
+    cancel = () => {
+      action.pending.add(page);
+      const clear = () => {
+        action.pending.delete(page);
+        page.off?.("close", clear);
+      };
+      page.once("close", clear);
+      void sent.then(clear, clear);
+      reject(new InputError("INPUT_REFUSED", "Cancelled while waiting for Chrome to confirm input"));
+    };
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+  });
+  try {
+    return await Promise.race([sent, aborted]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
+const commands = new Set([
+  "move",
+  "down",
+  "up",
+  "wheel",
+  "click",
+  "dblclick",
+  "hover",
+  "dragTo",
+  "press",
+  "insertText",
+  "type",
+  "fill",
+  "pressSequentially",
+  "setChecked",
+  "selectOption",
+  "focus",
+]);
+
+/** Only action methods submit input. Leave reads and synchronous locator methods alone. */
+export function scopedCdp<T extends object>(page: Page, target: T): T {
+  return new Proxy(target, {
+    get(object, key) {
+      const method = Reflect.get(object, key, object);
+      if (typeof method !== "function") return method;
+      if (typeof key !== "string" || !commands.has(key)) return method.bind(object);
+      return (...args: unknown[]) => submit(page, () => Promise.resolve(method.apply(object, args)));
+    },
+  });
+}
+
 export class BrowserTimeout extends Error {}
 
 export function boundBrowserCall<T>(task: Promise<T>, ms = displayAction.getStore()?.timeout): Promise<T> {
