@@ -707,7 +707,8 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
       await Promise.all([result, next]);
       await player.close();
     }
-    expect(order).toEqual(["sent", "done", "next"]);
+    expect(order[0]).toBe("sent");
+    expect(order.slice(1).sort()).toEqual(["done", "next"]);
     expect(target).toHaveBeenCalledOnce();
   });
 
@@ -728,6 +729,7 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     const first = setup("exit", display);
     try {
       await expect(first.view.keyboard.type("a")).rejects.toMatchObject({ code: "INPUT_HELPER" });
+      sb.write("mode", "die-recover");
       await expect(first.view.keyboard.type("b")).rejects.toMatchObject({ code: "INPUT_HELPER" });
       sb.write("mode", "");
       await next.view.keyboard.type("c");

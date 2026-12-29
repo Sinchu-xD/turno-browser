@@ -66,6 +66,8 @@ type OsEvent =
   | { type: "char"; ch: string; holdMs?: number }
   | { type: "sleep"; ms: number };
 
+class RecoveryRefused extends InputError {}
+
 class Exited extends InputError {
   /** True when the request had been written: the helper may have played part of it. */
   constructor(readonly sent = false) {
@@ -141,7 +143,13 @@ function connect(path: string, display: Display) {
   }
   async function recover() {
     if (!needsRecovery.has(display)) return;
-    await request("recover");
+    try {
+      await request("recover");
+    } catch (error) {
+      if (!(error instanceof InputError && error.code === "INPUT_REFUSED")) throw error;
+      needsRecovery.delete(display);
+      throw new RecoveryRefused("INPUT_REFUSED", "Display recovery refused");
+    }
     needsRecovery.delete(display);
     clearHeld();
   }
@@ -150,7 +158,7 @@ function connect(path: string, display: Display) {
     clearHeld();
   }
   return {
-    async hello() {
+    async hello(recoveryOnly: boolean) {
       const result = await request("hello");
       // The X11 backend returns its platform and display. The record backend reports "record".
       if (
@@ -160,7 +168,7 @@ function connect(path: string, display: Display) {
       )
         throw new InputError("INPUT_REFUSED", "turno-input did not open the requested X11 display");
       await recover();
-      await request("watch", { on: true });
+      if (!recoveryOnly) await request("watch", { on: true });
     },
     async post(events: OsEvent[]) {
       const duration = events.reduce(
@@ -285,8 +293,8 @@ export class OsPlayer implements InputPlayer {
   }
 
   private async focus() {
-    this.checkDrag();
     if (this.usingCdp) return;
+    this.checkDrag();
     try {
       await boundBrowserCall(this.page.bringToFront(), displayAction.getStore()?.timeout ?? 3000);
     } catch (error) {
@@ -309,61 +317,71 @@ export class OsPlayer implements InputPlayer {
     this.client = undefined;
   }
 
-  private async open() {
+  private disable(reason: string) {
+    if (this.disabled) return;
+    this.disabled = true;
+    this.options.log(`turno-input ${reason}. Using CDP for this page.`);
+  }
+
+  private async open(recoveryOnly = false) {
     const helper = (this.options.helper ?? nativeHelper)();
     if (helper.state !== "ok") {
-      this.disabled = true;
-      this.options.log(`turno-input unavailable: ${helper.reason}. Using CDP for this page.`);
+      this.disable(`unavailable: ${helper.reason}`);
       return;
     }
     const client = connect(helper.path, this.options.display);
     try {
-      await client.hello();
-      this.client = client;
+      await client.hello(recoveryOnly);
+      if (recoveryOnly) await client.close();
+      else this.client = client;
     } catch (error) {
       await client.close().catch(() => {});
+      if (error instanceof RecoveryRefused) return this.disable("recovery refused");
       throw error;
     }
   }
 
   private async post(events: OsEvent[], fallback: () => Promise<void>): Promise<void> {
+    // Submitted CDP input can still land after a timer fires. Keep the queue until it settles.
+    if (this.usingCdp) return fallback();
     this.checkDrag();
-    if (this.usingCdp) return boundBrowserCall(fallback());
     try {
       if (!this.client) await this.open();
-      if (!this.client) return boundBrowserCall(fallback());
+      if (!this.client) return fallback();
       await this.client.post(events);
     } catch (e) {
+      if (e instanceof RecoveryRefused) {
+        this.disable("recovery refused");
+        return fallback();
+      }
       if (e instanceof Exited) {
         this.client = undefined;
-        if (this.restarted) {
-          this.disabled = true;
-          this.options.log("turno-input exited twice. Using CDP for this page.");
-        } else {
-          this.restarted = true;
-          if (!e.sent) return this.post(events, fallback);
-          // A held character can repeat. Recover now, without waiting for the next action.
+        const last = this.restarted;
+        this.restarted = true;
+        if (!last && !e.sent) return this.post(events, fallback);
+        // The final helper only releases keys. It never receives a post.
+        if (e.sent) {
           try {
-            await this.open();
+            await this.open(last);
           } catch {
-            this.disabled = true;
-            this.options.log("turno-input could not restart. Using CDP for this page.");
+            this.disable(last ? "exited twice and recovery failed" : "could not restart");
           }
         }
+        if (last) this.disable("exited twice");
         // Only a written post could have played events. Never replay it on either transport.
         if (e.sent)
           throw new InputError("INPUT_HELPER", "turno-input exited during the input; part of it may have been played");
-        return boundBrowserCall(fallback());
+        return fallback();
       }
       if (e instanceof InputError && e.code === "INPUT_TAKEN_OVER") await this.options.takenOver?.(this.page);
-      if (e instanceof InputError && e.code === "INPUT_UNTYPABLE") return boundBrowserCall(fallback());
+      if (e instanceof InputError && e.code === "INPUT_UNTYPABLE") return fallback();
       throw e;
     }
   }
 
   async prepare() {
-    this.checkDrag();
     if (this.usingCdp || this.client?.dragging) return;
+    this.checkDrag();
     try {
       await this.calibrate();
     } catch (error) {
@@ -469,7 +487,7 @@ export class OsPlayer implements InputPlayer {
   }
 
   private async moveTo(x: number, y: number, intermediate: boolean) {
-    if (this.usingCdp) return boundBrowserCall(this.cdp.move(x, y));
+    if (this.usingCdp) return this.cdp.move(x, y);
     try {
       await this.post([this.position(x, y, intermediate)], () => this.cdp.move(x, y));
     } catch (error) {
@@ -481,7 +499,7 @@ export class OsPlayer implements InputPlayer {
 
   async click(x: number, y: number, options: Parameters<InputPlayer["click"]>[2] = {}) {
     await this.prepare();
-    if (this.usingCdp) return boundBrowserCall(this.cdp.click(x, y, options));
+    if (this.usingCdp) return this.cdp.click(x, y, options);
     const { button = "left", clickCount = 1, delay } = options;
     const events = [this.position(x, y, false)];
     for (let i = 0; i < clickCount; i++) events.push({ type: "down", button }, sleep(delay), { type: "up", button });
@@ -507,8 +525,8 @@ export class OsPlayer implements InputPlayer {
   }
 
   async press(key: string, options?: { delay?: number }) {
-    if (/^\p{Cc}$/u.test(key)) return boundBrowserCall(this.cdp.insertText(key));
-    if (!KEYS.has(key) && [...key].length !== 1) return boundBrowserCall(this.cdp.press(key, options));
+    if (/^\p{Cc}$/u.test(key)) return this.cdp.insertText(key);
+    if (!KEYS.has(key) && [...key].length !== 1) return this.cdp.press(key, options);
     await this.focus();
     const events: OsEvent[] = KEYS.has(key)
       ? [{ type: "key", key, down: true }, sleep(options?.delay), { type: "key", key, down: false }]
@@ -518,7 +536,7 @@ export class OsPlayer implements InputPlayer {
 
   async insertText(text: string) {
     // Text insertion is literal. X11 maps tabs and line breaks to focus and submit keys.
-    if (this.usingCdp || /\p{Cc}/u.test(text)) return boundBrowserCall(this.cdp.insertText(text));
+    if (this.usingCdp || /\p{Cc}/u.test(text)) return this.cdp.insertText(text);
     await this.focus();
     for (const ch of text) await this.post([{ type: "char", ch }], () => this.cdp.insertText(ch));
   }

@@ -1000,7 +1000,7 @@ export class HumanInput {
         await this.sleep(clickTiming(l, this.rng).beforePress);
         const pressOptions = { ...options, delay: keyHold(l, this.rng) };
         if (this.makePlayer === playwrightPlayer) return await original.press(key, pressOptions);
-        await boundBrowserCall(original.focus(options));
+        await original.focus(options);
         await this.player(page).press(key, pressOptions);
       },
       dragTo: async (target: Locator, options?: Options) => {
@@ -1040,16 +1040,14 @@ export class HumanInput {
         : {
             down: async (options?: Parameters<InputPlayer["down"]>[0]) => {
               const transport = buttons();
-              if (transport === mouse) await boundBrowserCall(mouse.down(options));
-              else await transport.down(options);
+              await transport.down(options);
               this.positioned.set(page, transport);
               this.dragging.add(page);
             },
             up: async (options?: Parameters<InputPlayer["up"]>[0]) => {
               const transport = buttons();
               this.dragging.delete(page);
-              if (transport === mouse) await boundBrowserCall(mouse.up(options));
-              else await transport.up(options);
+              await transport.up(options);
             },
           }),
       move: async (x: number, y: number, options?: { steps?: number }) => {
@@ -1059,7 +1057,7 @@ export class HumanInput {
         const held = this.dragging.has(page) ? buttons() : undefined;
         try {
           if (held === mouse || (l === "off" && !held)) {
-            await boundBrowserCall(mouse.move(x, y, options));
+            await mouse.move(x, y, options);
             this.positioned.set(page, mouse);
           } else if (l === "off") {
             await held!.move(x, y);
@@ -1073,7 +1071,7 @@ export class HumanInput {
       click: async (x: number, y: number, options?: { delay?: number }) => {
         const l = this.levelFor(page);
         if (l === "off") {
-          await boundBrowserCall(mouse.click(x, y, options));
+          await mouse.click(x, y, options);
           if (this.makePlayer !== playwrightPlayer) this.positioned.set(page, mouse);
           return;
         }
