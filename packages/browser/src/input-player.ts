@@ -110,7 +110,7 @@ export type InputPlayer = Pick<Page["mouse"], "move" | "down" | "up" | "click" |
     readonly dragging?: boolean;
     readonly usingCdp?: boolean;
     releaseDrag?(): Promise<void>;
-    /** Notify the host if a person interrupted the drag between steps of this action. */
+    /** Notify the host once if a person interrupted the drag between steps or tools. */
     reportDragTakeover?(): Promise<boolean>;
     /** The last button was released. A reason marks an interrupted drag. */
     onDragEnd?(listener: (reason?: string) => void): void;

@@ -79,6 +79,7 @@ class Exited extends InputError {
 }
 
 const PERSON_TOOK_OVER = "when a person took over";
+const DOUBLE_ESCAPE = "after double Escape";
 
 /** One request at a time. Unsolicited notifications have no request id. */
 function connect(path: string, display: Display, dragEnded: (reason?: string) => void, log: Options["log"]) {
@@ -131,7 +132,7 @@ function connect(path: string, display: Display, dragEnded: (reason?: string) =>
       // Double Escape already releases the buttons in the helper.
       if (reply.event === "kill") {
         killed = true;
-        clearHeld("after double Escape");
+        clearHeld(DOUBLE_ESCAPE);
       }
       if (reply.event || !pending) return;
       if (reply.id !== id || typeof reply.ok !== "boolean") throw Error();
@@ -342,7 +343,7 @@ export class OsPlayer implements InputPlayer {
   }
 
   private dragEnded?: (reason?: string) => void;
-  private dragTakenOver = false;
+  private takeover?: "pending" | "reported";
   private continuingDrag = false;
 
   onDragEnd(listener: (reason?: string) => void) {
@@ -350,10 +351,14 @@ export class OsPlayer implements InputPlayer {
   }
 
   async reportDragTakeover() {
-    if (!this.dragTakenOver) return false;
-    this.dragTakenOver = false;
-    await this.options.takenOver?.(this.page);
+    if (this.takeover !== "pending") return false;
+    await this.notifyTakeover();
     return true;
+  }
+
+  private async notifyTakeover() {
+    this.takeover = "reported";
+    await this.options.takenOver?.(this.page);
   }
 
   async releaseDrag() {
@@ -430,9 +435,11 @@ export class OsPlayer implements InputPlayer {
       helper.path,
       this.options.display,
       (reason) => {
-        // A post reports its own interruption, even during focus preparation.
-        const pending = this.continuingDrag ? undefined : reason;
-        this.dragTakenOver = pending === PERSON_TOOK_OVER;
+        // A continuing post reports a takeover itself. A helper error still
+        // needs a separate notice that the drag ended.
+        const takeover = reason === PERSON_TOOK_OVER || reason === DOUBLE_ESCAPE;
+        const pending = this.continuingDrag && takeover ? undefined : reason;
+        if (pending === PERSON_TOOK_OVER) this.takeover = "pending";
         this.dragEnded?.(pending);
       },
       this.options.log,
@@ -499,7 +506,7 @@ export class OsPlayer implements InputPlayer {
       try {
         if (this.dragging) await this.client?.cancelDrag();
       } finally {
-        if (takenOver) await this.options.takenOver?.(this.page);
+        if (takenOver) await this.notifyTakeover();
       }
       throw e;
     } finally {
@@ -692,8 +699,11 @@ export class OsPlayer implements InputPlayer {
 
   async down(options: Parameters<InputPlayer["down"]>[0] = {}) {
     await this.pointerPost({ type: "down", button: options.button ?? "left" }, () => this.cdp.down(options));
+    this.takeover = undefined;
   }
   async up(options: Parameters<InputPlayer["up"]>[0] = {}) {
+    // A late up must leave the person's pointer and buttons alone until a new down.
+    if (this.takeover === "reported" && !this.dragging) return;
     try {
       await this.pointerPost({ type: "up", button: options.button ?? "left" }, () => this.cdp.up(options));
     } catch (error) {

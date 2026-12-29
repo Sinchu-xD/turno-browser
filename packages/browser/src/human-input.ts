@@ -385,11 +385,17 @@ export class HumanInput {
   private readonly dragging = new WeakSet<Page>();
   private readonly released = new WeakMap<Page, string>();
 
-  private async checkReleased(page: Page, step: "move" | "up" | "down") {
+  private async checkReleased(page: Page, step: "move" | "up" | "down" | "wheel" | "key" | "during") {
     const reason = this.released.get(page);
-    if (!reason) return;
+    if (!reason && step !== "during") return;
+    const player = this.players.get(page);
+    if (await player?.reportDragTakeover?.()) {
+      this.released.delete(page);
+      throw InputError.fromReply("INPUT_TAKEN_OVER");
+    }
+    if (!reason || step === "wheel" || step === "key") return;
     // A helper that exited with a button held needs recovery before the next action.
-    await this.players.get(page)?.releaseDrag?.();
+    await player?.releaseDrag?.();
     if (step === "down") return;
     this.released.delete(page);
     throw new InputError("INPUT_REFUSED", `The mouse button was released ${reason}. Start a new drag.`);
@@ -657,18 +663,15 @@ export class HumanInput {
   }
 
   private async interruptedDrag(page: Page): Promise<never> {
-    if (await this.players.get(page)?.reportDragTakeover?.()) {
-      this.released.delete(page);
-      throw InputError.fromReply("INPUT_TAKEN_OVER");
-    }
-    await this.checkReleased(page, "move");
+    await this.checkReleased(page, "during");
     // A locator drag has no separate button tool tracking its release.
     throw new InputError("INPUT_REFUSED", "The mouse button was released during the drag. Start a new drag.");
   }
 
-  private async releaseAfterFailure(player?: InputPlayer) {
+  private async releaseAfterFailure(player?: InputPlayer, native = true) {
     try {
-      await player?.releaseDrag?.();
+      if (native) await player?.releaseDrag?.();
+      else await player?.up();
     } catch {
       // Keep the original input error and avoid logging helper output.
       process.stderr.write("turno-browser-mcp: could not release a failed drag\n");
@@ -1183,10 +1186,11 @@ export class HumanInput {
             await this.travel(page, pickPoint(box, this.rng), Math.min(box.width, box.height), l, undefined, box);
           await this.sleep(this.rng.range(60, 150));
           if (native && !player.dragging) return await this.interruptedDrag(page);
-        } finally {
-          if (native && !player.dragging) await player.releaseDrag?.();
-          else await player.up();
+        } catch (error) {
+          await this.releaseAfterFailure(player, !!native);
+          throw error;
         }
+        await player.up();
         if (!box) await original.dragTo(to, options);
       },
     });
@@ -1279,6 +1283,7 @@ export class HumanInput {
         if (this.players.get(page)?.usingCdp && !this.nativeDrag(page)) this.positioned.set(page, mouse);
       },
       wheel: async (dx: number, dy: number) => {
+        if (this.released.has(page)) await this.checkReleased(page, "wheel");
         const level = this.levelFor(page, true);
         const drag = this.nativeDrag(page);
         try {
@@ -1312,6 +1317,7 @@ export class HumanInput {
     const keyboard = this.makePlayer === playwrightPlayer ? page.keyboard : scopedCdp(page, source.keyboard);
     return overlay(keyboard, {
       press: async (key: string, options?: { delay?: number }) => {
+        if (this.released.has(page)) await this.checkReleased(page, "key");
         // As typing does: no key to press for it, so it goes in like an IME commit. Only a text field
         // takes that: anywhere else the browser drops it without an event or an error.
         if (offKeyboard(key)) {
