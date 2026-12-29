@@ -42,6 +42,10 @@ it.skipIf(reason)(
         document.addEventListener("keyup", e => document.body.dataset.hold = e.timeStamp - Number(document.body.dataset.down));
         document.addEventListener("click", e => document.body.dataset.click = [e.target.id,e.clientX,e.clientY]);
         document.addEventListener("keydown", e => document.body.dataset.key = e.key);
+        document.addEventListener("mousemove", e => {
+          if (e.buttons === 1) document.body.dataset.drag = [e.clientX, e.clientY];
+        });
+        document.addEventListener("mouseup", e => document.body.dataset.up = [e.clientX, e.clientY]);
       </script>`);
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -115,12 +119,12 @@ it.skipIf(reason)(
     try {
       await other.bringToFront();
       await view.mouse.move(262, 205);
-      expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
+      await expect.poll(() => page.locator("body").getAttribute("data-drag")).toBe("262,205");
       await other.bringToFront();
     } finally {
       await view.mouse.up();
     }
-    expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
+    await expect.poll(() => page.locator("body").getAttribute("data-up")).toBe("262,205");
     const opened = page.waitForEvent("dialog");
     const closed = page.evaluate(() => window.alert("test")).catch(() => {});
     const dialog = await opened;
