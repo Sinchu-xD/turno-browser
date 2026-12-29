@@ -137,17 +137,19 @@ function setup(mode = "", display = { display: ":42", xauthority: join(sb.home, 
     evaluate: () => new Promise<never>(() => {}),
     context: () => ({ newCDPSession: async () => ({ send, detach: vi.fn(async () => {}) }) }),
   } as unknown as Page;
+  const dialog = vi.fn(() => false);
   const log = vi.fn();
   const takenOver = vi.fn();
   const player = new OsPlayer(page, {
     display,
+    dialog,
     helper: () => ({ state: "ok", target: "linux-x64", path, version: "1", sha256: "test" }),
     log,
     takenOver,
   });
   const input = new HumanInput({ level: "light", seed: 1 }, { player: () => player, sleep: async () => {} });
   const view = input.wrapTab({ page }).page;
-  return { player, view, requests, keyboard, mouse, takenOver, log, bounds, send, input, page, frame };
+  return { player, view, requests, keyboard, mouse, takenOver, log, bounds, send, input, page, frame, dialog };
 }
 
 describe.skipIf(process.platform === "win32")("turno-input", () => {
@@ -387,6 +389,75 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     }
   });
 
+  it("keeps a first press without a known point on CDP through move and up", async () => {
+    const { player, input, view, mouse, page } = setup();
+    try {
+      await input.play(() => view.mouse.down());
+      await input.play(() => view.mouse.move(123, 130));
+      await input.play(() => view.mouse.up());
+      expect(mouse.down).toHaveBeenCalledOnce();
+      expect(mouse.move).toHaveBeenCalledWith(123, 130, undefined);
+      expect(mouse.up).toHaveBeenCalledOnce();
+      expect(page.bringToFront).not.toHaveBeenCalled();
+    } finally {
+      await player.close();
+    }
+  });
+
+  it.each(["click", "dblclick", "hover"] as const)(
+    "keeps the planned CDP path for %s after calibration fails",
+    async (method) => {
+      const { player, input, mouse, page } = setup("miss");
+      const locator = {
+        click: vi.fn(),
+        dblclick: vi.fn(),
+        hover: vi.fn(),
+        scrollIntoViewIfNeeded: vi.fn(),
+        boundingBox: async () => ({ x: 20, y: 40, width: 100, height: 35 }),
+      };
+      try {
+        await input.wrapLocator(locator as unknown as Locator, page)[method]();
+        expect(mouse.move.mock.calls.length).toBeGreaterThan(2);
+        expect(locator[method]).toHaveBeenCalledWith(expect.objectContaining({ position: expect.anything() }));
+      } finally {
+        await player.close();
+      }
+    },
+  );
+
+  it("probes away from a click target at the center", async () => {
+    const { player, requests, view } = setup();
+    try {
+      await view.mouse.click(450, 380);
+      const events = requests().flatMap((r) => r.events ?? []);
+      expect(Math.hypot(events[1].x - 930, events[1].y - 980)).toBeGreaterThan(200);
+      expect(events.at(-4)).toEqual({ type: "move", x: 924, y: 984 });
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("reports both the next move and up after a session releases its drag", async () => {
+    const { player, page } = setup();
+    const input = new HumanInput(
+      { level: "light", seed: 2 },
+      { player: () => player, session: () => "old", sleep: async () => {} },
+    );
+    const view = input.wrapTab({ page }).page;
+    try {
+      await view.mouse.move(90, 80);
+      await view.mouse.down();
+      await input.endSession("old");
+      await expect(view.mouse.move(140, 120)).rejects.toMatchObject({ code: "INPUT_REFUSED" });
+      await expect(view.mouse.up()).rejects.toMatchObject({ code: "INPUT_REFUSED" });
+      await view.mouse.move(150, 150);
+      await view.mouse.down();
+      await view.mouse.up();
+    } finally {
+      await player.close();
+    }
+  });
+
   it("queues stock mouse buttons and follows the preceding move across calls", async () => {
     const { input, player, requests, page, mouse } = setup();
     const context = { ensureTab: async () => ({ page }) };
@@ -465,6 +536,7 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
       },
     );
     const view = input.wrapTab({ page: a.page }).page;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       await view.mouse.move(500, 300);
       await view.mouse.down();
@@ -472,11 +544,20 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
         await input.endSession("other");
         await expect(b.player.prepare()).rejects.toMatchObject({ code: "INPUT_BUSY" });
         await input.endSession("one");
-      } else await new Promise((resolve) => setTimeout(resolve, 180));
-      expect(a.requests().at(-1).op).toBe("releaseAll");
+      } else {
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(a.requests().at(-1).op).toBe("post");
+        await vi.advanceTimersByTimeAsync(540_000);
+      }
+      vi.useRealTimers();
+      await expect.poll(() => a.requests().at(-1).op).toBe("releaseAll");
+      const reason = why === "session" ? /button was released.*session/ : /button was released.*10 minutes/;
+      await expect(view.mouse.move(520, 315)).rejects.toThrow(reason);
+      await expect(view.mouse.up()).rejects.toThrow(reason);
       await b.player.prepare();
       expect(b.page.bringToFront).toHaveBeenCalled();
     } finally {
+      vi.useRealTimers();
       await a.player.close();
       await b.player.close();
     }
@@ -617,10 +698,11 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
       await view.keyboard.type("a\tb\n");
       await player.insertText("q\nr");
       await view.keyboard.press("\t");
-      expect(keyboard.insertText.mock.calls.map((c) => c[0]).join("")).toBe("\tq\nr\t");
+      await view.keyboard.press("\n");
+      expect(keyboard.insertText.mock.calls.map((c) => c[0]).join("")).toBe("\tq\nr");
       const events = requests().flatMap((r) => r.events ?? []);
       expect(events.filter((e) => e.type === "char").map((e) => e.ch)).toEqual(["a", "b"]);
-      expect(events).toContainEqual({ type: "key", key: "Enter", down: true });
+      expect(events.filter((e) => e.type === "key" && e.down).map((e) => e.key)).toEqual(["Enter", "Tab", "Enter"]);
     } finally {
       await player.close();
     }
@@ -714,6 +796,121 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     expect(target).toHaveBeenCalledOnce();
   });
 
+  it.each(["client", "watchdog"])(
+    "releases the queue on %s cancellation and isolates pending CDP input",
+    async (source) => {
+      const { player, page, keyboard } = setup();
+      const controller = new AbortController();
+      const input = new HumanInput(
+        { level: "light" },
+        { player: () => player, watchdog: () => (source === "watchdog" ? controller.signal : undefined) },
+      );
+      let finish!: () => void;
+      const started = new Promise<void>((ready) => {
+        keyboard.press.mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              finish = resolve;
+              ready();
+            }),
+        );
+      });
+      const first = input
+        .play(() => player.press("ControlOrMeta+a"), source === "client" ? controller.signal : undefined)
+        .catch((e) => e);
+      await started;
+      const next = input.play(async () => 42);
+      controller.abort();
+      try {
+        expect(await Promise.race([next, new Promise((resolve) => setTimeout(() => resolve("still held"), 250))])).toBe(
+          42,
+        );
+        expect(await first).toBeInstanceOf(Error);
+        await expect(input.play(() => player.press("Enter"))).rejects.toThrow(/pending|unconfirmed/);
+        expect(keyboard.press).toHaveBeenCalledOnce();
+        finish();
+        await new Promise((resolve) => setImmediate(resolve));
+        await input.play(() => player.press("Enter"));
+        expect(page.bringToFront).toHaveBeenCalledOnce();
+      } finally {
+        finish();
+        await Promise.all([first, next]);
+        await player.close();
+      }
+    },
+  );
+
+  it("stops before another X11 post while a modal dialog is open", async () => {
+    const { player, view, dialog, requests } = setup();
+    try {
+      await view.keyboard.press("a");
+      dialog.mockReturnValue(true);
+      await expect(view.keyboard.press("Enter")).rejects.toThrow(/dialog/);
+      expect(requests().filter((r) => r.op === "post")).toHaveLength(1);
+    } finally {
+      await player.close();
+    }
+  });
+
+  it("waits for typing to stop when the upstream modal race returns early", async () => {
+    const { player, page, requests, dialog } = setup();
+    let release!: () => void;
+    let modal!: () => void;
+    const opened = new Promise<void>((resolve) => {
+      modal = resolve;
+    });
+    const pause = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let sleeps = 0;
+    const input = new HumanInput(
+      { level: "light" },
+      {
+        player: () => player,
+        sleep: async () => {
+          if (++sleeps === 2) {
+            dialog.mockReturnValue(true);
+            modal();
+            await pause;
+          }
+        },
+      },
+    );
+    let loop!: Promise<unknown>;
+    const order: string[] = [];
+    const tab = {
+      page,
+      raceAgainstNewModalState: async (action: () => Promise<void>) => {
+        loop = action()
+          .catch((e) => e)
+          .finally(() => order.push("ended"));
+        await opened;
+        return [{ type: "dialog" }];
+      },
+    };
+    const tool = {
+      schema: { name: "browser_type" },
+      handle: async (ctx: { ensureTab(): Promise<typeof tab> }) => {
+        const view = await ctx.ensureTab();
+        await view.raceAgainstNewModalState(() => view.page.keyboard.type("abc"));
+      },
+    };
+    const [wrapped] = humanizeTools([tool as unknown as UpstreamTool], input) as unknown as [typeof tool];
+    const result = wrapped.handle({ ensureTab: async () => tab }).catch((e) => e);
+    await opened;
+    const next = input.play(async () => order.push("next"));
+    await new Promise((resolve) => setImmediate(resolve));
+    try {
+      expect(order).toEqual([]);
+    } finally {
+      release();
+      await Promise.all([loop, result, next]);
+      await player.close();
+    }
+    expect(order).toEqual(["ended", "next"]);
+    expect(requests().filter((r) => r.op === "post")).toHaveLength(1);
+  });
+
   it("recovers an interrupted post before another action arrives", async () => {
     const { player, view, requests } = setup("once");
     try {
@@ -769,10 +966,16 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     controller.abort();
     const last = wrapped.handle({}, 4).catch((e) => e);
     try {
-      await expect(input.play(async () => order.push(5), undefined, 15)).rejects.toMatchObject({ code: "INPUT_BUSY" });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const late = input.play(async () => order.push(5), undefined, 15).catch((e) => e);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await late).toMatchObject({ code: "INPUT_BUSY" });
       expect(order).toEqual([1]);
       expect(await cancelled).toBeInstanceOf(Error);
     } finally {
+      vi.useRealTimers();
       release();
       await Promise.all([first, next, last]);
       await player.close();
