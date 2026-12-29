@@ -803,6 +803,41 @@ describe.skipIf(process.platform === "win32")("turno-input", () => {
     },
   );
 
+  it("stops a drag path when double Escape arrives between steps", async () => {
+    const { player, page, requests } = setup("kill-held");
+    let pausedAt = 0;
+    const input = new HumanInput(
+      { level: "light", seed: 1 },
+      {
+        player: () => player,
+        sleep: async () => {
+          if (player.dragging && !pausedAt) {
+            pausedAt = requests().length;
+            await expect.poll(() => player.dragging).toBe(false);
+          }
+        },
+      },
+    );
+    const view = input.wrapTab({ page }).page;
+    try {
+      await view.mouse.move(100, 100);
+      await view.mouse.down();
+      await expect(view.mouse.move(480, 340)).rejects.toMatchObject({
+        code: "INPUT_REFUSED",
+        message: expect.stringMatching(/Escape.*Start a new drag/),
+      });
+      expect(pausedAt).toBeGreaterThan(0);
+      expect(
+        requests()
+          .slice(pausedAt)
+          .filter((r) => r.op === "post"),
+      ).toHaveLength(0);
+      await view.mouse.move(150, 130);
+    } finally {
+      await player.close();
+    }
+  });
+
   it("does not restore a button from a late reply after double Escape", async () => {
     const { player, view, takenOver } = setup();
     try {

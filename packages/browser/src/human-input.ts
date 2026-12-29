@@ -655,6 +655,12 @@ export class HumanInput {
     return player?.dragging ? player : undefined;
   }
 
+  private async interruptedDrag(page: Page): Promise<never> {
+    await this.checkReleased(page, "move");
+    // A locator drag has no separate button tool tracking its release.
+    throw new InputError("INPUT_REFUSED", "The mouse button was released during the drag. Start a new drag.");
+  }
+
   private checkLocatorPointer(page: Page) {
     if (this.nativeDrag(page))
       throw new InputError("INPUT_REFUSED", "Release the mouse button before a locator pointer action.");
@@ -670,6 +676,7 @@ export class HumanInput {
     box?: Box,
     prepared = false,
   ): Promise<void> {
+    const drag = this.nativeDrag(page);
     if (level === "full" && this.seen.get(page) !== page.url()) await this.pause(readingPause(this.rng), by);
     this.seen.set(page, page.url());
     let from = this.pointers.get(page);
@@ -693,6 +700,7 @@ export class HumanInput {
     const player = this.player(page);
     if (!prepared && player.prepare) await player.prepare(to);
     const steps = planMove(from, to, targetWidth, level, this.rng, this.persona);
+    if (drag && !drag.dragging) return this.interruptedDrag(page);
     if (player.prepare && !steps.length) await player.move(to.x, to.y);
     if (box && steps.length)
       pointerPlans.set(page.mouse, {
@@ -709,6 +717,7 @@ export class HumanInput {
       }
       at += step.wait;
       await this.waitUntil(start, at, by);
+      if (drag && !drag.dragging) return this.interruptedDrag(page);
       if (by?.spent()) {
         await player.move(to.x, to.y);
         break;
@@ -1272,6 +1281,7 @@ export class HumanInput {
         for (const step of planWheel(dx, dy, this.rng, player.wheelPixels)) {
           at += step.wait;
           await this.waitUntil(start, at);
+          if (drag && !drag.dragging) return this.interruptedDrag(page);
           await player.wheel(step.dx, step.dy);
         }
       },

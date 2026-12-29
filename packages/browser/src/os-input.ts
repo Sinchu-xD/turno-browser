@@ -416,11 +416,15 @@ export class OsPlayer implements InputPlayer {
     this.checkDrag();
     // A popup can take focus between two steps. Keep the original mapping
     // while a button is held so a probe cannot move the drag.
-    if (this.dragging) await this.focus();
+    const continuing = this.dragging;
+    if (continuing) await this.focus();
     try {
       if (!this.client) await this.open();
       if (!this.client) return fallback();
-      await this.client.post(events, () => this.checkInput());
+      await this.client.post(events, () => {
+        this.checkInput();
+        if (continuing && !this.dragging) throw InputError.fromReply("INPUT_TAKEN_OVER");
+      });
     } catch (e) {
       if (e instanceof RecoveryRefused) {
         this.disable("recovery refused");
