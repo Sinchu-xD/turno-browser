@@ -643,6 +643,7 @@ export class HumanInput {
   }
 
   private async clickBox(page: Page, box: Box) {
+    this.released.delete(page);
     const point = pickPoint(box, this.rng);
     await this.travel(page, point, Math.min(box.width, box.height), "full", undefined, box);
     const timing = clickTiming("full", this.rng);
@@ -664,6 +665,7 @@ export class HumanInput {
   private checkLocatorPointer(page: Page) {
     if (this.nativeDrag(page))
       throw new InputError("INPUT_REFUSED", "Release the mouse button before a locator pointer action.");
+    this.released.delete(page);
   }
 
   /** Moves the pointer along a planned path to `to`; straight there once `by` is spent. */
@@ -1100,6 +1102,7 @@ export class HumanInput {
         await original.setChecked(checked, by.rest(at ? { ...options, position: HumanInput.position(at) } : options));
       },
       selectOption: async (values: never, options?: Options) => {
+        this.checkLocatorPointer(page);
         const l = level();
         const by = this.deadline(options);
         if (l !== "off") await this.aim(page, original, l, by);
@@ -1249,6 +1252,7 @@ export class HumanInput {
         }
       },
       click: async (x: number, y: number, options?: { delay?: number }) => {
+        this.released.delete(page);
         const l = this.levelFor(page);
         if (l === "off") {
           const drag = this.nativeDrag(page);
@@ -1266,6 +1270,7 @@ export class HumanInput {
         if (this.players.get(page)?.usingCdp && !this.nativeDrag(page)) this.positioned.set(page, mouse);
       },
       wheel: async (dx: number, dy: number) => {
+        this.released.delete(page);
         const level = this.levelFor(page, true);
         const drag = this.nativeDrag(page);
         const last = drag ?? this.positioned.get(page);
