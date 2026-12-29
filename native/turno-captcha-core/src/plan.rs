@@ -203,6 +203,63 @@ pub fn click_timing(level: Level, rng: &mut Rng) -> (f64, f64) {
     }
 }
 
+/// A pause to look at a page acted on for the first time (`full` only), in ms.
+pub fn reading_pause(rng: &mut Rng) -> f64 {
+    rng.range(250.0, 800.0)
+}
+
+/// How long a key stays down, in ms.
+pub fn key_hold(level: Level, rng: &mut Rng) -> f64 {
+    match level {
+        Level::Light => rng.range(30.0, 70.0),
+        Level::Full => rng.normal(75.0, 20.0, 35.0, 140.0),
+    }
+}
+
+/// Whether a character is one the full level pauses longer after.
+fn closes_a_phrase(c: u16) -> bool {
+    matches!(c as u8, b'.' | b',' | b';' | b':' | b'!' | b'?') && c < 0x80
+}
+
+/// The wait before each character of `text` (the first one included: the hand moves to the
+/// keyboard), in ms. `light`: the persona's pace with jitter. `full`: a skewed draw around the
+/// pace, faster inside a word than across a space, longer after punctuation, and now and then a
+/// pause to think. `pace` scales the `light` delays. The text is read as UTF-16 code units, as
+/// the twin's `[...text]` iterates code points; an emoji is two units here and one character
+/// there, which the twin's caller never passes (text typed is ASCII and letters).
+pub fn key_delays(
+    text: &[u16],
+    level: Level,
+    rng: &mut Rng,
+    persona: Persona,
+    pace: f64,
+) -> Vec<f64> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut prev: Option<u16> = None;
+    for (i, &unit) in text.iter().enumerate() {
+        if level == Level::Light {
+            out.push(persona.key_ms * rng.range(0.6, 1.3) * 0.8 * pace);
+            prev = Some(unit);
+            continue;
+        }
+        // A log-normal draw: most keys near the pace, a long tail of slower ones.
+        let mut wait = persona.key_ms * libm::exp(rng.normal(-0.1, 0.35, -1.0, 1.2));
+        match prev {
+            Some(0x20) => wait += rng.range(40.0, 160.0),
+            Some(c) if closes_a_phrase(c) => wait += rng.range(120.0, 300.0),
+            _ => {}
+        }
+        if i == 0 {
+            wait += rng.range(80.0, 200.0);
+        } else if rng.chance(0.03) {
+            wait += rng.range(300.0, 800.0);
+        }
+        out.push(wait);
+        prev = Some(unit);
+    }
+    out
+}
+
 /// Options of `plan_drag`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DragOptions {
@@ -379,4 +436,48 @@ pub fn plan_along(points: &[Point], level: Level, rng: &mut Rng, persona: Person
     let last = points[points.len() - 1];
     out.push([last.x, last.y, libm::round(rng.range(20.0, 60.0)), 0.0]);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::persona_for;
+
+    #[test]
+    fn click_timing_stays_inside_the_measured_bands() {
+        for seed in 0..500 {
+            let mut rng = Rng::new(seed);
+            let (before, press) = click_timing(Level::Light, &mut rng);
+            assert!((10.0..=50.0).contains(&before));
+            assert!((40.0..=90.0).contains(&press));
+            let (before, press) = click_timing(Level::Full, &mut rng);
+            assert!((60.0..=200.0).contains(&before));
+            assert!((45.0..=170.0).contains(&press));
+        }
+    }
+
+    #[test]
+    fn key_delays_are_one_per_code_unit_and_follow_the_pace() {
+        let persona = persona_for(5);
+        let mut rng = Rng::new(9);
+        let text: Vec<u16> = "hello, world".encode_utf16().collect();
+        let light = key_delays(&text, Level::Light, &mut rng, persona, 1.0);
+        assert_eq!(light.len(), text.len());
+        let mut rng = Rng::new(9);
+        let full = key_delays(&text, Level::Full, &mut rng, persona, 1.0);
+        assert_eq!(full.len(), text.len());
+        assert!(full.iter().all(|w| *w > 0.0));
+        // The first key waits for the hand to reach the keyboard.
+        assert!(full[0] >= persona.key_ms * 0.6 + 80.0);
+    }
+
+    #[test]
+    fn key_hold_is_a_press_a_person_makes() {
+        for seed in 0..300 {
+            let mut rng = Rng::new(seed);
+            assert!((30.0..=70.0).contains(&key_hold(Level::Light, &mut rng)));
+            assert!((35.0..=140.0).contains(&key_hold(Level::Full, &mut rng)));
+            assert!((250.0..=800.0).contains(&reading_pause(&mut rng)));
+        }
+    }
 }

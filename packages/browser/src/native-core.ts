@@ -24,7 +24,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KINDS, type WidgetKind, scanHtml as twinScanHtml } from "./captcha-core/detect.js";
 import { type PlanRow, nextSeed, planHold, snappedDrag } from "./captcha-core/plan.js";
-import { type Persona, type Point, Rng, planMove } from "./humanize.js";
+import { type Persona, type Point, Rng, clickTiming, keyDelays, planMove } from "./humanize.js";
 
 /** What a planner takes, and where it runs. */
 /** How the addon is found and loaded; a test passes its own reader and module. */
@@ -82,6 +82,8 @@ interface Addon {
   planHold(seed: number, rect: Float64Array, holdMs: number, wander: number, wanderMs: number): NativePlan;
   planAlong(seed: number, points: Float64Array, level: string, personaSeed: number): NativePlan;
   scanHtml(html: string): number;
+  clickTiming(seed: number, level: string): Float64Array;
+  keyDelays(seed: number, text: string, level: string, personaSeed: number, pace: number): Float64Array;
 }
 
 type PlannerName = "move" | "drag" | "hold" | "along";
@@ -220,6 +222,40 @@ function run(
     }
   }
   return twin();
+}
+
+/** The pauses around a click at `level`: after arriving, and while the button is down, in ms. */
+export function clickPauses(seed: number, level: "light" | "full"): { beforePress: number; press: number } {
+  const now = current();
+  if (now.kind === "native") {
+    try {
+      const pair = now.addon.clickTiming(seed, level);
+      if (!(pair instanceof Float64Array) || pair.length !== 2) throw new Error("NATIVE_OUTPUT");
+      return { beforePress: pair[0]!, press: pair[1]! };
+    } catch (err) {
+      fail(err);
+    }
+  }
+  return clickTiming(level, new Rng(seed));
+}
+
+/** The wait before each character of a text, in ms. */
+export function typingDelays(
+  seed: number,
+  text: string,
+  level: "light" | "full",
+  persona: Persona,
+  pace = 1,
+): number[] {
+  const now = current();
+  if (now.kind === "native") {
+    try {
+      return Array.from(now.addon.keyDelays(seed, text, level, seed, pace));
+    } catch (err) {
+      fail(err);
+    }
+  }
+  return keyDelays(text, level, new Rng(seed), persona, pace);
 }
 
 /**

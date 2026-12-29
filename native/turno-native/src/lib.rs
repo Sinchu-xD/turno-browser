@@ -301,6 +301,51 @@ pub fn has_clearance(headers: Vec<String>) -> bool {
     turno_captcha_core::signals::has_clearance(&headers)
 }
 
+/// The pauses around a click, in ms: after arriving and while the button is down.
+#[napi(js_name = "clickTiming")]
+pub fn click_timing(seed: u32, level_name: String) -> Result<Float64Array> {
+    let level = level(&level_name)?;
+    guarded(|| {
+        let mut rng = Rng::new(seed);
+        let (before, press) = plan::click_timing(level, &mut rng);
+        vec![before, press].into()
+    })
+}
+
+/// The wait before each character of `text`, in ms.
+#[napi(js_name = "keyDelays")]
+pub fn key_delays(
+    seed: u32,
+    text: Utf16String,
+    level_name: String,
+    persona_seed: u32,
+    pace: f64,
+) -> Result<Float64Array> {
+    let level = level(&level_name)?;
+    guarded(|| {
+        let mut rng = Rng::new(seed);
+        let persona = turno_captcha_core::rng::persona_for(persona_seed);
+        plan::key_delays(&text, level, &mut rng, persona, pace).into()
+    })
+}
+
+/// How long a key stays down, in ms.
+#[napi(js_name = "keyHold")]
+pub fn key_hold(seed: u32, level_name: String) -> Result<f64> {
+    let level = level(&level_name)?;
+    guarded(|| {
+        let mut rng = Rng::new(seed);
+        plan::key_hold(level, &mut rng)
+    })
+}
+
+/// How long a person looks at a page they act on for the first time, in ms.
+#[napi(js_name = "readingPause")]
+pub fn reading_pause(seed: u32) -> f64 {
+    let mut rng = Rng::new(seed);
+    plan::reading_pause(&mut rng)
+}
+
 /// The persona of a seed, as the twin draws it: speed (three decimals), key pace and bend.
 #[napi(js_name = "personaFor")]
 pub fn persona_for(seed: u32) -> Persona {
