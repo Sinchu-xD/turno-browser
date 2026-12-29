@@ -1,16 +1,17 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { requireSecretStore } from "turno-core/secrets";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { BrowserFunctions as BrowserApi } from "../../src/api.js";
 import type { VaultInput } from "../../src/cli/context.js";
 import * as flowCmd from "../../src/cli/flows.js";
+import { identityDir, identityStateDir } from "../../src/ids.js";
+import { readCredential, vaultAdd, vaultSite, vaultTransferIn, vaultTransferOut } from "../../src/vault.js";
+import { type Sandbox, expectMode, sandbox } from "../helpers/sandbox.js";
 import { parseTotpSecret, totp } from "../../src/totp.js";
-import { vaultAdd } from "../../src/vault.js";
 import { flowSecretEnv } from "../helpers/flow-secret-store.js";
-import { type Sandbox, sandbox } from "../helpers/sandbox.js";
 import { cli, ctx, fakeIo, real } from "./helpers.js";
-import { slashes } from "../helpers/programs.js";
+import { fakeProgram, slashes } from "../helpers/programs.js";
 
 /**
  * `record|flows|replay|traces`. The real turno-browser from the workspace runs
@@ -231,7 +232,203 @@ describe("turno-browser flows", () => {
     saveFlow("work", { ...FLOW, name: "code", params: [{ name: "key", sensitive: true }], steps: [key] });
     expect((await browser(["flows", "work", "code"])).out).toMatch(/1\. browser_press_key \{key\}/);
   });
+
+  it("runs changed flows after a flow edit or an identity settings edit", async () => {
+    const { suite, calls } = await suiteFixture();
+    expect(await suite()).toEqual({ code: "unknown option --identity", report: undefined });
+    expect(calls).toEqual([]);
+    expect(existsSync(join(identityStateDir("work", sb.env), "flow-runs"))).toBe(false);
+    expect(await suite(["--only-changed"])).toMatchObject({ code: "0", report: { passed: 2, skipped: 0 } });
+    expect(calls.splice(0)).toEqual(["alpha", "beta"]);
+    expect(await suite(["--only-changed"])).toMatchObject({ code: "0", report: { passed: 0, skipped: 2 } });
+    expect(calls).toEqual([]);
+
+    saveFlow("work", { ...FLOW, name: "alpha", description: "Changed", updated: FLOW.updated });
+    expect(await suite(["--only-changed"])).toMatchObject({ code: "0", report: { passed: 1, skipped: 1 } });
+    expect(calls.splice(0)).toEqual(["alpha"]);
+
+    writeFileSync(settingsFile("work"), JSON.stringify({ locale: "en-US" }));
+    expect(await suite([], { TURNO_BROWSER_ONLY_CHANGED: "on" })).toMatchObject({
+      code: "0",
+      report: { passed: 2, skipped: 0 },
+    });
+    expect(calls).toEqual(["alpha", "beta"]);
+  });
+
+  it("retries failed flows once, reports flaky runs and keeps failures separate", async () => {
+    const outcomes = [true, false, false, false, true, false, true];
+    const { suite, calls } = await suiteFixture(() => outcomes.shift() ?? false);
+    expect(await suite(["alpha", "--detect-flaky"])).toMatchObject({ code: "0", report: { passed: 1 } });
+    expect(calls.splice(0)).toEqual(["alpha"]);
+    expect(await suite(["beta", "--detect-flaky", "--allow-flaky"])).toMatchObject({
+      code: "1",
+      report: { failed: 1, flaky: 0, flows: [{ name: "beta", status: "failed", attempts: 2 }] },
+    });
+    expect(calls.splice(0)).toEqual(["beta", "beta"]);
+    expect(existsSync(join(identityStateDir("work", sb.env), "flow-runs"))).toBe(false);
+    expect(await suite(["alpha", "--only-changed"], { TURNO_BROWSER_DETECT_FLAKY: "on" })).toMatchObject({
+      code: "1",
+      report: { failed: 0, flaky: 1, flows: [{ name: "alpha", status: "flaky", attempts: 2 }] },
+    });
+    expect(calls.splice(0)).toEqual(["alpha", "alpha"]);
+    expect(await suite(["alpha", "--only-changed", "--allow-flaky"])).toMatchObject({
+      code: "0",
+      report: { flows: [{ name: "alpha", status: "skipped", previous: "flaky", attempts: 0 }] },
+    });
+    expect(calls).toEqual([]);
+    expect(await suite(["alpha", "--detect-flaky"], { TURNO_BROWSER_ALLOW_FLAKY: "on" })).toMatchObject({
+      code: "0",
+      report: { failed: 0, flaky: 1, flows: [{ name: "alpha", status: "flaky", attempts: 2 }] },
+    });
+    expect(calls).toEqual(["alpha", "alpha"]);
+  });
+
+  it("keeps flows for an identity named run", async () => {
+    await browser(["add", "run"]);
+    saveFlow("run");
+    expect((await browser(["flows", "run", "sign-in"])).out).toContain("browser_login");
+  });
+
+  it("keeps an edited flow eligible when its input changed during replay", async () => {
+    let edit = true;
+    const { suite, calls } = await suiteFixture(() => {
+      if (edit) saveFlow("work", { ...FLOW, name: "alpha", description: "Edited during replay" });
+      return true;
+    });
+    expect(await suite(["alpha", "--only-changed", "--detect-flaky"])).toMatchObject({
+      code: "1",
+      report: { passed: 0, changed: 1, flows: [{ name: "alpha", status: "changed", attempts: 1, recorded: false }] },
+    });
+    edit = false;
+    expect(await suite(["alpha", "--only-changed"])).toMatchObject({ code: "0", report: { passed: 1 } });
+    expect(calls).toEqual(["alpha", "alpha"]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "runs again when referenced vault metadata or a nested flow changes",
+    async () => {
+      const env = suiteSecretEnv();
+      const { suite, calls } = await suiteFixture();
+      const login = (url: string) =>
+        vaultAdd("work", "mail", { urls: [url], username: "fixture", password: "suite-fixture-value" }, { env });
+      await login("https://example.test/login");
+      saveFlow("work", { ...FLOW, name: "parent", steps: [{ tool: "browser_replay", args: { flow: "alpha" } }] });
+      const args = ["parent", "--only-changed"];
+      expect(await suite(args, env)).toMatchObject({ code: "0", report: { passed: 1 } });
+      expect(await suite(args, env)).toMatchObject({ code: "0", report: { skipped: 1 } });
+      await login("https://other.test/login");
+      expect(await suite(args, env)).toMatchObject({ code: "0", report: { passed: 1 } });
+      saveFlow("work", { ...FLOW, name: "alpha", description: "Nested edit" });
+      expect(await suite(args, env)).toMatchObject({ code: "0", report: { passed: 1 } });
+      expect(calls).toEqual(["parent", "parent", "parent"]);
+      const record = readFileSync(join(identityStateDir("work", sb.env), "flow-runs", "parent.json"), "utf8");
+      expect(JSON.parse(record)).toEqual({ hash: expect.stringMatching(/^[a-f0-9]{64}$/), status: "passed" });
+      expect(record.includes("suite-fixture-value")).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "replays a vault transfer with a password change and the same metadata",
+    async () => {
+      const env = suiteSecretEnv();
+      let passes = true;
+      const { suite, calls } = await suiteFixture(() => passes);
+      const oldValue = "suite-original-fixture";
+      const newValue = "suite-replacement-fixture";
+      await vaultAdd(
+        "work",
+        "mail",
+        { urls: ["https://example.test/login"], username: "fixture", password: oldValue },
+        { env },
+      );
+      const state = identityStateDir("work", env);
+      const key = join(dirname(state), "flow-runs.key");
+      expect(await suite(["alpha", "--detect-flaky"], env)).toMatchObject({ code: "0", report: { passed: 1 } });
+      expect(existsSync(key)).toBe(false);
+      expect(calls.splice(0)).toEqual(["alpha"]);
+      const args = ["alpha", "--only-changed"];
+      expect(await suite(args, env)).toMatchObject({ code: "0", report: { passed: 1 } });
+      const firstKey = readFileSync(key);
+      expect(await suite(args, env)).toMatchObject({ code: "0", report: { skipped: 1 } });
+
+      const metadata = vaultSite("work", "mail", env);
+      const { transfer } = await vaultTransferOut("work", { env });
+      transfer.sites.mail!.credential.password = newValue;
+      await vaultTransferIn("work", transfer, { env });
+      expect(vaultSite("work", "mail", env)).toEqual(metadata);
+      expect((await readCredential("work", "mail", { env })).password === newValue).toBe(true);
+
+      passes = false;
+      expect(await suite(args, env)).toMatchObject({ code: "1", report: { failed: 1, skipped: 0 } });
+      expect(calls).toEqual(["alpha", "alpha"]);
+      expectMode(key, 0o600);
+      expect(firstKey.length).toBe(32);
+      expect(firstKey.equals(readFileSync(key))).toBe(true);
+      const record = readFileSync(join(state, "flow-runs", "alpha.json"), "utf8");
+      expect(JSON.parse(record)).toEqual({ hash: expect.stringMatching(/^[a-f0-9]{64}$/), status: "failed" });
+      expect([oldValue, newValue].some((value) => record.includes(value))).toBe(false);
+    },
+  );
+
+  it("replays after an identity is renamed with its saved inputs and run state", async () => {
+    let passes = true;
+    const { suite, calls } = await suiteFixture(() => passes);
+    const args = ["alpha", "--only-changed"];
+    expect(await suite(args)).toMatchObject({ code: "0", report: { passed: 1 } });
+    renameSync(identityDir("work", sb.env), identityDir("renamed", sb.env));
+    renameSync(settingsFile("work"), settingsFile("renamed"));
+    renameSync(flowsFolder("work"), flowsFolder("renamed"));
+    renameSync(identityStateDir("work", sb.env), identityStateDir("renamed", sb.env));
+    expect(existsSync(join(identityStateDir("renamed", sb.env), "flow-runs", "alpha.json"))).toBe(true);
+    passes = false;
+    expect(await suite(args, {}, "renamed")).toMatchObject({ code: "1", report: { failed: 1, skipped: 0 } });
+    expect(calls).toEqual(["alpha", "alpha"]);
+  });
 });
+
+function suiteSecretEnv(): NodeJS.ProcessEnv {
+  const helper = fakeProgram(
+    sb.home,
+    "suite-store",
+    `const fs = require("node:fs");
+const [op, key] = process.argv.slice(2);
+const path = process.env.SUITE_FIXTURE_FILE;
+const values = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {};
+if (op === "get") {
+  if (Object.hasOwn(values, key)) process.stdout.write(values[key]);
+} else {
+  if (op === "set") values[key] = fs.readFileSync(0, "utf8");
+  if (op === "remove") delete values[key];
+  fs.writeFileSync(path, JSON.stringify(values), { mode: 0o600 });
+}`,
+  );
+  return {
+    ...sb.env,
+    TURNO_SECRET_STORE: `command:${helper}`,
+    SUITE_FIXTURE_FILE: join(sb.home, "fixture-store.json"),
+  };
+}
+
+async function suiteFixture(passes = () => true) {
+  const base = await real();
+  base.addIdentity("work", sb.env);
+  for (const name of ["alpha", "beta", "auto-example"]) saveFlow("work", { ...FLOW, name });
+  const calls: string[] = [];
+  const command = cli({
+    ...base,
+    async replayFlow(_id, name) {
+      calls.push(name);
+      const ok = passes();
+      return { ok, text: ok ? "Flow passed" : "A step failed" };
+    },
+  }).command;
+  const suite = async (args: string[] = [], env: NodeJS.ProcessEnv = {}, id = "work") => {
+    const io = fakeIo({ ...sb.env, ...env });
+    const code = await run(command.run(["flows", "run", "--identity", id, "--json", ...args], io));
+    return { code, report: io.lines.length ? JSON.parse(io.lines.join("\n")) : undefined };
+  };
+  return { suite, calls };
+}
 
 describe("turno-browser replay", () => {
   async function withFake() {
