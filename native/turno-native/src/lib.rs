@@ -369,7 +369,30 @@ pub fn turnstile_parts(
         .collect()
 }
 
-/// A puzzle's image as the grayscale plane the scorer reads: `width`, `height`, then one byte per
+/// The x a GeeTest slide's piece has to reach, by Captain's outline scan: the piece's left column
+/// against every background column, in the runs of columns under the tolerance, the first run clear
+/// of `left` and of the next run by more than a tenth of the piece's width; `null` for no clear run.
+/// The score (`bestX`) decides when this one has no answer.
+#[napi(js_name = "outlineAnswer")]
+pub fn outline_answer(bg: Buffer, piece: Buffer, piece_top: u32, left: u32) -> Option<u32> {
+    let (Ok(bg), Ok(piece)) = (
+        turno_captcha_core::image::decode(&bg),
+        turno_captcha_core::image::decode(&piece),
+    ) else {
+        return None;
+    };
+    let runs = turno_captcha_core::image::column_runs(
+        &bg,
+        &piece,
+        piece_top,
+        turno_captcha_core::image::CONTOUR_TOLERANCE,
+    );
+    // The run has to start clear of where the piece starts, or it is the piece itself.
+    let skip = left.max(piece.width / 4);
+    turno_captcha_core::image::contour_answer(&runs, piece.width, skip)
+}
+
+/// A puzzle's image as the grayscale plane the scorer reads: `width`, `height`, then one byte per/// A puzzle's image as the grayscale plane the scorer reads: `width`, `height`, then one byte per
 /// pixel row after row; `null` for a body that is not a PNG, a JPEG or a WebP, or is too large.
 #[napi(js_name = "decodeGray")]
 pub fn decode_gray(body: Buffer) -> Option<Buffer> {

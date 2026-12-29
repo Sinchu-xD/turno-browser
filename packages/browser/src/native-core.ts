@@ -90,6 +90,7 @@ interface Addon {
   turnstileParts(token: string, sitekey: string | null, action: string | null): string[];
   slideAnswer(bestXpx: number, startXpx: number, cssPerPx: number): number | null;
   decodeGray(body: Uint8Array): Uint8Array | null;
+  outlineAnswer(bg: Uint8Array, piece: Uint8Array, pieceTop: number, left: number): number | null;
 }
 
 type PlannerName = "move" | "drag" | "hold" | "along";
@@ -98,19 +99,26 @@ export type PlannerSource = "native" | "TS";
 
 interface Candidate {
   file: string;
-  /** Packaged (a `.node`) or a development build (a normal shared library). */
+  /** Packaged by a release (a `.node` beside its package). */
   packaged: boolean;
+  /** A shared library this checkout built, which only `doctor` can report. */
+  library?: boolean;
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const EXT = process.platform === "darwin" ? "dylib" : process.platform === "win32" ? "dll" : "so";
 const LIB = process.platform === "win32" ? "turno_native" : "libturno_native";
 
-/** The file names the loader tries, in order: the packaged one, then a local build. */
+/**
+ * The file names the loader tries, in order: the copy `pnpm native:build` makes (Node loads a
+ * `.node` by name), then a packaged addon, then a local release build of a shared library, which
+ * Node cannot load as CommonJS and so is only a reason `doctor` prints.
+ */
 function candidates(root: string): Candidate[] {
   return [
+    { file: join(root, "node_modules", ".cache", "turno-native", "turno-native.node"), packaged: false },
     ...["node_modules", "native"].map((from) => ({ file: join(root, from, "turno-native.node"), packaged: true })),
-    { file: join(root, "native", "target", "release", `${LIB}.${EXT}`), packaged: false },
+    { file: join(root, "native", "target", "release", `${LIB}.${EXT}`), packaged: false, library: true },
   ];
 }
 
@@ -137,6 +145,8 @@ function load(opts: LoadOptions = {}): State {
   const root = opts.root ?? join(HERE, "..", "..", "..");
   const found = opts.file ? { file: opts.file, packaged: true } : findAddon(root);
   if (!found) return { kind: "ts", reason: "no native build for this platform" };
+  if (found.library)
+    return { kind: "ts", reason: `${found.file} is a shared library Node cannot load; run pnpm native:build` };
   try {
     const mod = (opts.require ?? createRequire(import.meta.url))(found.file) as Partial<Addon>;
     if (typeof mod.planMove !== "function" || typeof mod.planDrag !== "function") {
@@ -261,6 +271,30 @@ export function decodeGray(body: Uint8Array): Gray | undefined {
     try {
       const packed = now.addon.decodeGray(body);
       return packed === null ? undefined : planeOf(packed);
+    } catch (err) {
+      fail(err);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The x a slide's piece has to reach, by the outline scan (Captain's, in the core): the first run
+ * of the background's columns close to the piece's left edge that is clear of the rest. `undefined`
+ * when no run is clear: the caller then scores the candidates. The twin has no scan (it is pixels,
+ * not arithmetic), so without the addon this answer waits for the score.
+ */
+export function outlineAnswer(
+  background: Uint8Array,
+  piece: Uint8Array,
+  pieceTop: number,
+  left: number,
+): number | undefined {
+  const now = current();
+  if (now.kind === "native") {
+    try {
+      const at = now.addon.outlineAnswer(background, piece, pieceTop, left);
+      return at === null ? undefined : at;
     } catch (err) {
       fail(err);
     }

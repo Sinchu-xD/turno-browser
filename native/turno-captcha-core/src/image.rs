@@ -141,6 +141,72 @@ pub fn slide_answer(best_x_px: u32, start_x_px: u32, css_per_px: f64) -> Option<
     Some(f64::from(best_x_px - start_x_px) * css_per_px)
 }
 
+/// Captain's outline scan, reduced to a core with no model: the piece's left column is compared
+/// against every column of the background, the columns whose difference stays under the threshold
+/// form runs, and the run that starts the piece is the answer. `CLEAR_GAP` is the fraction below
+/// which a run counts as clear of others; a scan with no clear run falls back to the best score.
+pub const CONTOUR_TOLERANCE: u8 = 40;
+pub const CLEAR_GAP: f64 = 0.1;
+
+/// The difference between the piece's left column and the background's column at `x`, as the mean
+/// absolute difference of its pixels at `piece_top`. `255` (the worst) when the column does not fit.
+pub fn column_difference(bg: &Gray, piece: &Gray, piece_top: u32, x: u32) -> f64 {
+    if piece.height == 0 || x >= bg.width || piece_top + piece.height > bg.height {
+        return 255.0;
+    }
+    let mut sum = 0u32;
+    for row in 0..piece.height {
+        let p = u32::from(piece.pixels[(row * piece.width) as usize]);
+        let b = u32::from(bg.pixels[((piece_top + row) * bg.width + x) as usize]);
+        sum += p.abs_diff(b);
+    }
+    f64::from(sum) / f64::from(piece.height)
+}
+
+/// The runs of columns whose difference to the piece's left edge is under `tolerance`, as
+/// `[start, end]` inclusive.
+pub fn column_runs(bg: &Gray, piece: &Gray, piece_top: u32, tolerance: u8) -> Vec<(u32, u32)> {
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    let mut start: Option<u32> = None;
+    for x in 0..bg.width {
+        let fits = piece_top + piece.height <= bg.height;
+        let close = fits && column_difference(bg, piece, piece_top, x) <= f64::from(tolerance);
+        match (close, start) {
+            (true, None) => start = Some(x),
+            (false, Some(s)) => {
+                runs.push((s, x - 1));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        runs.push((s, bg.width - 1));
+    }
+    runs
+}
+
+/// The outline's answer: the first run that starts clear of `left` (the leftmost column a slider
+/// can reach) and whose gap to the next one is above [`CLEAR_GAP`] times the piece's width, so a
+/// background with repeated texture does not answer for the piece.
+pub fn contour_answer(runs: &[(u32, u32)], piece_width: u32, left: u32) -> Option<u32> {
+    let clear = CLEAR_GAP * f64::from(piece_width);
+    // The first run that starts clear of `left` (the leftmost column a slider reaches, so a run at
+    // the piece's own edge is the piece itself) and is not crowded by the run after it: a gap over
+    // a tenth of the piece's width, or no run after it at all (nothing else to confuse it with).
+    for (i, run) in runs.iter().enumerate() {
+        if run.0 < left {
+            continue;
+        }
+        let start = run.0;
+        match runs.get(i + 1) {
+            Some(next) if (next.0 as i64 - run.1 as i64 - 1) as f64 <= clear => continue,
+            _ => return Some(start + piece_width / 2),
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,6 +253,39 @@ mod tests {
         assert!(score_at(&bg, &piece, 11, 0).is_nan());
         assert!(best_x(&bg, &piece, 0, 9, 20).is_none());
         assert_eq!(best_x(&bg, &piece, 0, 0, 8).unwrap().0, 0);
+    }
+
+    #[test]
+    fn the_outline_finds_the_run_the_piece_starts() {
+        // The background's column 70 is the piece's left column; every other column differs by
+        // more than the tolerance, so the scan sees the piece's own run and nothing else.
+        let piece = plane(20, 20, |_x, y| (y * 13 % 251) as u8);
+        let mut background = plane(120, 40, |_x, y| (y * 13 % 251) as u8);
+        for row in 0..40 {
+            for col in 0..120 {
+                if col != 70 {
+                    background.pixels[(row * 120 + col) as usize] = ((col * 11 + row) % 251) as u8;
+                }
+            }
+        }
+        let runs = column_runs(&background, &piece, 0, CONTOUR_TOLERANCE);
+        assert_eq!(runs, vec![(70, 70)], "runs {runs:?}");
+        // The answer is the middle of the run's start; a run under `left` is skipped; a run with
+        // nothing after it answers (nothing else can be confused with it), a crowded one does not.
+        assert_eq!(contour_answer(&runs, 20, 0), Some(80));
+        assert_eq!(contour_answer(&runs, 20, 80), None);
+        assert_eq!(
+            contour_answer(&[(70, 70), (76, 78), (96, 99)], 20, 0),
+            Some(80)
+        );
+        assert_eq!(contour_answer(&[(70, 70), (78, 80)], 20, 70), Some(80));
+        assert_eq!(contour_answer(&[(70, 70), (96, 99)], 20, 70), Some(80));
+        assert_eq!(contour_answer(&[(70, 70), (96, 99)], 20, 0), Some(80));
+        assert_eq!(
+            contour_answer(&[(50, 52), (70, 70), (78, 80), (96, 99)], 20, 55),
+            Some(80)
+        );
+        assert_eq!(contour_answer(&[(50, 52), (96, 99)], 20, 0), Some(60));
     }
 
     #[test]

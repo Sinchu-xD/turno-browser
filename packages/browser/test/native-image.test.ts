@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { type Gray, bestX, imageKind, planeOf, scoreAt, slideDistance } from "../src/captcha-core/image.js";
-import { decodeGray, slideAnswer } from "../src/native-core.js";
+import { decodeGray, outlineAnswer, slideAnswer } from "../src/native-core.js";
 
 /**
  * The image work's first step: what a puzzle's body is, where a piece sits in a background, and
@@ -17,7 +17,11 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..", "..");
 const file = join(root, "node_modules", ".cache", "turno-native", "turno-native.node");
 const addon = existsSync(file)
-  ? (createRequire(import.meta.url)(file) as { slideAnswer(a: number, b: number, c: number): number | null })
+  ? (createRequire(import.meta.url)(file) as {
+      slideAnswer(a: number, b: number, c: number): number | null;
+      decodeGray(body: Uint8Array): Uint8Array | null;
+      outlineAnswer(bg: Uint8Array, piece: Uint8Array, pieceTop: number, left: number): number | null;
+    })
   : undefined;
 
 function plane(width: number, height: number, f: (x: number, y: number) => number): Gray {
@@ -129,5 +133,60 @@ describe("decoding a puzzle's image", () => {
   it.runIf(addon)("has no plane for a body that is not an image", () => {
     expect(addon!.decodeGray(Uint8Array.from([0x47, 0x49, 0x46]))).toBeNull();
     expect(decodeGray(Uint8Array.from([0x47, 0x49, 0x46]))).toBeUndefined();
+  });
+});
+
+describe("the outline scan", () => {
+  it.runIf(addon)("finds the x a cut-out piece was taken from, through the addon", () => {
+    const png = (width: number, height: number, f: (x: number, y: number) => [number, number, number]) => {
+      const raw = Buffer.alloc((width * 3 + 1) * height);
+      for (let y = 0; y < height; y++) {
+        raw[y * (width * 3 + 1)] = 0;
+        for (let x = 0; x < width; x++) {
+          const [r, g, b] = f(x, y);
+          raw.set([r, g, b], y * (width * 3 + 1) + 1 + x * 3);
+        }
+      }
+      const table = Array.from({ length: 256 }, (_, n) => {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        return c >>> 0;
+      });
+      const crc = (bytes: number[]) => {
+        let c = 0xffffffff;
+        for (const x of bytes) c = (table[(c ^ x) & 255]! ^ (c >>> 8)) >>> 0;
+        return (c ^ 0xffffffff) >>> 0;
+      };
+      const u32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+      const chunk = (type: string, data: number[]) => {
+        const body = [...new TextEncoder().encode(type), ...data];
+        return [...u32(data.length), ...body, ...u32(crc(body))];
+      };
+      return Uint8Array.from([
+        0x89,
+        0x50,
+        0x4e,
+        0x47,
+        0x0d,
+        0x0a,
+        0x1a,
+        0x0a,
+        ...chunk("IHDR", [...u32(width), ...u32(height), 8, 2, 0, 0, 0]),
+        ...chunk("IDAT", [...deflateSync(raw)]),
+        ...chunk("IEND", []),
+      ]);
+    };
+    // A background with a stripe of the piece's colors at 40 to 43 and near black everywhere the
+    // scan looks else, and the piece cut from the stripe: the scan sees one run, at 40, clear of
+    // `left`, and answers with its middle.
+    const stripe = (x: number, y: number): [number, number, number] => [200 + (y % 40), 120 + (x % 40), 60 + (y % 40)];
+    const bg = png(100, 20, (x, y) => (x >= 40 && x < 44 ? stripe(x - 40, y) : [8, 8, 8]));
+    const piece = png(16, 16, (_x, y) => stripe(0, y + 2));
+    // The run is columns 40 to 43; the answer is its middle. A `left` past it has no run.
+    expect(addon!.outlineAnswer(bg, piece, 2, 0)).toBe(48);
+    expect(addon!.outlineAnswer(bg, piece, 2, 30)).toBe(48);
+    expect(addon!.outlineAnswer(bg, piece, 2, 44)).toBeNull();
+    expect(outlineAnswer(bg, piece, 2, 0)).toBe(48);
+    expect(outlineAnswer(bg, piece, 2, 44)).toBeUndefined();
   });
 });
