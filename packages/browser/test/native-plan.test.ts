@@ -3,7 +3,15 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { type PlanRow, nextSeed, planDrag, planHold, snappedAlong, snappedDrag } from "../src/captcha-core/plan.js";
+import {
+  type PlanRow,
+  nextSeed,
+  planAlong,
+  planDrag,
+  planHold,
+  snappedAlong,
+  snappedDrag,
+} from "../src/captcha-core/plan.js";
 import {
   type Persona,
   type Point,
@@ -181,6 +189,32 @@ describe.runIf(addon)("the native planners agree with their twins", () => {
         expect(Math.trunc(native.seed) >>> 0).toBe(nextSeed(rng));
       }
     }
+  });
+});
+
+describe("the planners are pinned to the addon's own values", () => {
+  const persona = { speed: 1, keyMs: 150, bend: 1 } as const;
+  const swing = { x: 10, y: 10 };
+  const answer = { x: 230, y: 10 };
+
+  it("draws the same drag, hold and path the core printed for seed 1", () => {
+    const drag = planDrag(swing, answer, { overshoot: 6 }, "full", new Rng(1), persona);
+    expect(drag).toHaveLength(32);
+    expect(drag[0]).toEqual([33.35978498542272, 10, 29, 1]);
+    expect(drag[drag.length - 1]).toEqual([230, 10, 60, 0]);
+    const hold = planHold({ x: 100, y: 200, width: 64, height: 40 }, 900, new Rng(1));
+    expect(hold).toHaveLength(19);
+    expect(hold[0]).toEqual([142.32282129309726, 224.7655339745611, 62, 1]);
+    const along = planAlong(
+      [
+        { x: 0, y: 0 },
+        { x: 40, y: 20 },
+      ],
+      "light",
+      new Rng(1),
+      persona,
+    );
+    expect(along[0]).toEqual([23.125, 11.5625, 27, 1]);
   });
 });
 
