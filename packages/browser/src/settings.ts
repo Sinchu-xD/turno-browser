@@ -16,6 +16,7 @@ import { type Geolocation, geolocationEngineClash, geolocationProblems } from ".
 import { type Permissions, permissionProblems } from "./permissions.js";
 import { ENDED_TABS, type EndedTabs } from "./tab-locks.js";
 import { parseDuration, parseSize } from "./units.js";
+import { captchaLocalProblems, type CaptchaLocalSettings } from "./captcha-local.js";
 
 /**
  * identity.json: what stays fixed for one browser identity, so a site sees the same person in
@@ -120,6 +121,11 @@ import { parseDuration, parseSize } from "./units.js";
  *   the palette its id hashes to.
  * - `windowColor` (format 20): `true` gives the identity's Chrome window its color
  *   (`window-color.ts`); off by default, and only the person sets it.
+ * - `captchaLocal` (format 21): which captcha widgets this browser's own input may answer
+ *   (`captcha-local.ts`), under the identity's `consent: "full"`. Every kind is off until the
+ *   person turns it on, except the three turno already clicked before this key existed (Turnstile,
+ *   hCaptcha, Friendly Captcha), which keep today's behavior; a key that is absent writes nothing.
+ *   Only the command line writes it, and a policy can turn kinds off.
  *
  * A key that is not in the file takes the default the code resolves at launch (`defaults.ts`),
  * from the context: headless or windowed, the live view, memory pressure, the engine, the policy.
@@ -133,7 +139,7 @@ import { parseDuration, parseSize } from "./units.js";
  * only when it uses one of them, so an older turno-browser keeps reading every other file and
  * refuses one it would misread with "update turno-browser".
  */
-export const IDENTITY_FORMAT_VERSION = 20;
+export const IDENTITY_FORMAT_VERSION = 21;
 
 /** The keys format 2 added. */
 const FORMAT_2_KEYS = ["tabs", "backgroundThrottling", "settle", "block", "cache"] as const;
@@ -212,6 +218,8 @@ const FORMAT_18_KEYS = ["extensions", "geolocation"] as const;
 const FORMAT_19_KEYS = ["presence", "color"] as const;
 /** The keys format 20 added: the window color (`window-color.ts`). */
 const FORMAT_20_KEYS = ["windowColor"] as const;
+/** The keys format 21 added: which widgets the person lets this browser answer (`captcha-local.ts`). */
+const FORMAT_21_KEYS = ["captchaLocal"] as const;
 
 /** The values of `componentUpdates` (`network.ts`). */
 const COMPONENT_UPDATE_MODES = ["proxy", "off"] as const;
@@ -383,6 +391,8 @@ export interface IdentitySettings {
   geolocation?: Geolocation;
   /** The identity's color on its Chrome window (`window-color.ts`); off by default. */
   windowColor?: boolean;
+  /** Which captcha widgets this browser's own input may answer (`captcha-local.ts`). */
+  captchaLocal?: CaptchaLocalSettings;
   /** ISO dates. */
   created: string;
   updated: string;
@@ -414,7 +424,8 @@ export type SettingsPatch = {
     | (typeof FORMAT_17_KEYS)[number]
     | (typeof FORMAT_18_KEYS)[number]
     | (typeof FORMAT_19_KEYS)[number]
-    | (typeof FORMAT_20_KEYS)[number]]?: IdentitySettings[K] | null;
+    | (typeof FORMAT_20_KEYS)[number]
+    | (typeof FORMAT_21_KEYS)[number]]?: IdentitySettings[K] | null;
 };
 
 const KEYS = new Set([
@@ -443,6 +454,7 @@ const KEYS = new Set([
   ...FORMAT_18_KEYS,
   ...FORMAT_19_KEYS,
   ...FORMAT_20_KEYS,
+  ...FORMAT_21_KEYS,
   "created",
   "updated",
 ]);
@@ -571,6 +583,7 @@ function browserProblems(v: Record<string, unknown>, out: string[], enabling: Se
   if (v.consent !== undefined && v.consent !== "full") out.push('consent must be "full" (--consent off removes it)');
   if (v.windowColor !== undefined && v.windowColor !== true)
     out.push("windowColor must be true; leaving it out turns it off");
+  captchaLocalProblems(v.captchaLocal, out);
   // A policy can turn off a saved preference. Reject requests to enable it while that policy applies.
   extensionProblems(v.extensions, out);
   const extensionsClash = extensionsEngineClash(engineOf(v), v.extensions as string[] | undefined);
@@ -943,6 +956,7 @@ function patched(current: IdentitySettings | undefined, patch: SettingsPatch, no
     next.version = 18;
   if (FORMAT_19_KEYS.some((k) => next[k] !== undefined)) next.version = 19;
   if (FORMAT_20_KEYS.some((k) => next[k] !== undefined)) next.version = 20;
+  if (FORMAT_21_KEYS.some((k) => next[k] !== undefined)) next.version = 21;
   if (typeof next.locale === "string") next.locale = canonicalLocale(next.locale) ?? next.locale;
   if (Array.isArray(next.languages)) next.languages = (next.languages as string[]).map((l) => canonicalLocale(l) ?? l);
   if (typeof next.region === "string" && /^[a-z]{2}$/i.test(next.region)) next.region = next.region.toUpperCase();
