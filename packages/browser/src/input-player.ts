@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Page } from "patchright-core";
-import type { Box } from "./humanize.js";
+import type { Box, Point } from "./humanize.js";
 
 /** A stalled browser read changes transport only for the current display action. */
 export const displayAction = new AsyncLocalStorage<{ timeout: number; cdp: boolean }>();
@@ -19,9 +19,10 @@ export type InputPlayer = Pick<Page["mouse"], "move" | "down" | "up" | "click" |
   Pick<Page["keyboard"], "press" | "insertText"> & {
     readonly wheelPixels?: number;
     readonly dragging?: boolean;
+    readonly usingCdp?: boolean;
     releaseDrag?(): Promise<void>;
     /** Refresh the screen mapping before playing a pointer path. */
-    prepare?(): Promise<void>;
+    prepare?(target?: Point): Promise<void>;
     /** Prepare the page and return the part of a target reachable on the display. */
     visibleBox?(box: Box): Promise<Box | undefined>;
     /** A curve may leave the viewport between two visible endpoints. */

@@ -119,10 +119,13 @@ function setup(mode = "", display = { display: ":42", xauthority: join(sb.home, 
       };
       return { result: { value: runInNewContext(args.expression, { document, ...metrics, visualViewport: metrics }) } };
     }
-    if (op === "Runtime.evaluate")
-      return {
-        result: { value: args.expression?.includes("screenX") ? metrics : mode === "miss" ? null : { x: 453, y: 378 } },
-      };
+    if (op === "Runtime.evaluate") {
+      if (args.expression?.includes("screenX")) return { result: { value: metrics } };
+      const probe = requests().at(-1).events[0];
+      // Simulate the same frame offset for any probe selected by the player.
+      const seen = { x: (probe.x - 40) / 2 + 5 + 3, y: (probe.y - 240) / 2 + 10 - 2 };
+      return { result: { value: mode === "miss" ? null : seen } };
+    }
     throw Error(op);
   });
   const keyboard = { press: vi.fn(), insertText: vi.fn() };

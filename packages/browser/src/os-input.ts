@@ -292,8 +292,8 @@ export class OsPlayer implements InputPlayer {
     );
   }
 
-  private get usingCdp() {
-    return this.disabled || displayAction.getStore()?.cdp;
+  get usingCdp() {
+    return this.disabled || displayAction.getStore()?.cdp === true;
   }
 
   get dragging() {
@@ -396,11 +396,11 @@ export class OsPlayer implements InputPlayer {
     }
   }
 
-  async prepare() {
+  async prepare(target?: Point) {
     if (this.usingCdp || this.client?.dragging) return;
     this.checkDrag();
     try {
-      await this.calibrate();
+      await this.calibrate(target);
     } catch (error) {
       // A failed post may already have played events. Only measurement failures use CDP.
       if (error instanceof InputError) throw error;
@@ -410,7 +410,7 @@ export class OsPlayer implements InputPlayer {
     }
   }
 
-  private async calibrate() {
+  private async calibrate(target?: Point) {
     // Bound individual reads so a late result cannot resume a timed-out probe.
     const end = Date.now() + (displayAction.getStore()?.timeout ?? 3000);
     const read = <T>(task: Promise<T>) => boundBrowserCall(task, end - Date.now());
@@ -448,6 +448,11 @@ export class OsPlayer implements InputPlayer {
     const key = JSON.stringify([windowId, bounds, metrics]);
     if (this.mapping?.key === key) return;
     const candidates: Point[] = await evaluate(PROBES);
+    // Prefer a point away from the upcoming target so the probe does not hover it.
+    if (target) {
+      const distance = (p: Point) => Math.hypot(p.x - target.x, p.y - target.y);
+      candidates.sort((a, b) => distance(b) - distance(a));
+    }
     const probe = candidates.map((p) => screenPoint(metrics, p)).find(onScreen);
     if (!probe) throw new Error("No visible probe in the main document");
     // X11 may send nothing when asked to move to the current point.
@@ -487,8 +492,8 @@ export class OsPlayer implements InputPlayer {
   }
 
   async visibleBox(box: Box): Promise<Box | undefined> {
-    await this.prepare();
-    if (this.usingCdp) return undefined;
+    await this.prepare({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    if (this.usingCdp) return box;
     const view = this.viewport();
     const x = Math.max(box.x, view.x);
     const y = Math.max(box.y, view.y);
@@ -544,7 +549,7 @@ export class OsPlayer implements InputPlayer {
   }
 
   async click(x: number, y: number, options: Parameters<InputPlayer["click"]>[2] = {}) {
-    await this.prepare();
+    await this.prepare({ x, y });
     if (this.usingCdp) {
       await this.cdp.click(x, y, options);
       this.pointer = { x, y };
@@ -562,7 +567,7 @@ export class OsPlayer implements InputPlayer {
     // the display pointer. Restore the page's point under the same X11 lock.
     if (this.client?.dragging) return this.post([event], fallback);
     if (this.usingCdp || (!this.pointer && event.type !== "wheel")) return fallback();
-    await this.prepare();
+    await this.prepare(this.pointer);
     const cdp = async () => {
       if (this.pointer) await this.cdp.move(this.pointer.x, this.pointer.y);
       await fallback();
@@ -591,7 +596,9 @@ export class OsPlayer implements InputPlayer {
   }
 
   async press(key: string, options?: { delay?: number }) {
-    if (/^\p{Cc}$/u.test(key)) return this.cdp.insertText(key);
+    if (key === "\t") key = "Tab";
+    else if (key === "\n" || key === "\r") key = "Enter";
+    else if (/^\p{Cc}$/u.test(key)) return this.cdp.press(key, options);
     if (!KEYS.has(key) && [...key].length !== 1) return this.cdp.press(key, options);
     await this.focus();
     const events: OsEvent[] = KEYS.has(key)

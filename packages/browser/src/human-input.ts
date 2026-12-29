@@ -646,7 +646,7 @@ export class HumanInput {
       from = { x: vp.width * this.rng.range(0.3, 0.7), y: vp.height * this.rng.range(0.3, 0.7) };
     }
     const player = this.player(page);
-    if (!prepared && player.prepare) await player.prepare();
+    if (!prepared && player.prepare) await player.prepare(to);
     const steps = planMove(from, to, targetWidth, level, this.rng, this.persona);
     if (player.prepare && !steps.length) await player.move(to.x, to.y);
     if (box && steps.length)
@@ -828,7 +828,12 @@ export class HumanInput {
     twice = false,
   ) {
     const player = this.player(page);
-    if (!player.prepare || options.trial || (Array.isArray(options.modifiers) && options.modifiers.length)) {
+    if (
+      !player.prepare ||
+      player.usingCdp ||
+      options.trial ||
+      (Array.isArray(options.modifiers) && options.modifiers.length)
+    ) {
       return twice ? locator.dblclick(options) : locator.click(options);
     }
     await boundBrowserCall(locator.click({ ...options, trial: true }));
