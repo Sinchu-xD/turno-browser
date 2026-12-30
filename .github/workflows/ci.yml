@@ -76,6 +76,7 @@ jobs:
     outputs:
       macos: ${{ steps.scope.outputs.macos }}
       turno_input: ${{ steps.scope.outputs.turno_input }}
+      native: ${{ steps.scope.outputs.native }}
     steps:
       - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
@@ -111,6 +112,12 @@ jobs:
           fi
           while IFS= read -r -d '' path; do
             case "$path" in
+              native/turno-captcha-core/*|native/turno-native/*|native/Cargo.toml|native/Cargo.lock|native/rust-toolchain.toml|native/deny.toml|packages/browser/src/captcha-core/*|packages/browser/src/native-core.ts|.github/workflows/ci.yml)
+                echo "native check runs: the captcha core or its addon changed."
+                echo "native=true" >> "$GITHUB_OUTPUT"
+                ;;
+            esac
+            case "$path" in
               native/*|.github/workflows/ci.yml|scripts/crate-licenses.mjs|scripts/allowed-licenses.mjs)
                 echo "turno-input check runs: helper inputs changed."
                 exit 0
@@ -118,6 +125,7 @@ jobs:
             esac
           done < "$changed"
           echo "turno_input=false" >> "$GITHUB_OUTPUT"
+          echo "native=false" >> "$GITHUB_OUTPUT"
       # After the scope step, so a failing lint keeps the scope outputs and starts no extra checks.
       - name: REUSE lint
         run: pipx run reuse==5.1.1 lint
@@ -552,6 +560,54 @@ jobs:
           TURNO_INPUT_XVFB: "1"
         run: xvfb-run -a -s "-screen 0 1280x800x24" cargo test --locked --test xvfb -- --ignored
 
+  # turno-captcha-core and the napi addon around it: fmt, clippy and the unit tests of the Rust
+  # workspace, then the addon built for the runner and its timings against the TypeScript twin. A
+  # pull request runs it only when native/, the twins or this workflow change; otherwise the steps
+  # are skipped, which counts as passing. Pushes to main, the nightly and a merge group always run
+  # it. The lockstep oracle itself (test/native-plan.test.ts) runs in the browser job.
+  native:
+    name: native captcha core (linux)
+    needs: [build]
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'merge_group' || needs.build.outputs.native == 'true') }}
+    runs-on: *linux-runner
+    timeout-minutes: 20
+    permissions:
+      contents: read # check out the code
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      # The toolchain is the one rust-toolchain.toml pins, installed by the runner's rustup.
+      - name: Rust toolchain
+        working-directory: native
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy,rust-src
+      - working-directory: native
+        run: cargo fmt --all --check
+      - working-directory: native
+        run: cargo clippy --locked --all-targets -- -D warnings
+      # The optional model runtime is off by default: it is linted once with the feature on, so a
+      # change that only breaks its build fails here and not in a person's install.
+      - working-directory: native
+        run: cargo clippy --locked -p turno-captcha-core --features vision --all-targets -- -D warnings
+      - working-directory: native
+        run: cargo test --locked
+      - working-directory: native
+        run: cargo test --locked -p turno-captcha-core --features vision
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm native:build
+      - run: pnpm bench:native-planners
+
   # Title, changeset and dependency review are about the pull request, and a merge group has
   # none: there the job is skipped, which counts as passing, as short bench does on every pull
   # request but the release one.
@@ -593,7 +649,7 @@ jobs:
   # helper was out of scope. The scoped macOS check and pull request rules report separately.
   ci-passed:
     name: ci passed
-    needs: [build, browser, turno-input]
+    needs: [build, browser, turno-input, native]
     if: ${{ always() && (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
     # ci-retry recovers runs that were already queued when the gate pool stopped taking jobs.
     runs-on: *linux-gate

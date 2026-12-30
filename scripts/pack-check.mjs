@@ -49,6 +49,8 @@ for (const dir of readdirSync(join(root, "packages"))) {
   const report = JSON.parse(out.slice(out.indexOf("{")));
   const files = report.files.map((f) => f.path);
   const has = new Set(files);
+  if (pkg.name.startsWith("turno-browser-native-") && existsSync(join(cwd, "turno-input")) && !has.has("turno-input"))
+    fail(pkg.name, "staged turno-input missing from tarball");
   const need = [
     ...Object.values(typeof pkg.bin === "string" ? { x: pkg.bin } : (pkg.bin ?? {})),
     pkg.main,
@@ -113,7 +115,12 @@ function checkTree(cwd, source, packed) {
   try {
     writeFileSync(
       join(tmp, "package.json"),
-      JSON.stringify({ name: pkg.name, version: pkg.version, dependencies: pkg.dependencies ?? {} }),
+      JSON.stringify({
+        name: pkg.name,
+        version: pkg.version,
+        dependencies: pkg.dependencies ?? {},
+        optionalDependencies: pkg.optionalDependencies ?? {},
+      }),
     );
     writeFileSync(join(tmp, FILE), text);
     execFileSync("npm", ["ls", "--package-lock-only", "--all", "--offline", "--json"], {

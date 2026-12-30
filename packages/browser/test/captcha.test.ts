@@ -38,6 +38,36 @@ function fakeSolverFetch(results: Record<string, unknown>[]) {
 }
 
 describe("taskApiSolver", () => {
+  it("reads the parts a reCAPTCHA solution carries, beside its token", async () => {
+    const { fetch } = fakeSolverFetch([
+      {
+        errorId: 0,
+        status: "ready",
+        solution: { gRecaptchaResponse: "TOKEN-2", recaptchaToken: "RT-2", rresp: "RESP-2" },
+      },
+    ]);
+    const solver = taskApiSolver({ endpoint: "https://solver.example.com", key: KEY, fetch, polls: [1] });
+    const out = await solver.solve({
+      widget: { kind: "recaptcha", siteKey: "k" },
+      pageUrl: "https://shop.example.com/",
+    });
+    expect(out.token).toBe("TOKEN-2");
+    expect(out.parts).toEqual([
+      { name: "recaptcha-token", value: "RT-2" },
+      { name: "rresp", value: "RESP-2" },
+    ]);
+  });
+
+  it("answers a token alone when the solution has no parts", async () => {
+    const { fetch } = fakeSolverFetch([{ errorId: 0, status: "ready", solution: { token: "TOKEN-3" } }]);
+    const solver = taskApiSolver({ endpoint: "https://solver.example.com", key: KEY, fetch, polls: [1] });
+    expect(
+      await solver.solve({ widget: { kind: "turnstile", siteKey: "k" }, pageUrl: "https://shop.example.com/" }),
+    ).toEqual({
+      token: "TOKEN-3",
+    });
+  });
+
   it("creates a task for the widget and polls until the token is ready", async () => {
     const { fetch, bodies } = fakeSolverFetch([
       { errorId: 0, status: "processing" },

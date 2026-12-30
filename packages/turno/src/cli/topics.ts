@@ -132,6 +132,10 @@ const ENVIRONMENT: readonly { title: string; rows: readonly (readonly [string, s
         "on: turno-browser finds the masked cookie, storage and URL values in a result in one pass of its text instead of one per value; the text it writes is the same (default: off)",
       ],
       [
+        "TURNO_BROWSER_NATIVE",
+        "off: the captcha solvers draw their pointer plans in TypeScript instead of the native addon, which draws the same plans with the same seed (default: the addon where it is built for this platform); turno browser doctor says which one is in use, and a failure of the addon falls back to TypeScript for the session",
+      ],
+      [
         "TURNO_BROWSER_CHANGE_WAITS",
         "on: a person step (browser_request_human, a passkey prompt) waits for a change the page reports instead of reading the page every 150 ms, and still reads it once a second, and for a step with until.selector every 150 ms on a page with open shadow roots (default: off; turno-browser-mcp --change-waits wins)",
       ],

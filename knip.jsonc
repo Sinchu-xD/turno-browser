@@ -11,6 +11,8 @@
         "bench/browser/lib/bridge-server.mjs"
       ],
       "project": ["scripts/*.mjs", "bench/**/*.mjs"],
+      // The Linux instruction count check runs Callgrind.
+      "ignoreBinaries": ["valgrind"],
       // flake-quarantine-setup.mjs runs only inside a package's Vitest, which provides it.
       "ignoreDependencies": ["vitest"]
     },

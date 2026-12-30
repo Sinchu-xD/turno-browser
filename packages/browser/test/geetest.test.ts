@@ -1,0 +1,231 @@
+import { describe, expect, it } from "vitest";
+import { MAX_MISSES, type TabRequest, geetestImages, readGeetest, solveGeetest } from "../src/geetest.js";
+import { plannerSource } from "../src/native-core.js";
+import { pngBytes } from "./helpers/captcha-fixture.js";
+
+/**
+ * The GeeTest v4 answers, read without a browser: the challenge a `/load` body names and its
+ * images, and the verdict a `/verify` body carries. The drag itself runs on real Chrome in
+ * act-chrome.test.ts.
+ */
+
+const LOAD = "gcaptcha4.geetest.com/load?callback=geetest_1700000000000";
+const VERIFY = "gcaptcha4.geetest.com/verify?callback=geetest_1700000000000";
+
+describe("reading a GeeTest challenge", () => {
+  it("names the type and the lot of a load", () => {
+    const body = `geetest_1({"status":"success","data":{"captcha_type":"slide","lot_number":"abc-123"}})`;
+    expect(readGeetest(body, LOAD)).toEqual({ kind: "load", challenge: { type: "slide", lotNumber: "abc-123" } });
+  });
+
+  it("reads the beta types the same way", () => {
+    for (const type of ["nine", "winlinze", "canvas", "ai"]) {
+      const body = `cb({"status":"success","data":{"captcha_type":"${type}"}})`;
+      expect(readGeetest(body, LOAD)).toEqual({ kind: "load", challenge: { type } });
+    }
+  });
+
+  it("is not a challenge when the body is not JSONP", () => {
+    expect(readGeetest("<html>error</html>", LOAD)).toBeUndefined();
+    expect(readGeetest("{}", "https://example.com/load")).toBeUndefined();
+  });
+
+  it("decodes the two images the load carries", () => {
+    const bytes = Uint8Array.from([1, 2, 3, 250]);
+    const base64 = Buffer.from(bytes).toString("base64");
+    const images = geetestImages({ data: { bg: base64, slice: base64 } });
+    expect(Array.from(images.bg!)).toEqual([1, 2, 3, 250]);
+    expect(Array.from(images.slice!)).toEqual([1, 2, 3, 250]);
+    expect(geetestImages({ data: {} })).toEqual({});
+  });
+});
+
+describe("reading a GeeTest verdict", () => {
+  it("passes on success, fails on fail and asks again otherwise", () => {
+    expect(readGeetest(`cb({"status":"success","data":{"result":"success","seccode":{}}})`, VERIFY)).toEqual({
+      kind: "verify",
+      verdict: { state: "passed" },
+    });
+    expect(readGeetest(`cb({"status":"success","data":{"result":"fail"}})`, VERIFY)).toEqual({
+      kind: "verify",
+      verdict: { state: "failed" },
+    });
+    expect(readGeetest(`cb({"status":"success","data":{"result":"forbidden"}})`, VERIFY)).toEqual({
+      kind: "verify",
+      verdict: { state: "failed" },
+    });
+    expect(readGeetest(`cb({"status":"success","data":{}})`, VERIFY)).toEqual({
+      kind: "verify",
+      verdict: { state: "asked-again" },
+    });
+  });
+});
+
+/**
+ * A page stand-in for the solver: no network events (`on`/`off` do nothing) and a slider that a
+ * drag moves. The tab's requests are given to the solver instead, as captcha.ts gives them.
+ */
+function fakePage() {
+  const drags: { down: boolean; x: number }[] = [];
+  let down = false;
+  const slider = {
+    first: () => ({
+      boundingBox: async () => ({ x: 0, y: 0, width: 40, height: 40 }),
+      click: async () => undefined,
+    }),
+    boundingBox: async () => ({ x: 0, y: 0, width: 40, height: 40 }),
+    click: async () => undefined,
+  };
+  const page = {
+    on: () => undefined,
+    off: () => undefined,
+    evaluate: async () => 0,
+    url: () => "https://example.com/signup",
+    mouse: {
+      move: async (x: number) => drags.push({ down, x }),
+      down: async () => {
+        down = true;
+      },
+      up: async () => {
+        down = false;
+      },
+    },
+    locator: () => slider,
+    context: () => ({}),
+  };
+  return { page, drags };
+}
+
+/** The piece's stripe at x 120 of a 200 by 90 background, and the piece cut from it. */
+function slideImages(): { bg: string; slice: string } {
+  const stripe = (y: number): [number, number, number] => [200 + (y % 40), 120 + (y % 40), 60];
+  const at = (x: number, y: number): [number, number, number] => (x >= 120 && x < 160 ? stripe(y) : [8, 8, 8]);
+  return {
+    bg: Buffer.from(pngBytes(200, 90, at)).toString("base64"),
+    slice: Buffer.from(pngBytes(40, 40, (_x, y) => stripe(y))).toString("base64"),
+  };
+}
+
+// The slide's answer is the native core's outline scan: without the addon the solver refuses up
+// front, on purpose, so these cases run only where `pnpm native:build` ran (as the oracle does).
+const native = plannerSource() === "native";
+
+describe.runIf(native)("a GeeTest answered from the tab's own requests", () => {
+  const call = (requests: TabRequest[]) =>
+    solveGeetest({
+      page: fakePage().page as never,
+      requests: async () => requests,
+      context: {} as never,
+      input: { remember: () => undefined } as never,
+      identity: { id: "slide", env: {} },
+      settings: { consent: "full", captchaLocal: { geetest: "on" } },
+      timeoutMs: 300,
+      maxTotalMs: 1_500,
+    });
+  const load = (type: string) => ({
+    url: "https://gcaptcha4.geetest.com/load?callback=cb",
+    body: async () => {
+      const { bg, slice } = slideImages();
+      return `cb({"status":"success","data":{"captcha_type":"${type}","lot_number":"l","bg":"${bg}","slice":"${slice}"}})`;
+    },
+  });
+
+  it("tries the loaded challenge before asking for a new one", async () => {
+    // The tab's own button geometry stands in for the answer: what this proves is that the
+    // challenge read from the loaded page is the one answered.
+    const { page, drags } = fakePage();
+    const run = await solveGeetest({
+      page: page as never,
+      requests: async () => [{ url: "https://example.com/signup" }, load("slide")],
+      context: {} as never,
+      input: { remember: () => undefined } as never,
+      identity: { id: "slide", env: {} },
+      settings: { consent: "full", captchaLocal: { geetest: "on" } },
+      timeoutMs: 2_000,
+    });
+    expect(run.verdict).toEqual({ state: "asked-again" });
+    expect(drags.length).toBeGreaterThan(2);
+    expect(drags.some((d) => d.down)).toBe(true);
+  });
+
+  it("reads the verdict from a verify the tab holds", async () => {
+    const run = await call([
+      load("slide"),
+      {
+        url: "https://gcaptcha4.geetest.com/verify",
+        body: async () => 'cb({"status":"success","data":{"result":"success"}})',
+      },
+    ]);
+    expect(run.verdict).toEqual({ state: "passed" });
+  });
+
+  it("tries the fresh lot a refused drag brings, and gives up after three misses", async () => {
+    // The page keeps asking for a new lot and keeps refusing: three drags, then the refusal stands.
+    const loads: { url: string; body: () => Promise<string> }[] = [load("slide")];
+    let verifies = 0;
+    const requests = [
+      ...loads,
+      {
+        url: "https://gcaptcha4.geetest.com/verify",
+        body: async () => 'cb({"status":"success","data":{"result":"fail"}})',
+      },
+    ];
+    const next = async () => {
+      verifies += 1;
+      // Each new lot is a lot number of its own, as the widget asks for a new one.
+      const fresh = load("slide");
+      const body = fresh.body;
+      fresh.body = async () => (await body()).replace('"lot_number":"l"', `"lot_number":"l${verifies}"`);
+      requests.splice(1, 0, fresh);
+      return requests;
+    };
+    const { page } = fakePage();
+    const run = await solveGeetest({
+      page: page as never,
+      requests: next,
+      context: {} as never,
+      input: { remember: () => undefined } as never,
+      identity: { id: "slide", env: {} },
+      settings: { consent: "full", captchaLocal: { geetest: "on" } },
+      timeoutMs: 50,
+      maxTotalMs: 3_000,
+    });
+    expect(run.verdict).toEqual({ state: "failed" });
+    // The page asked for fresh lots and the loop read them before giving up.
+    expect(verifies).toBeGreaterThan(1);
+    expect(MAX_MISSES).toBe(3);
+  });
+
+  it("does not answer the beta types, which go to a solver", async () => {
+    const run = await call([load("nine")]);
+    expect(run.verdict).toEqual({ state: "asked-again" });
+  });
+});
+
+describe("the piece's place in the frame", () => {
+  it("reads the slice's top against the window's, and zero without them", async () => {
+    const { pieceOffset } = await import("../src/geetest.js");
+    const withBoxes = { evaluate: async () => 37 } as never;
+    expect(await pieceOffset(withBoxes)).toBe(37);
+    const without = { evaluate: async () => 0 } as never;
+    expect(await pieceOffset(without)).toBe(0);
+  });
+});
+
+describe("a GeeTest the core cannot read", () => {
+  it("refuses the slide before it drags, and says what to build", async () => {
+    const run = await solveGeetest({
+      page: { on: () => undefined, off: () => undefined, evaluate: async () => 0 } as never,
+      requests: async () => [],
+      context: {} as never,
+      input: { remember: () => undefined } as never,
+      identity: { id: "slide", env: {} },
+      settings: { consent: "full", captchaLocal: { geetest: "on" } },
+      timeoutMs: 500,
+      maxTotalMs: 2_000,
+    });
+    // With the addon the slide is answered (or its lot missed) and no refusal comes; without it,
+    // the refusal names the build.
+    if (!native) expect(run.refusal).toContain("pnpm native:build");
+  });
+});

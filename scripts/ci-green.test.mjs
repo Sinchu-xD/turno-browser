@@ -255,7 +255,7 @@ const MACOS_ONLY = ["macos-commit", "macos", "macos-passed"];
 const WINDOWS_BETA = ["windows"];
 const REQUIRED = [BUILD_JOB];
 // The Linux jobs the nightly runs as a push does, to run the full suite once a night.
-const NIGHTLY_LINUX = [BUILD_JOB, "browser", "turno-input"];
+const NIGHTLY_LINUX = [BUILD_JOB, "browser", "turno-input", "native"];
 
 /**
  * Whether a job whose `if` is `when` runs on `event`, with `inputs`, every other context read as
@@ -333,6 +333,14 @@ test("ci.yml: the ci passed job needs every job a push runs", () => {
       id === "macos-commit",
       `${id} before the Linux commit is validated`,
     );
+  }
+  assert.equal(runsOn(/^ {4}if: (.*)$/m.exec(block("native"))?.[1], "merge_group"), true);
+  const whenNative = /^ {4}if: (.*)$/m.exec(block("native"))?.[1];
+  assert.equal(runsOn(whenNative, "workflow_dispatch"), false);
+  assert.equal(runsOn(whenNative, "pull_request", { "needs.build.outputs.native": "false" }), false);
+  assert.equal(runsOn(whenNative, "pull_request", { "needs.build.outputs.native": "true" }), true);
+  for (const event of ["push", "schedule", "merge_group"]) {
+    assert.equal(runsOn(whenNative, event, { "needs.build.outputs.native": "false" }), true);
   }
   const whenHelper = /^ {4}if: (.*)$/m.exec(block("turno-input"))?.[1];
   const outOfScope = { "needs.build.outputs.turno_input": "false" };
