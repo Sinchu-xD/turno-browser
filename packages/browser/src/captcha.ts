@@ -195,7 +195,7 @@ type Fetch = typeof fetch;
  * image and the prompt's label) and its distance from `yes` comes back as a probability. A solver
  * that does not answer one value per tile leaves the grid undecided, which the loop reloads.
  */
-export async function classifyTiles(
+async function classifyTiles(
   solver: CaptchaSolver,
   tiles: readonly Uint8Array[],
   prompt: string,

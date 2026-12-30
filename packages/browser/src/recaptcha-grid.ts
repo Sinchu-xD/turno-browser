@@ -77,14 +77,14 @@ export function readGridVerdict(text: string): GridVerdict {
 const FRAME_SELECTOR = 'iframe[src*="/recaptcha/api2/bframe"], iframe[src*="/recaptcha/enterprise/bframe"]';
 
 /** Whether the page shows the grid's frame. */
-export async function gridFrame(page: Page): Promise<boolean> {
+async function gridFrame(page: Page): Promise<boolean> {
   return await page
     .evaluate((selector) => Boolean(document.querySelector(selector)), FRAME_SELECTOR)
     .catch(() => false);
 }
 
 /** Waits until every tile shows: complete with a size, polled every 150 ms up to `timeoutMs`. */
-export async function gridReady(page: Page, timeoutMs = 4_000): Promise<boolean> {
+async function gridReady(page: Page, timeoutMs = 4_000): Promise<boolean> {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     const ready = await page
@@ -102,7 +102,7 @@ export async function gridReady(page: Page, timeoutMs = 4_000): Promise<boolean>
 }
 
 /** The centre of each tile in page coordinates, in the order the grid numbers them. */
-export async function gridTiles(page: Page): Promise<{ x: number; y: number }[]> {
+async function gridTiles(page: Page): Promise<{ x: number; y: number }[]> {
   return await page
     .evaluate((selector) => {
       const frame = document.querySelector<HTMLIFrameElement>(selector);
@@ -121,7 +121,7 @@ export async function gridTiles(page: Page): Promise<{ x: number; y: number }[]>
  * Clicks the tiles the answer marks, in the order given, with the browser's own pointer. The order
  * is the caller's (shuffled from its seed), so a run repeats exactly.
  */
-export async function clickTiles(
+async function clickTiles(
   page: Page,
   input: HumanInput,
   tiles: readonly { x: number; y: number }[],
