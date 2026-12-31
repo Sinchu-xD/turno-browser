@@ -664,7 +664,13 @@ jobs:
       # not replace it; where it does, the vision suite below skips and says why.
       - run: pnpm native:build
       - name: The grid read, addon and twin
-        run: pnpm --filter turno-browser exec vitest run test/native-vision-grid.test.ts
+        env:
+          # The addon here has the feature; a missing readGrid fails the step instead of skipping.
+          TURNO_REQUIRE_VISION: "1"
+        run: |
+          node -e 'const m = require("./node_modules/.cache/turno-native/turno-native.node");
+            if (typeof m.readGrid !== "function") { console.error("the addon has no readGrid"); process.exit(1); }'
+          pnpm --filter turno-browser exec vitest run test/native-vision-grid.test.ts
       - run: pnpm bench:native-planners
 
   # Title, changeset and dependency review are about the pull request, and a merge group has
