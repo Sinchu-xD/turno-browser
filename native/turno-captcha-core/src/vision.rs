@@ -60,8 +60,6 @@ pub struct VisionRound {
 /// The tile classifier: an ONNX graph already turned into a typed model, run one tile at a time.
 pub struct TileModel {
     model: std::sync::Arc<TypedRunnableModel>,
-    /// The categories the model really answers, which its output shows on the first tile.
-    answers: std::sync::OnceLock<usize>,
     config: VisionConfig,
     size: usize,
 }
@@ -71,6 +69,9 @@ impl TileModel {
     /// per category, and keeps the policy the caller stays with. An input or an output the caller
     /// did not expect is refused, so a model installed by mistake names itself instead of guessing.
     pub fn from_path(path: &Path, size: usize, config: VisionConfig) -> Result<Self, String> {
+        if size == 0 {
+            return Err("a model reads tiles of at least one pixel".to_string());
+        }
         let model = tract_onnx::onnx()
             .model_for_path(path)
             .map_err(|e| format!("the model file was not read: {e}"))?
@@ -82,39 +83,28 @@ impl TileModel {
             .map_err(|e| format!("the model was not runnable: {e}"))?;
         Ok(Self {
             model,
-            answers: std::sync::OnceLock::new(),
             config,
             size,
         })
     }
 
-    /// A reference to the same loaded graph: tract runs a plan through its `Arc`, so a second
-    /// handle costs a pointer, and a loaded model can be kept between calls without reloading.
+    /// A second handle on the same loaded graph (the plan is held in an `Arc`, so this costs a
+    /// pointer), for a cache that keeps the model between calls.
     pub fn handle(&self) -> Self {
-        let answers = self.answers.get().copied();
-        let handle = Self {
+        Self {
             model: self.model.clone(),
-            answers: std::sync::OnceLock::new(),
             config: self.config,
             size: self.size,
-        };
-        if let Some(n) = answers {
-            let _ = handle.answers.set(n);
         }
-        handle
     }
 
-    /// How many categories the model answers, as its output, not as the policy expects: read on
-    /// the first tile, so a caller can check a category index before cutting a grid. Until a tile
-    /// has been read, the policy's count.
-    pub fn categories(&self) -> usize {
-        self.answers
-            .get()
-            .copied()
-            .unwrap_or(self.config.categories)
+    /// The side, in pixels, of the square tile the model reads.
+    pub fn tile_size(&self) -> usize {
+        self.size
     }
 
-    /// One tile's probabilities, in the model's category order.
+    /// One image's probabilities, in the model's category order, clipped to 0 to 1 (a model whose
+    /// head is not a sigmoid answers outside it). One inference.
     pub fn probabilities(&self, tile: &Gray) -> Result<Vec<f64>, String> {
         let input = tile_input(tile, self.size);
         let tensor = tract_ndarray::Array4::from_shape_vec((1, 3, self.size, self.size), input)
@@ -127,7 +117,7 @@ impl TileModel {
         let view = first
             .to_plain_array_view::<f32>()
             .map_err(|e| format!("the model's answer is not floats: {e}"))?;
-        let mut out: Vec<f64> = view.iter().map(|&p| f64::from(p)).collect();
+        let out: Vec<f64> = view.iter().map(|&p| p.clamp(0.0, 1.0)).collect();
         if out.len() != self.config.categories {
             return Err(format!(
                 "the model answers {} values and the policy expects {}",
@@ -135,15 +125,12 @@ impl TileModel {
                 self.config.categories
             ));
         }
-        let _ = self.answers.set(out.len());
-        // Clip: a model that answers outside 0 to 1 is a model whose head is not a sigmoid.
-        for p in &mut out {
-            *p = p.clamp(0.0, 1.0);
-        }
         Ok(out)
     }
 
-    /// A tile's probabilities averaged over its test-time variations.
+    /// A tile's probabilities averaged over its test-time variations: the upright tile, its flip,
+    /// and the centre crop of each. This is the only place a grid read is augmented; the tile
+    /// classifier of `vision_grid` calls it once per tile.
     pub fn augmented(&self, tile: &Gray) -> Result<Vec<f64>, String> {
         let variants = tta_tiles(tile, self.config.crop_tenths);
         let mut sums = vec![0.0f64; self.config.categories];
@@ -156,12 +143,6 @@ impl TileModel {
             n += 1.0;
         }
         Ok(sums.into_iter().map(|s| s / n).collect())
-    }
-
-    /// One tile's probabilities as the tile classifier of a grid read: the same averaging as
-    /// [`augmented`](Self::augmented), named so `TileClassifier` wraps it.
-    pub fn classify_tile(&self, tile: &Gray) -> Result<Vec<f64>, String> {
-        self.augmented(tile)
     }
 
     /// Reads a whole grid: `rows * cols` tiles in order, each averaged over its variations, and the

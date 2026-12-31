@@ -418,7 +418,7 @@ pub fn persona_for(seed: u32) -> Persona {
 
 /// The grid read: only in a build with the `vision` feature, which links the local tile model.
 #[cfg(feature = "vision")]
-pub mod vision;
+pub mod vision_grid;
 
 /// The contract this file was built against. A build tool that keeps older object files across
 /// a change of `PackedPlan` keeps the older reader; this value moves when the struct does, and

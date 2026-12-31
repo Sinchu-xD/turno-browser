@@ -25,7 +25,7 @@ pub mod token;
 #[cfg(feature = "vision")]
 pub mod vision;
 #[cfg(feature = "vision")]
-pub mod vision_read;
+pub mod vision_grid;
 
 pub use plan::{
     DragOptions, HoldOptions, Level, PlanRow, Point, Rect, plan_along, plan_drag, plan_hold,
