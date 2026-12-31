@@ -10,6 +10,7 @@ import { Redactor, VaultGuard } from "../src/redact.js";
 import { readChallenges, readSolves, recordChallenge, recordSolve, reputationReport } from "../src/reputation.js";
 import { addIdentity } from "../src/identities.js";
 import { writeIdentitySettings } from "../src/settings.js";
+import { resetPlanners } from "../src/native-core.js";
 import type { CaptchaLocalSettings } from "../src/captcha-local.js";
 import type { StockAccess } from "../src/tools.js";
 import type { McpConfig } from "../src/upstream.js";
@@ -398,14 +399,25 @@ describe("a page with two widgets", () => {
     noSolver = false,
     // The widget asks for its image grid once its checkbox is clicked.
     grid = false,
+    // The solver from the environment, as a person without a captcha group in identity.json
+    // would set it: GeeTest resolves only the environment when a group exists.
+    envSolver = false,
   ) {
     const calls: { kind: string; siteKey: string }[] = [];
+    const cloudflare: string[] = [];
     // Set by `tiles` below: a solver that reads tiles answers from this instead of a token task.
     let tilesWith: undefined | ((request: { tiles?: { images: string[] } }) => number[]) = undefined;
     const page = {
       url: () => "https://shop.example.com/cart",
       evaluate: async (script: unknown, arg?: unknown) => {
         const source = String(script);
+        // The interstitial's own read comes first: its script also names a Turnstile selector,
+        // and this page carries no Cloudflare check, so it answers undefined and the list of
+        // these calls is what the test below looks at.
+        if (source.includes("_cf_chl_opt")) {
+          cloudflare.push(source);
+          return undefined;
+        }
         if (source.includes("data-sitekey")) return widgets;
         if (source.includes("getBoundingClientRect")) {
           // The click asks about the grid by passing its selector as the script's argument: this
@@ -441,12 +453,13 @@ describe("a page with two widgets", () => {
       {
         consent: "full",
         captchaLocal,
-        ...(noSolver ? {} : { captcha: { provider: "task-api", endpoint: "https://s.example.com", key } }),
+        ...(noSolver || envSolver ? {} : { captcha: { provider: "task-api", endpoint: "https://s.example.com", key } }),
       },
       sb.env,
     );
     return {
       calls,
+      cloudflare,
       tiles: (decide: (request: { tiles?: { images: string[] } }) => number[]) => {
         tilesWith = decide;
       },
@@ -525,6 +538,7 @@ describe("a page with two widgets", () => {
       const res = await tool.handle();
       expect(tool.calls).toEqual([]);
       expect(tool.lines()).not.toContain(kind);
+      expect((res.content[0] as { text: string }).text).toMatch(/Widget: Turnstile/);
       expect((res.content[0] as { text: string }).text).not.toMatch(new RegExp(`a ${kind} check is on the page`));
     });
 
@@ -579,11 +593,13 @@ describe("a page with two widgets", () => {
     });
   }
 
-  it("hands a GeeTest slide left on fallback to the person, and sends no task", async () => {
-    // The slide alone, with a solver the environment names: fallback has no step after the slide,
-    // so nothing is played and no task, with an empty site key or otherwise, leaves the browser.
+  it("hands a GeeTest slide left on fallback to the person, with no task sent", async () => {
+    // No captcha group in identity.json, so GeeTest's resolver reads the environment: with a key
+    // and an endpoint there, the gate is the only thing between this page and an empty-key task.
     const asked: string[] = [];
     const realFetch = globalThis.fetch;
+    sb.env.TURNO_BROWSER_CAPTCHA_ENDPOINT = "https://s.example.com";
+    sb.env.TURNO_BROWSER_CAPTCHA_KEY = "solver-account-key-0123456789";
     globalThis.fetch = (async (url: string | URL) => {
       asked.push(String(url));
       throw new Error("no request may be sent");
@@ -594,22 +610,25 @@ describe("a page with two widgets", () => {
         "",
         { geetest: "fallback" },
         undefined,
-        "keychain:missing",
+        "keychain:s",
         "",
+        true,
       );
-      const res = await tool.handle();
-      expect(asked).toEqual([]);
+      // The call may end in the drag's own failure on this page; what it must not do is send.
+      const res = await tool.handle().catch((error: Error) => ({ content: [{ type: "text", text: error.message }] }));
+      expect(asked.filter((url) => url.includes("createTask"))).toEqual([]);
       expect(tool.calls).toEqual([]);
       expect(tool.lines()).not.toContain("geetest");
       expect((res.content[0] as { text: string }).text).toMatch(/a geetest check is on the page/);
     } finally {
       globalThis.fetch = realFetch;
+      for (const key of ["TURNO_BROWSER_CAPTCHA_ENDPOINT", "TURNO_BROWSER_CAPTCHA_KEY"]) delete sb.env[key];
     }
   });
 
   it("does not wait out an interstitial check a policy turns off", async () => {
-    // No check is on this page, so the one thing that must not happen is waiting for one: the
-    // policy turns the interstitial off, and the call answers its widget list at once.
+    // The policy turns the wait off, so the call never asks the page whether it carries
+    // Cloudflare's check: on the page that carries one, that read is what starts the wait.
     const tool = pageWith(
       [],
       "",
@@ -618,10 +637,30 @@ describe("a page with two widgets", () => {
       "keychain:missing",
       "",
     );
-    const started = Date.now();
     const res = await tool.handle();
-    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(tool.cloudflare).toEqual([]);
     expect((res.content[0] as { text: string }).text).toMatch(/no captcha widget this tool can answer/);
+  });
+
+  it("names the native addon, and how to build it, when GeeTest is held back for it", async () => {
+    // The GeeTest branch needs the addon that reads the slide's outline: its refusal says so and
+    // points at the command. The lane is told the addon is off, so the case checks the same thing
+    // wherever it runs, loaded or not.
+    const before = process.env.TURNO_BROWSER_NATIVE;
+    process.env.TURNO_BROWSER_NATIVE = "off";
+    resetPlanners();
+    try {
+      const tool = pageWith([{ kind: "geetest", siteKey: "geetest" }], "", { geetest: "on" });
+      const res = await tool.handle();
+      const text = (res.content[0] as { text: string }).text;
+      expect(tool.lines()).not.toContain("geetest");
+      expect(text).toMatch(/a geetest check is on the page/);
+      expect(text).toMatch(/its outline needs the native addon \(pnpm native:build\)/);
+    } finally {
+      if (before === undefined) delete process.env.TURNO_BROWSER_NATIVE;
+      else process.env.TURNO_BROWSER_NATIVE = before;
+      resetPlanners();
+    }
   });
 
   it("hands the grid to the person when the configured solver cannot read tiles", async () => {
@@ -725,7 +764,6 @@ describe("a page with two widgets", () => {
     expect(tool.calls).toEqual([]);
     expect((res.content[0] as { text: string }).text).toMatch(/cannot read a grid's tiles/);
   });
-
   it("names the policy, not the switch, when a policy turns a check off", async () => {
     const tool = pageWith(
       [{ kind: "datadome", siteKey: "datadome" }],
