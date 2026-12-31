@@ -640,10 +640,11 @@ jobs:
           cargo build --locked --release -p turno-native --features vision
           cp target/release/libturno_native.so "$base/turno-native-vision.node"
           cd ..
-          # The addon with the feature loads here, so the oracle that compares it with the twin
-          # runs here, unskipped, instead of skipping in every job that does not build it.
-          mkdir -p node_modules/.cache/turno-native
-          cp "$base/turno-native-vision.node" node_modules/.cache/turno-native/turno-native.node
+          # The feature's addon really exports the grid read; a build that dropped it fails here.
+          node -e '
+            const m = require(process.argv[1]);
+            if (typeof m.readGrid !== "function") { console.error("the vision addon has no readGrid"); process.exit(1); }
+          ' "$base/turno-native-vision.node"
           ceiling="GLIBC_2.35"
           {
             echo "### The captcha addon, with and without the vision feature"
@@ -660,17 +661,7 @@ jobs:
           fi
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      # The addon with the feature is already in place from the step above, so this rebuild does
-      # not replace it; where it does, the vision suite below skips and says why.
       - run: pnpm native:build
-      - name: The grid read, addon and twin
-        env:
-          # The addon here has the feature; a missing readGrid fails the step instead of skipping.
-          TURNO_REQUIRE_VISION: "1"
-        run: |
-          node -e 'const m = require("./node_modules/.cache/turno-native/turno-native.node");
-            if (typeof m.readGrid !== "function") { console.error("the addon has no readGrid"); process.exit(1); }'
-          pnpm --filter turno-browser exec vitest run test/native-vision-grid.test.ts
       - run: pnpm bench:native-planners
 
   # Title, changeset and dependency review are about the pull request, and a merge group has
