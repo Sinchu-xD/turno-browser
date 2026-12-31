@@ -114,7 +114,19 @@ describe("the grid read's twin", () => {
   });
 });
 
-describe.skipIf(!vision)("the grid read, addon and twin", () => {
+/**
+ * The step that builds the addon with the feature sets this: there a missing `readGrid` is a
+ * failure, since the step exists to run this comparison, and a skip would pass it proving nothing.
+ * Anywhere else the comparison skips, and the reason is the one in the test below.
+ */
+const required = process.env.TURNO_REQUIRE_VISION === "1";
+
+describe.skipIf(!vision && !required)("the grid read, addon and twin", () => {
+  it("has an addon that reads grids, where the environment says it must", () => {
+    // Fails closed: with TURNO_REQUIRE_VISION=1 and an addon without the feature, this is red.
+    expect(vision, `no readGrid in ${addonFile} (TURNO_REQUIRE_VISION=1)`).toBeDefined();
+  });
+
   it("agrees on every score, row by row", async () => {
     const image = ramps(2, 3, 32);
     const p = policy({ bandLow: 0.0, bandHigh: 0.0, threshold: 0.25, cropTenths: 10 });
