@@ -857,7 +857,8 @@ export function solveCaptchaTool(): TurnoTool {
         disabled.some((f) => f === `captcha:${kind}` || featureKind(f) === kind);
       const whyNot = (kind: CaptchaLocalKind): string =>
         [
-          `captchaLocal.${kind} is ${offByPolicy(kind) ? "off by policy" : modes[kind]}`,
+          // A policy names the entry it used, so the person edits the right place.
+          `captchaLocal.${kind} is ${offByPolicy(kind) ? `off by policy (captcha:${kind})` : modes[kind]}`,
           ...(consent ? [] : ["consent is not full"]),
           ...(click ? [] : ["this session has no pointer to play it with"]),
           ...(kind === "geetest" && plannerSource() !== "native"
@@ -1104,8 +1105,20 @@ export function solveCaptchaTool(): TurnoTool {
           /* the log is best effort; a full disk must not break a tool call */
         }
       };
+      let solver: Awaited<ReturnType<typeof resolveSolver>>;
       try {
-        const solver = ctx.providers?.solver ?? (await resolveSolver(ctx, source));
+        solver = ctx.providers?.solver ?? (await resolveSolver(ctx, source));
+      } catch (error) {
+        // The solver could not be built (its key is not in the store, the endpoint is refused):
+        // that is not a check the browser can answer itself, so it goes to the person.
+        log(false);
+        clearTimeout(timer);
+        ctx.signal?.removeEventListener("abort", onAbort);
+        return fail(
+          `the captcha was not handed to a solver: ${(error as Error).message}. Hand it to the person with browser_request_human.`,
+        );
+      }
+      try {
         const solved = await solver.solve({ widget, pageUrl: page.url(), signal: controller.signal });
         // Turnstile answers with a token and, when the solution also names the sitekey and action
         // it was solved for, the values its script would have written beside the token.

@@ -400,7 +400,7 @@ describe("a page with two widgets", () => {
     // The widget asks for its image grid once its checkbox is clicked.
     grid = false,
     // The solver from the environment, as a person without a captcha group in identity.json
-    // would set it: GeeTest resolves only the environment when a group exists.
+    // would set it: GeeTest's own solver reads only the environment, and only with no group.
     envSolver = false,
   ) {
     const calls: { kind: string; siteKey: string }[] = [];
@@ -414,6 +414,8 @@ describe("a page with two widgets", () => {
     }[] = [];
     // Set by `tiles` below: a solver that reads tiles answers from this instead of a token task.
     let tilesWith: undefined | ((request: { tiles?: { images: string[] } }) => number[]) = undefined;
+    let noPointerFlag = false;
+    let fakeSolverOff = false;
     let v3Found: undefined | { kind: string; keys: string[]; executes: boolean; enterprise: boolean } = undefined;
     const page = {
       url: () => "https://shop.example.com/cart",
@@ -485,6 +487,14 @@ describe("a page with two widgets", () => {
       tiles: (decide: (request: { tiles?: { images: string[] } }) => number[]) => {
         tilesWith = decide;
       },
+      // No pointer: the browser cannot click, so the call goes to the solver.
+      noPointer: () => {
+        noPointerFlag = true;
+      },
+      // No fake solver: the call resolves the identity's own, which the store cannot build here.
+      withoutFakeSolver: () => {
+        fakeSolverOff = true;
+      },
       // What the v3 probe's script answers: a page with a render key, when a case says so.
       v3: (found: { kind: string; keys: string[]; executes: boolean; enterprise: boolean }) => {
         v3Found = found;
@@ -513,32 +523,34 @@ describe("a page with two widgets", () => {
               redactor: new Redactor(),
               guard: new VaultGuard(),
               ...(policy ? { policy: policy as never } : {}),
-              captchaClick: true,
+              captchaClick: !noPointerFlag,
               // A click that finds the box and leaves the page as it was: no token follows it.
               // A click whose locators find nothing: the test is about which widget gets the call.
               input: { clickIn: async () => undefined },
-              // The solver's key, from memory: no test here reaches the secret store.
-              store: { get: async () => KEY },
+              // The solver's key, from memory, but only for the item the identity asked for: a
+              // case that names one that is not there gets the store's own answer.
+              store: { get: async (item: string) => (item === "s" ? KEY : undefined) },
             },
-            providers: noSolver
-              ? {}
-              : {
-                  solver: {
-                    label: "f",
-                    provider: "f",
-                    get tiles() {
-                      return tilesWith !== undefined;
-                    },
-                    solve: async (request: {
-                      widget: { kind: string; siteKey: string };
-                      tiles?: { images: string[] };
-                    }) => {
-                      if (tilesWith) return { token: "", scores: tilesWith(request) } as never;
-                      calls.push(request.widget);
-                      return { token: "t" };
+            providers:
+              noSolver || fakeSolverOff
+                ? {}
+                : {
+                    solver: {
+                      label: "f",
+                      provider: "f",
+                      get tiles() {
+                        return tilesWith !== undefined;
+                      },
+                      solve: async (request: {
+                        widget: { kind: string; siteKey: string };
+                        tiles?: { images: string[] };
+                      }) => {
+                        if (tilesWith) return { token: "", scores: tilesWith(request) } as never;
+                        calls.push(request.widget);
+                        return { token: "t" };
+                      },
                     },
                   },
-                },
           } as never,
           {},
         ),
@@ -693,6 +705,8 @@ describe("a page with two widgets", () => {
     },
   );
 
+  // The slide needs the addon that reads its outline; the same rule is tested without it in
+  // `geetest.test.ts`, where the refusal is decided.
   it.skipIf(plannerSource() !== "native")("keeps the GeeTest slide when only the beta types are disabled", async () => {
     // The slide is `captcha:geetest`, governed by its own switch: the beta entry does not touch it.
     const tool = pageWith(
@@ -723,6 +737,12 @@ describe("a page with two widgets", () => {
     const res = await tool.handle();
     expect(tool.cloudflare).toEqual([]);
     expect((res.content[0] as { text: string }).text).toMatch(/no captcha widget this tool can answer/);
+
+    // The positive control: with the policy out of the way the call goes on to read the check,
+    // and answers the widget list only after it; with fallback treated as off it never reads.
+    const plain = pageWith([], "", { interstitial: "fallback" }, undefined, "keychain:missing", "");
+    expect((await plain.handle()).content[0]).toBeDefined();
+    expect(plain.cloudflare.length).toBeGreaterThanOrEqual(1);
   });
 
   it("names the native addon, and how to build it, when GeeTest is held back for it", async () => {
@@ -921,6 +941,21 @@ describe("a page with two widgets", () => {
     expect(none.isError).toBe(true);
   });
 
+  it("hands a solver that cannot be built to the person by name", async () => {
+    // The key the identity names is not in the store, and there is no pointer: the call cannot
+    // click and goes to the solver, which cannot be built. It says so and points at
+    // browser_request_human, instead of leaving the person with no way forward.
+    // The harness's own solver is the key this case names for nothing; what it must reach is the
+    // real one, which the store cannot build, so the fake solver is taken out for this case.
+    const tool = pageWith([turnstile], turnstileMarkup, {}, undefined, "keychain:absent");
+    tool.noPointer();
+    tool.withoutFakeSolver();
+    const res = await tool.handle();
+    const text = (res.content[0] as { text: string }).text;
+    expect(text).toMatch(/the captcha was not handed to a solver: the secret store has no item "absent"/);
+    expect(text).toMatch(/Hand it to the person with browser_request_human\./);
+  });
+
   it("names the policy, not the switch, when a policy turns a check off", async () => {
     const tool = pageWith(
       [{ kind: "datadome", siteKey: "datadome" }],
@@ -931,7 +966,9 @@ describe("a page with two widgets", () => {
       "",
     );
     const res = await tool.handle();
-    expect((res.content[0] as { text: string }).text).toMatch(/captchaLocal.datadome is off by policy/);
+    expect((res.content[0] as { text: string }).text).toMatch(
+      /captchaLocal.datadome is off by policy \(captcha:datadome\)/,
+    );
   });
 
   it("gives the Turnstile beside a GeeTest on fallback the call, and sends no task", async () => {
