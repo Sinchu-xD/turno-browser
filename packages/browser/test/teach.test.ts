@@ -690,6 +690,8 @@ describe("a taught sign-in at replay", () => {
       fill: async () => {},
       evaluate: async () => inForm,
       press: async () => void called.push("Enter (browser_login)"),
+      // No element to hold it to: browser_login fills this stand-in as it found it.
+      elementHandle: async () => null,
     };
     const frame = {
       url: () => url,

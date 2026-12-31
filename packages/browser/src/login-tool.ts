@@ -250,6 +250,26 @@ async function findField(frames: Frame[], field: Field, skip: Locator[] = []): P
   return undefined;
 }
 
+/**
+ * A found or named field, held to the element it finds now by its place among the fields of its
+ * frame: `VaultGuard.markFields` sets the autocomplete of a text field off before the fill, so a
+ * selector that found it by its autocomplete (a username input of no other kind, a one-time code)
+ * would find no field by then, or another one.
+ */
+async function pinned(locator: Locator): Promise<Locator> {
+  const handle = await locator.elementHandle({ timeout: 2_000 }).catch(() => null);
+  if (!handle) return locator;
+  try {
+    const frame = await handle.ownerFrame();
+    if (!frame) return locator;
+    const all = frame.locator("input, select, textarea");
+    const at = await all.evaluateAll((els, el) => els.indexOf(el as HTMLElement), handle);
+    return at < 0 ? locator : all.nth(at);
+  } finally {
+    await handle.dispose().catch(() => {});
+  }
+}
+
 /** A field the model named: a snapshot ref or a selector, checked like a found one. */
 async function namedField(page: Page, target: string, field: Field, site: VaultSite): Promise<Locator> {
   const locator = (/^(f\d+)?e\d+$/.test(target) ? page.getByRef(target) : page.locator(target)).first();
@@ -458,6 +478,8 @@ export function loginTool(): TurnoTool {
         }
         if (!fields.size && !extras.found.length)
           throw new VaultError(`nothing to fill on ${safeOrigin(page.url())}: ${skipped.join("; ")}`);
+        // Held to their elements before the marking below changes the attributes they were found by.
+        for (const [field, locator] of fields) fields.set(field, await pinned(locator));
         await vault.beforeFill?.(page);
         // Redact first: from here on no result or error of this server shows a value.
         vault.redactor.addName(credential.username, `${siteKey} username`);
