@@ -315,7 +315,9 @@ jobs:
   # The scoped macOS check uses the whole browser suite for a matching path or the macos label.
   # The version pull request runs the full macos matrix instead. Four parts, split by the macOS
   # timings: a part takes 20 to 25 minutes, and up to a third longer on a slow Intel runner.
-  # Revert this split when #1018 (back to Apple silicon) closes.
+  # Revert this split when #1018 (back to Apple silicon) closes, and with it refresh
+  # packages/browser/test/shard-timings-macos.json from Apple silicon nightlies, or drop it (and its
+  # branch in shard-plan.ts's timingsFile) so macOS splits by the Linux timings again.
   check-macos:
     name: check (macos-latest, node 24, scoped, ${{ matrix.part }})
     needs: [build, macos-scope]
@@ -776,7 +778,9 @@ jobs:
           fi
       # reuse (GPL-3.0-or-later) and python-debian (GPL-2.0-or-later) are the REUSE lint's tools from
       # scripts/reuse-requirements.txt: they run in CI and are never shipped (scripts/pack-check.mjs
-      # and scripts/ci-green.test.mjs check that). The action matches these by exact name.
+      # keeps them out of every tarball). The action matches these by exact name, from any Python
+      # manifest, so scripts/python-manifests.mjs fails on any other one; it runs in the build job's
+      # guards, so a docs-only pull request, which skips the tests and pack-check, runs it too.
       - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: moderate
