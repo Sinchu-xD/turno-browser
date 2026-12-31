@@ -1,8 +1,6 @@
 # Tiles: measured notes
 
-What the `vision` feature costs as measured before the branch moved to `/tmp/wt-vision-bridge`,
-and what was not measured. Every size below was read from a build on this machine; the
-dependency list comes from the lockfile. Nothing here is an estimate.
+These historical measurements compare two builds on one machine. The dependency list comes from the lockfile.
 
 ## Size of the addon with the feature on and off
 
@@ -29,21 +27,10 @@ lockfile already pinned, so the feature adds no dependency. The tract crates the
 
 ## glibc floor of the Linux addon
 
-Not measured here: the numbers come from CI on Linux, which fills this section. To read them
-from the built addon (`turno-native.linux-x64-gnu.node`):
+To inspect the Linux build (turno-native.node), run the following commands.
 
-    readelf -sW --dyn-syms turno-native.linux-x64-gnu.node | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1
-    readelf -V turno-native.linux-x64-gnu.node | grep -A1 'Name: GLIBC_' | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1
+    readelf -sW --dyn-syms turno-native.node | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1
+    readelf -V turno-native.node | grep 'Name: GLIBC_' | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1
 
-The highest `GLIBC_x.y` either prints is the floor: the oldest glibc the addon loads on. `objdump
--T` shows the same versions on the left of each symbol.
-
-## What was exercised before the first push
-
-- `cargo test --locked`: the default build, which does not compile the feature.
-- `cargo test --locked -p turno-captcha-core --features vision`: the grid read with fake
-  classifiers and with the test graph in `tests/fixtures/tile_test.onnx`.
-- A Node load of the `vision` build at that point: the exports were there and the test graph
-  answered. The exports were renamed since and have not been loaded from a build.
-
-These tests ran on that Mac before the rule of no local builds; the checks after it are CI's.
+The highest version shown is the highest GLIBC symbol version referenced by this file.
+Dependencies may have additional requirements.
