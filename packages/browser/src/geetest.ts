@@ -172,13 +172,6 @@ export async function solveGeetest(options: GeetestOptions): Promise<GeetestRun>
   if (!allowed && !(await solverFor(identity, settings.captcha)))
     return { refusal: betaRefused ? betaRefusal : "captchaLocal.geetest is off and no solver is configured" };
   if (options.budgetExhausted) return { refusal: options.budgetExhausted };
-  // The slide's answer is the core's outline scan: without the addon there is no answer to play,
-  // and a drag with no distance is refused before it starts rather than tried and dropped.
-  if (allowed && plannerSource() !== "native")
-    return {
-      refusal: `the slide needs the native addon for its outline scan (${plannerReason() ?? "not loaded"}); build it with pnpm native:build, or hand the slide to the person`,
-    };
-
   // What the page asked for while it loaded, from the tab's own requests, before new listeners.
   const early = options.requests ? await earlyChallenge(options.requests) : undefined;
   // The last challenge and the last verdict the page saw, filled as its answers arrive, in order.
@@ -202,7 +195,11 @@ export async function solveGeetest(options: GeetestOptions): Promise<GeetestRun>
   };
   page.on("response", onResponse);
   try {
-    const verdict = await answerSlide();
+    const slid = await answerSlide();
+    // A slide the core cannot read is a refusal of the whole run, as one read before the loop
+    // was: the type that made it a slide came from the same answers the policy's check reads.
+    if ("refusal" in slid) return slid;
+    const verdict = slid;
     if (verdict.state === "passed" || verdict.state === "failed") return { verdict };
     // The policy names the beta types and this challenge is one of them: refused before the
     // solver, with the entry named; a slide is not one of them and keeps its own path. It reads
@@ -220,7 +217,7 @@ export async function solveGeetest(options: GeetestOptions): Promise<GeetestRun>
   }
 
   /** The slide, when its switch is on, its images arrived and the page shows a button. */
-  async function answerSlide(): Promise<GeetestVerdict> {
+  async function answerSlide(): Promise<GeetestVerdict | { refusal: string }> {
     if (!allowed) return { state: "asked-again" };
     let misses = 0;
     let puzzles = 0;
@@ -240,6 +237,15 @@ export async function solveGeetest(options: GeetestOptions): Promise<GeetestRun>
       const challenge = lastChallenge(challengeReading, seen, early);
       // The policy names the beta types, and this challenge is one of them: no puzzle, no solver.
       if (betaRefused && challenge !== undefined && challenge.type !== "slide") return { state: "asked-again" };
+      // The slide's answer is the core's outline scan, so without the addon there is nothing to
+      // drag: a slide the policy names stops here, and one it does not goes to the solver below.
+      if (challenge?.type === "slide" && plannerSource() !== "native") {
+        return allowed
+          ? {
+              refusal: `the slide needs the native addon for its outline scan (${plannerReason() ?? "not loaded"}); build it with pnpm native:build, or hand the slide to the person`,
+            }
+          : { state: "asked-again" };
+      }
       if (challenge?.type === "slide" && challenge.bg && challenge.slice) {
         const button = page.locator(".geetest_btn").first();
         const box = await button.boundingBox({ timeout: 3_000 }).catch(() => null);

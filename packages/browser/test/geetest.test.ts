@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   MAX_MISSES,
+  type GeetestRun,
   type TabRequest,
   geetestImages,
   lastChallenge,
   readGeetest,
   solveGeetest,
 } from "../src/geetest.js";
-import { plannerSource } from "../src/native-core.js";
+import { plannerSource, resetPlanners } from "../src/native-core.js";
 import { pngBytes } from "./helpers/captcha-fixture.js";
 
 /**
@@ -315,7 +316,75 @@ describe("a beta GeeTest the policy names", () => {
   });
 });
 
+// The two per-type refusals read the challenge type from the tab's traffic before any planner
+// runs, so they hold without the addon: the twins are forced off for these cases only.
 describe("a GeeTest the core cannot read", () => {
+  const withoutAddon = async (run: () => Promise<GeetestRun>) => {
+    const before = process.env.TURNO_BROWSER_NATIVE;
+    process.env.TURNO_BROWSER_NATIVE = "off";
+    resetPlanners();
+    try {
+      return await run();
+    } finally {
+      if (before === undefined) delete process.env.TURNO_BROWSER_NATIVE;
+      else process.env.TURNO_BROWSER_NATIVE = before;
+      resetPlanners();
+    }
+  };
+
+  it("refuses a beta type read while loading without the addon, naming the entry", async () => {
+    const run = await withoutAddon(() =>
+      solveGeetest({
+        page: fakePage().page as never,
+        requests: async () => [
+          {
+            url: "https://gcaptcha4.geetest.com/load?callback=cb",
+            body: async () => 'cb({"status":"success","data":{"captcha_type":"nine","lot_number":"l"}})',
+          },
+        ],
+        context: {} as never,
+        input: { remember: () => undefined } as never,
+        identity: { id: "slide", env: {} },
+        // Fallback keeps the slide off, so the policy is the only thing that can refuse.
+        settings: { consent: "full", captchaLocal: { geetest: "fallback" } },
+        policy: ["captcha:geetest-beta"],
+        timeoutMs: 300,
+        maxTotalMs: 1_500,
+      }),
+    );
+    expect(run.refusal).toContain("captcha:geetest-beta");
+    expect(run.solver).toBeUndefined();
+    // The slide refusal is not the one that comes back: the type was read, and the policy decides
+    // before the core can.
+    expect(run.refusal ?? "").not.toContain("the native addon");
+  });
+
+  it("refuses the slide for the addon when the policy does not name the type", async () => {
+    const run = await withoutAddon(() =>
+      solveGeetest({
+        page: fakePage().page as never,
+        requests: async () => [
+          {
+            url: "https://gcaptcha4.geetest.com/load?callback=cb",
+            body: async () => 'cb({"status":"success","data":{"captcha_type":"slide","lot_number":"l"}})',
+          },
+        ],
+        context: {} as never,
+        input: { remember: () => undefined } as never,
+        identity: { id: "slide", env: {} },
+        // The slide is on, and the type the page asked for is a plain slide: the policy has
+        // nothing to refuse, and the loop is where the addon's absence is found.
+        settings: { consent: "full", captchaLocal: { geetest: "on" } },
+        policy: ["captcha:geetest-beta"],
+        timeoutMs: 300,
+        maxTotalMs: 1_500,
+      }),
+    );
+    // The policy has nothing to refuse and the loop reads a plain slide: without the addon there
+    // is no outline scan, so the refusal names the build.
+    expect(run.refusal).toContain("the native addon");
+  });
+
   it("refuses the slide before it drags, and says what to build", async () => {
     const run = await solveGeetest({
       page: { on: () => undefined, off: () => undefined, evaluate: async () => 0 } as never,

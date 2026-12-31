@@ -970,6 +970,7 @@ export function solveCaptchaTool(): TurnoTool {
         });
         if (run.refusal) {
           // A refusal the policy caused does not send anyone to a switch that may be on already.
+          // The one switch refusal that reads this way is the beta entry's, matched below.
           const byPolicy = /policy names captcha:geetest-beta/.test(run.refusal);
           return fail(
             byPolicy
@@ -1109,8 +1110,8 @@ export function solveCaptchaTool(): TurnoTool {
       try {
         solver = ctx.providers?.solver ?? (await resolveSolver(ctx, source));
       } catch (error) {
-        // The solver could not be built (its key is not in the store, the endpoint is refused):
-        // that is not a check the browser can answer itself, so it goes to the person.
+        // The solver could not be built (no secret store, no item in it, or an endpoint that is
+        // not a URL): that is not a check the browser can answer itself, so it goes to the person.
         log(false);
         clearTimeout(timer);
         ctx.signal?.removeEventListener("abort", onAbort);
