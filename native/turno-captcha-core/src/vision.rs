@@ -60,6 +60,8 @@ pub struct VisionRound {
 /// The tile classifier: an ONNX graph already turned into a typed model, run one tile at a time.
 pub struct TileModel {
     model: std::sync::Arc<TypedRunnableModel>,
+    /// The categories the model really answers, which its output shows on the first tile.
+    answers: std::sync::OnceLock<usize>,
     config: VisionConfig,
     size: usize,
 }
@@ -80,9 +82,36 @@ impl TileModel {
             .map_err(|e| format!("the model was not runnable: {e}"))?;
         Ok(Self {
             model,
+            answers: std::sync::OnceLock::new(),
             config,
             size,
         })
+    }
+
+    /// A reference to the same loaded graph: tract runs a plan through its `Arc`, so a second
+    /// handle costs a pointer, and a loaded model can be kept between calls without reloading.
+    pub fn handle(&self) -> Self {
+        let answers = self.answers.get().copied();
+        let handle = Self {
+            model: self.model.clone(),
+            answers: std::sync::OnceLock::new(),
+            config: self.config,
+            size: self.size,
+        };
+        if let Some(n) = answers {
+            let _ = handle.answers.set(n);
+        }
+        handle
+    }
+
+    /// How many categories the model answers, as its output, not as the policy expects: read on
+    /// the first tile, so a caller can check a category index before cutting a grid. Until a tile
+    /// has been read, the policy's count.
+    pub fn categories(&self) -> usize {
+        self.answers
+            .get()
+            .copied()
+            .unwrap_or(self.config.categories)
     }
 
     /// One tile's probabilities, in the model's category order.
@@ -106,6 +135,7 @@ impl TileModel {
                 self.config.categories
             ));
         }
+        let _ = self.answers.set(out.len());
         // Clip: a model that answers outside 0 to 1 is a model whose head is not a sigmoid.
         for p in &mut out {
             *p = p.clamp(0.0, 1.0);
@@ -126,6 +156,12 @@ impl TileModel {
             n += 1.0;
         }
         Ok(sums.into_iter().map(|s| s / n).collect())
+    }
+
+    /// One tile's probabilities as the tile classifier of a grid read: the same averaging as
+    /// [`augmented`](Self::augmented), named so `TileClassifier` wraps it.
+    pub fn classify_tile(&self, tile: &Gray) -> Result<Vec<f64>, String> {
+        self.augmented(tile)
     }
 
     /// Reads a whole grid: `rows * cols` tiles in order, each averaged over its variations, and the
