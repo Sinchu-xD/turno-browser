@@ -625,6 +625,35 @@ jobs:
         run: cargo test --locked
       - working-directory: native
         run: cargo test --locked -p turno-captcha-core --features vision
+      # The vision feature ships no weight and no default build turns it on, but it must keep
+      # building, and its cost is measured where the release runs: the addon's size and the glibc
+      # floor it needs, both written to the job's page. Nothing here enables it for other jobs.
+      - name: The addon with the vision feature, built and measured
+        shell: bash
+        run: |
+          set -euo pipefail
+          addon_dir=packages/browser-native-linux-x64
+          base=$(mktemp -d)
+          cd native
+          cargo build --locked --release -p turno-native
+          cp target/release/libturno_native.so "$base/turno-native.node"
+          cargo build --locked --release -p turno-native --features vision
+          cp target/release/libturno_native.so "$base/turno-native-vision.node"
+          cd ..
+          ceiling="GLIBC_2.35"
+          {
+            echo "### The captcha addon, with and without the vision feature"
+            for file in turno-native turno-native-vision; do
+              at="$base/$file.node"
+              floor=$(objdump -T "$at" | { grep -o 'GLIBC_[0-9.]*' || true; } | sort -Vu | tail -1)
+              echo "- $file: $(stat -c %s "$at") bytes, glibc floor ${floor:-none}"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          floor=$(objdump -T "$base/turno-native.node" | { grep -o 'GLIBC_[0-9.]*' || true; } | sort -Vu | tail -1)
+          if [ -n "$floor" ] && [ "$(printf '%s\n%s\n' "$ceiling" "$floor" | sort -V | tail -1)" != "$ceiling" ]; then
+            echo "the captcha addon needs $floor, above the declared ceiling $ceiling" >&2
+            exit 1
+          fi
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm native:build
