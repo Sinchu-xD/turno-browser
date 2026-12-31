@@ -685,26 +685,35 @@ describe("a taught sign-in at replay", () => {
   async function replay(flow: Flow, store: ReturnType<typeof memorySecretStore>, inForm = true, url = LOGIN) {
     writeFlow("teach", flow, sb.env);
     const called: string[] = [];
-    // One stand-in element for the username and the password: browser_login holds it, finds it
-    // again among the frame's fields (`nth`) and fills it there.
+    // One stand-in element for the username and the password, which browser_login holds by an
+    // attribute and fills through it.
+    const attrs = new Map<string, string>();
     const element = {
-      ownerFrame: async () => frame,
-      evaluate: async () => "input text",
-      dispose: async () => {},
+      tagName: "INPUT",
+      type: "text",
+      form: inForm ? {} : null,
+      hasAttribute: (name: string) => attrs.has(name),
+      getAttribute: (name: string) => attrs.get(name) ?? null,
+      setAttribute: (name: string, value: string) => void attrs.set(name, value),
+      removeAttribute: (name: string) => void attrs.delete(name),
     };
     const field = {
       count: async () => 1,
       fill: async () => {},
-      evaluate: async () => inForm,
+      evaluate: async (fn: (el: typeof element, arg: unknown) => unknown, arg?: unknown) => fn(element, arg),
+      evaluateAll: async (fn: (els: (typeof element)[], arg: unknown) => unknown, arg?: unknown) => fn([element], arg),
       press: async () => void called.push("Enter (browser_login)"),
-      elementHandle: async () => element,
+      elementHandle: async () => ({
+        ownerFrame: async () => frame,
+        dispose: async () => {},
+        evaluate: async (fn: (el: typeof element, arg: unknown) => unknown, arg?: unknown) => fn(element, arg),
+      }),
     };
     const frame = {
       url: () => url,
       locator: (selector: string) => ({
+        ...field,
         filter: () => ({ first: () => (selector === LOGIN_SELECTORS.code ? { count: async () => 0 } : field) }),
-        evaluateAll: async () => 0,
-        nth: () => field,
       }),
     };
     const page = { url: () => url, frames: () => [frame], waitForLoadState: async () => {} };

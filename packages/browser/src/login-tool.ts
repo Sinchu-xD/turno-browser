@@ -1,4 +1,5 @@
-import type { ElementHandle, Frame, Locator, Page } from "patchright-core";
+import { randomBytes } from "node:crypto";
+import type { Frame, Locator, Page } from "patchright-core";
 import type { SecretStore } from "turno-core/secrets";
 import type { IdentityRef } from "./engine.js";
 import type { HumanInput } from "./human-input.js";
@@ -251,48 +252,114 @@ async function findField(frames: Frame[], field: Field, skip: Locator[] = []): P
 }
 
 /**
- * A field `browser_login` found or was given, held to its element: the element itself, its frame,
- * and its kind (tag and type) when found. `VaultGuard.markFields` sets a text field's autocomplete
- * off before the fill, so the selector that found a username or one-time code input by its
- * autocomplete alone would find no field by then, or another one.
+ * A field `browser_login` found or was given, held to its element by an attribute of this call
+ * (`Holder`), with its frame and its kind (tag and type) when found. Every action on it goes
+ * through that attribute, never through the selector that found it nor its place in the page:
+ * `VaultGuard.markFields` sets a text field's autocomplete off before the fill, so a selector that
+ * found a username or one-time code input by its autocomplete alone would find no field by then,
+ * and a place moves when the page adds a field before it, as humanized typing goes on for seconds.
  */
 interface Held {
   name: string;
-  handle: ElementHandle;
+  /** The username, password or code; undefined for an extra field. */
+  field?: Field;
   frame: Frame;
+  value: string;
   kind: string;
 }
 
-const kindOf = (handle: ElementHandle): Promise<string | undefined> =>
-  handle
-    .evaluate((el) => `${(el as Element).tagName.toLowerCase()} ${((el as HTMLInputElement).type ?? "").toLowerCase()}`)
-    .catch(() => undefined);
-
-/** Holds the element `locator` finds now; refuses when it finds none, before anything is filled. */
-async function hold(locator: Locator, name: string): Promise<Held> {
-  const handle = await locator.elementHandle({ timeout: 2_000 }).catch(() => null);
-  const frame = handle ? await handle.ownerFrame().catch(() => null) : null;
-  const kind = handle && frame ? await kindOf(handle) : undefined;
-  if (!handle || !frame || kind === undefined) {
-    await handle?.dispose().catch(() => {});
-    throw new VaultError(
-      `the ${name} field left the page as browser_login found it; nothing was filled. Take a snapshot and call browser_login again`,
-    );
-  }
-  return { name, handle, frame, kind };
-}
+type Mark = (fields: Locator[]) => Promise<void>;
 
 /**
- * The held field where it is now among the fields of its frame (a field the page added or
- * removed before it moves it); undefined when it left the page or changed its kind (a password
- * input turned into a text input). Read right before each fill: a value goes only into the
- * element that was found and checked.
+ * The attribute one call of `browser_login` holds its fields by: a random name, set on each field
+ * as it is found and taken off every element of its frames as the call ends.
  */
-async function where(held: Held): Promise<Locator | undefined> {
-  const all = held.frame.locator("input, select, textarea");
-  const at = await all.evaluateAll((els, el) => els.indexOf(el as HTMLElement), held.handle).catch(() => -1);
-  if (at < 0 || (await kindOf(held.handle)) !== held.kind) return undefined;
-  return all.nth(at);
+class Holder {
+  readonly attr = `data-${randomBytes(6).toString("hex")}`;
+  readonly held: Held[] = [];
+
+  locator(h: Held): Locator {
+    return h.frame.locator(`[${this.attr}="${h.value}"]`);
+  }
+
+  /** Holds the element `locator` finds now; refuses when it finds none, before anything is filled. */
+  async hold(locator: Locator, name: string, field?: Field): Promise<Held> {
+    const handle = await locator.elementHandle({ timeout: 2_000 }).catch(() => null);
+    const value = String(this.held.length);
+    try {
+      const frame = await handle?.ownerFrame().catch(() => null);
+      // An element found for two fields (a username input whose name also says code) keeps its first value.
+      const set = await handle
+        ?.evaluate(
+          (el, [attr, v]) => {
+            const e = el as Element;
+            if (!e.hasAttribute(attr!)) e.setAttribute(attr!, v!);
+            return { value: e.getAttribute(attr!) ?? "", kind: `${e.tagName} ${(e as HTMLInputElement).type ?? ""}` };
+          },
+          [this.attr, value],
+        )
+        .catch(() => undefined);
+      if (!frame || !set)
+        throw new VaultError(
+          `the ${name} field left the page as browser_login found it; nothing was filled. Take a snapshot and call browser_login again`,
+        );
+      const h: Held = { name, frame, value: set.value, kind: set.kind.toLowerCase(), ...(field ? { field } : {}) };
+      this.held.push(h);
+      return h;
+    } finally {
+      await handle?.dispose().catch(() => {});
+    }
+  }
+
+  /**
+   * The held field's element, right before a fill or the Enter: the one element of its frame that
+   * carries its attribute, of the kind it had when found; undefined otherwise. With `mark`, a
+   * username, password or code input the page replaced is found again as `browser_login` found it
+   * (`LOGIN_SELECTORS`), when exactly one visible element of the same kind that this call holds no
+   * other field in matches: it takes the held attribute and is marked as the found ones were.
+   */
+  async located(h: Held, mark?: Mark): Promise<Locator | undefined> {
+    const at = this.locator(h);
+    const kindNow = () =>
+      at
+        .evaluate((el) => `${el.tagName} ${(el as HTMLInputElement).type ?? ""}`.toLowerCase(), undefined, {
+          timeout: 2_000,
+        })
+        .catch(() => undefined);
+    const count = await at.count().catch(() => -1);
+    if (count === 1) return (await kindNow()) === h.kind ? at : undefined;
+    if (count !== 0 || !h.field || !mark) return undefined;
+    const again = h.frame.locator(LOGIN_SELECTORS[h.field]).filter({ visible: true });
+    // Checked and given the held attribute in one turn of the page, so nothing moves in between.
+    const taken = await again
+      .evaluateAll(
+        (els, [attr, kind, v]) => {
+          const free = els.filter(
+            (el) =>
+              !el.hasAttribute(attr!) && `${el.tagName} ${(el as HTMLInputElement).type ?? ""}`.toLowerCase() === kind,
+          );
+          if (free.length !== 1) return false;
+          free[0]!.setAttribute(attr!, v!);
+          return true;
+        },
+        [this.attr, h.kind, h.value],
+      )
+      .catch(() => false);
+    if (!taken) return undefined;
+    await mark([at]);
+    return (await at.count().catch(() => -1)) === 1 && (await kindNow()) === h.kind ? at : undefined;
+  }
+
+  /** Takes the attribute off every element of the held fields' frames. */
+  async release(): Promise<void> {
+    for (const frame of new Set(this.held.map((h) => h.frame)))
+      await frame
+        .locator(`[${this.attr}]`)
+        .evaluateAll((els, attr) => {
+          for (const el of els) el.removeAttribute(attr);
+        }, this.attr)
+        .catch(() => {});
+  }
 }
 
 /** A field the model named: a snapshot ref or a selector, checked like a found one. */
@@ -331,7 +398,7 @@ export function loginTool(): TurnoTool {
       // for this tool and a flow's browser_login step alike.
       const fill = ctx.vault?.fillStarts?.();
       const scriptRan = () => fill?.scriptRan() === true;
-      const holding: Held[] = [];
+      const holder = new Holder();
       try {
         const vault = ctx.vault;
         if (!vault) throw new VaultError("browser_login needs a browser identity: this server runs without --identity");
@@ -506,17 +573,10 @@ export function loginTool(): TurnoTool {
           throw new VaultError(`nothing to fill on ${safeOrigin(page.url())}: ${skipped.join("; ")}`);
         // Held to their elements before the marking below changes the attributes they were found by.
         const held = new Map<Field, Held>();
-        for (const [field, locator] of fields) {
-          const h = await hold(locator, field === "code" ? "one-time code" : field);
-          holding.push(h);
-          held.set(field, h);
-        }
+        for (const [field, locator] of fields)
+          held.set(field, await holder.hold(locator, field === "code" ? "one-time code" : field, field));
         const heldExtras: Held[] = [];
-        for (const extra of extras.found) {
-          const h = await hold(extra.locator, extra.name);
-          holding.push(h);
-          heldExtras.push(h);
-        }
+        for (const extra of extras.found) heldExtras.push(await holder.hold(extra.locator, extra.name));
         await vault.beforeFill?.(page);
         // Redact first: from here on no result or error of this server shows a value.
         vault.redactor.addName(credential.username, `${siteKey} username`);
@@ -527,8 +587,9 @@ export function loginTool(): TurnoTool {
         // The exact fields filled are emptied as their document is hidden or unloaded, the extra
         // fields that hold a secret included (a PIN in a tel input is no password-like field).
         const secret = (e: (typeof extras.found)[number]) => !e.select && !site.choices.includes(e.name);
-        const secretFields = [...fields.values(), ...extras.found.filter(secret).map((e) => e.locator)];
-        await vault.guard.markFields(secretFields);
+        const secretFields = [...held.values(), ...heldExtras.filter((_, i) => secret(extras.found[i]!))];
+        const mark: Mark = (locators) => vault.guard.markFields(locators);
+        await mark(secretFields.map((h) => holder.locator(h)));
         // The page is held now: what ran on it since the first check refuses the fill here.
         const late = (await vault.refuseFill?.(page)) ?? (scriptRan() ? scriptDuringFill : undefined);
         if (late) throw new VaultError(late);
@@ -543,11 +604,22 @@ export function loginTool(): TurnoTool {
         // The secret fields filled so far, emptied when the fill stops halfway.
         const filledSecrets: Held[] = [];
         const empty = async () => {
-          for (const h of filledSecrets) await h.handle.fill("", { timeout: 5_000 }).catch(() => {});
+          for (const h of filledSecrets) {
+            const at = holder.locator(h);
+            if ((await at.count().catch(() => 0)) === 1) await at.fill("", { timeout: 5_000 }).catch(() => {});
+          }
         };
-        /** The held field's element now, else the fill stops: what it filled is emptied. */
-        const target = async (h: Held): Promise<Locator> => {
-          const now = await where(h);
+        /** Why a fill failed, once the secret fields filled so far (and `h`, typed in partly) are emptied. */
+        const failed = async (h: Held, isSecret: boolean, name: string, error: unknown): Promise<VaultError> => {
+          if (isSecret) filledSecrets.push(h);
+          await empty();
+          return new VaultError(
+            `could not fill the ${name} field: ${vault.redactor.text(firstLine(error))}${filledSecrets.length ? "; the fields it had filled were emptied" : ""}`,
+          );
+        };
+        /** The held field's element now (`Holder.located`), else the fill stops: what it filled is emptied. */
+        const target = async (h: Held, replaced?: Mark): Promise<Locator> => {
+          const now = await holder.located(h, replaced);
           if (now) return now;
           await empty();
           throw new VaultError(
@@ -570,7 +642,7 @@ export function loginTool(): TurnoTool {
           try {
             await fillExtra({ ...extra, locator: now }, value, typed);
           } catch (error) {
-            throw new VaultError(`could not fill the ${extra.name} field: ${vault.redactor.text(firstLine(error))}`);
+            throw await failed(h, secret(extra), extra.name, error);
           }
           filled.push(extra.name);
           if (secret(extra)) filledSecrets.push(h);
@@ -580,12 +652,13 @@ export function loginTool(): TurnoTool {
         }
         for (const field of fields.keys()) {
           const h = held.get(field)!;
-          const now = await target(h);
+          // A username, password or code input the page replaced is found again as before (`located`).
+          const now = await target(h, mark);
           const locator = humanized ? humanized.wrapLocator(now, page) : now;
           try {
             await locator.fill(values[field]!, { timeout: 5_000 });
           } catch (error) {
-            throw new VaultError(`could not fill the ${field} field: ${vault.redactor.text(firstLine(error))}`);
+            throw await failed(h, true, field, error);
           }
           filled.push(field);
           filledSecrets.push(h);
@@ -605,7 +678,7 @@ export function loginTool(): TurnoTool {
         ];
         if (skipped.length) lines.push(`Not filled: ${skipped.join("; ")}.`);
         if (submit === "auto" && lastHeld) {
-          // Enter goes into the last field filled, wherever it is now, or the fill stops.
+          // Enter goes into the last field filled, the element it was filled in, or the fill stops.
           const now = await target(lastHeld);
           const typed = humanized ? humanized.wrapLocator(now, page) : now;
           // Enter sends a form only from a field of one; without a form the page may act on it or not.
@@ -628,7 +701,7 @@ export function loginTool(): TurnoTool {
         const text = [`### Result`, ...lines].join("\n");
         return { content: [{ type: "text", text }, ...(snapshot?.content ?? [])] };
       } finally {
-        for (const h of holding) await h.handle.dispose().catch(() => {});
+        await holder.release();
         fill?.end();
       }
     },

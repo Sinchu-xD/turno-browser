@@ -187,6 +187,12 @@ async function site(): Promise<{ url: string; posted: string[]; seen: string[]; 
         <label>Password <input name="password" type="password"></label><button>Sign in</button></form>
       <script>let swapped = false; document.querySelector("[name=acct]").addEventListener("input", () => { if (swapped) return; swapped = true;
         const n = document.createElement("input"); n.type = "password"; n.name = "password"; document.querySelector("[name=password]").replaceWith(n); });</script>`,
+    // A field added at the top of the form a moment after the first key typed into the password.
+    "/late": `<title>Sign in</title><form method="post" action="/session">
+        <label>Account <input name="acct" type="text" autocomplete="username"></label>
+        <label>Password <input name="password" type="password"></label><button>Sign in</button></form>
+      <script>document.querySelector("[name=password]").addEventListener("keydown", () => setTimeout(() => { if (document.getElementById("late")) return;
+        const i = document.createElement("input"); i.id = "late"; i.name = "late"; document.querySelector("form").prepend(i); }, 0));</script>`,
     "/profileshift": `<title>Sign in</title><form method="post" action="/session">
         <label>Profile <select id="role" name="role"><option value="client">Client</option><option value="staff">${PROFILE}</option></select></label>
         <label>Email <input name="email" type="email" autocomplete="username"></label>
@@ -633,7 +639,7 @@ describe.skipIf(reason !== undefined)(
       assertClean(coded.text, [code]);
     }, 120_000);
 
-    it("fills each field where it is now when the page adds one before it, and stops when it replaces one", async () => {
+    it("fills each field in its own input when the page adds one before it or replaces the password input", async () => {
       const web = await site();
       onTestFinished(() => web.close());
       await store("shift", web.url);
@@ -649,12 +655,38 @@ describe.skipIf(reason !== undefined)(
       expect(sent.get("added")).toBe("");
 
       await call(client, "browser_navigate", { url: `${web.url}/swap` });
+      // The new password input is the one password input of the page left: it is filled.
       const swapped = await call(client, "browser_login", { site: "local" });
-      expect(swapped.error).toBe(true);
-      expect(swapped.text).toMatch(/the page removed or changed the password field/);
-      expect(swapped.text).toMatch(/the fields it had filled were emptied; nothing was submitted/);
+      expect(swapped.error, swapped.text).toBe(false);
       assertClean(swapped.text);
+      expect(web.posted).toHaveLength(2);
+      const swappedBody = new URLSearchParams(web.posted[1]);
+      expect(swappedBody.get("acct") === USERNAME, "the account field holds the username").toBe(true);
+      expect(swappedBody.get("password") === PASSWORD, "the new password field holds the password").toBe(true);
+    }, 120_000);
+
+    it("types each value into its own input when the page adds one before it while the password is typed", async () => {
+      const web = await site();
+      onTestFinished(() => web.close());
+      addIdentity("late", sb.env);
+      await vaultAdd(
+        "late",
+        "local",
+        { urls: [`${web.url}/login`], username: USERNAME, password: PASSWORD },
+        { env: sb.env },
+      );
+      vaultSetSubmit("late", "confirm", { env: sb.env });
+      const client = await start("late", ["--humanize", "light"]);
+      await call(client, "browser_navigate", { url: `${web.url}/late` });
+      const filled = await call(client, "browser_login", { site: "local" });
+      expect(filled.error, filled.text).toBe(false);
+      assertClean(filled.text);
+      await call(client, "browser_click", { target: "button", element: "Sign in button" });
       expect(web.posted).toHaveLength(1);
+      const sent = new URLSearchParams(web.posted[0]);
+      expect(sent.get("acct") === USERNAME, "the account field holds the username").toBe(true);
+      expect(sent.get("password") === PASSWORD, "the password field holds the password").toBe(true);
+      expect(sent.get("late")).toBe("");
     }, 120_000);
 
     it("fills a site's extra fields where they are now after choosing the profile adds a field", async () => {
