@@ -800,7 +800,6 @@ export function solveCaptchaTool(): TurnoTool {
       if (url.protocol !== "https:" && url.protocol !== "http:") return fail("the current page is not a web page");
       // Cloudflare's interstitial is waited out, never clicked: a Turnstile inside it is the
       // widget the branches below answer, under its own switch and consent.
-      // v3 and the full pages are answered by nobody once the policy names them: say which entry.
       const policyNames = vault.policy?.disabled ?? [];
       const refusedByPolicy = (kind: string): ToolResult | undefined =>
         (policyNames as readonly string[]).includes(`captcha:${kind}`)
@@ -910,10 +909,11 @@ export function solveCaptchaTool(): TurnoTool {
             ],
           };
         }
-        // A page the policy names says so, instead of the generic list.
+        // Nothing was found, so nothing here says the page shows a full-page check: with the
+        // policy naming it, the generic answer says it would be the person's either way.
         if ((policyNames as readonly string[]).includes("captcha:full-page"))
           return fail(
-            "this page asks for a full-page check and this identity's policy disables it (captcha:full-page). Hand it to the person with browser_request_human.",
+            "no captcha widget this tool can answer is on the current page (reCAPTCHA v2, hCaptcha, Turnstile, Friendly Captcha, GeeTest v4, the DataDome slider, the PerimeterX hold). This identity's policy names the full-page check (captcha:full-page), so if this page shows one, it is for the person to handle in the window.",
           );
         return fail(
           "no captcha widget this tool can answer is on the current page (reCAPTCHA v2, hCaptcha, Turnstile, Friendly Captcha, GeeTest v4, the DataDome slider, the PerimeterX hold). A full-page browser check, a verify-it's-you prompt or a block page is for the person to handle in the window.",

@@ -885,13 +885,17 @@ describe("a page with two widgets", () => {
     expect(res.isError).toBeUndefined();
   });
 
-  it("refuses a full-page check the policy names", async () => {
+  it("says the full page is the person's when the policy names it, without claiming one is there", async () => {
     const tool = pageWith([], "a block page", {}, { disabled: ["captcha:full-page"] }, "keychain:s", "");
     const res = await tool.handle();
-    expect((res.content[0] as { text: string }).text).toMatch(/policy disables it \(captcha:full-page\)/);
+    const text = (res.content[0] as { text: string }).text;
+    // The page was not read for a full-page check, so the answer does not say it asks for one.
+    expect(text).toMatch(/policy names the full-page check \(captcha:full-page\)/);
+    expect(text).toMatch(/if this page shows one, it is for the person/);
+    expect(text).not.toMatch(/this page asks for a full-page check/);
   });
 
-  it("does not send a block page's grid task when the policy names the grid", async () => {
+  it("does not send a grid task when the policy names the grid", async () => {
     // The click still runs under captcha:recaptcha; the grid it opens is the person's, named.
     const tool = pageWith(
       [recaptcha],
@@ -914,16 +918,18 @@ describe("a page with two widgets", () => {
     const allowed = pageWith([turnstile, second], turnstileMarkup, {}, { disabled: ["captcha:turnstile"] });
     const first = await allowed.handle();
     // The Turnstile is disabled, the hCaptcha is not: the call moves to the one it may answer.
-    expect((first.content[0] as { text: string }).text).toMatch(/Widget: hCaptcha/);
+    const firstText = (first.content[0] as { text: string }).text;
+    expect(firstText).toMatch(/Widget: hCaptcha/);
     expect((first.content[0] as { text: string }).text).not.toMatch(/policy disables it/);
 
     // The reverse order: the hCaptcha first and disabled, the Turnstile second and allowed.
     const reversed = pageWith([second, turnstile], turnstileMarkup, {}, { disabled: ["captcha:hcaptcha"] });
     const later = await reversed.handle();
     const laterText = (later.content[0] as { text: string }).text;
-    expect(laterText).toMatch(/Widget: Turnstile/);
+    // The widget it answered is named on its own: the count ("the first of N") is the solver's
+    // answer, and no solver was asked here.
+    expect(laterText).toMatch(/^Widget: Turnstile$/m);
     expect(laterText).not.toMatch(/policy disables it/);
-    expect(laterText).not.toMatch(/the first of 2/);
 
     const both = pageWith(
       [turnstile, second],
