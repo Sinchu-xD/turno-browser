@@ -174,6 +174,26 @@ async function site(): Promise<{ url: string; posted: string[]; seen: string[]; 
         <label>Account <input name="acct" type="text" autocomplete="username"></label>
         <label>Password <input name="password" type="password"></label><button>Sign in</button></form>`,
     "/token": `<title>Two-step</title><form method="post" action="/session"><label>Token <input name="token" autocomplete="one-time-code" inputmode="numeric"></label><button>Verify</button></form>`,
+    // Pages that change their fields as browser_login fills them: typing the account adds a field
+    // at the top of the form, or puts a new password input in place of the old one; choosing the
+    // profile adds a field at the top of the form.
+    "/shift": `<title>Sign in</title><form method="post" action="/session">
+        <label>Account <input name="acct" type="text" autocomplete="username"></label>
+        <label>Password <input name="password" type="password"></label><button>Sign in</button></form>
+      <script>document.querySelector("[name=acct]").addEventListener("input", () => { if (document.getElementById("added")) return;
+        const i = document.createElement("input"); i.id = "added"; i.name = "added"; document.querySelector("form").prepend(i); });</script>`,
+    "/swap": `<title>Sign in</title><form method="post" action="/session">
+        <label>Account <input name="acct" type="text" autocomplete="username"></label>
+        <label>Password <input name="password" type="password"></label><button>Sign in</button></form>
+      <script>let swapped = false; document.querySelector("[name=acct]").addEventListener("input", () => { if (swapped) return; swapped = true;
+        const n = document.createElement("input"); n.type = "password"; n.name = "password"; document.querySelector("[name=password]").replaceWith(n); });</script>`,
+    "/profileshift": `<title>Sign in</title><form method="post" action="/session">
+        <label>Profile <select id="role" name="role"><option value="client">Client</option><option value="staff">${PROFILE}</option></select></label>
+        <label>Email <input name="email" type="email" autocomplete="username"></label>
+        <label>Password <input name="password" type="password"></label>
+        <label>PIN <input name="pin" type="password" inputmode="numeric"></label><button>Sign in</button></form>
+      <script>document.getElementById("role").addEventListener("change", () => { if (document.getElementById("branch")) return;
+        const i = document.createElement("input"); i.id = "branch"; i.name = "branch"; i.type = "password"; document.querySelector("form").prepend(i); });</script>`,
     "/welcome": `<title>Account</title><p>Signed in as ${USERNAME}</p>`,
     // Pages with a cross-site iframe (localhost) whose script never yields once it starts: Chrome
     // runs it in its own process, so the page keeps working, but the frame never answers a script.
@@ -611,6 +631,62 @@ describe.skipIf(reason !== undefined)(
       const code = new URLSearchParams(web.posted[1]).get("token") ?? "";
       expect(/^\d{6}$/.test(code), "the token field holds a code").toBe(true);
       assertClean(coded.text, [code]);
+    }, 120_000);
+
+    it("fills each field where it is now when the page adds one before it, and stops when it replaces one", async () => {
+      const web = await site();
+      onTestFinished(() => web.close());
+      await store("shift", web.url);
+      const client = await start("shift");
+      await call(client, "browser_navigate", { url: `${web.url}/shift` });
+      const shifted = await call(client, "browser_login", { site: "local" });
+      expect(shifted.error, shifted.text).toBe(false);
+      assertClean(shifted.text);
+      expect(web.posted).toHaveLength(1);
+      const sent = new URLSearchParams(web.posted[0]);
+      expect(sent.get("acct") === USERNAME, "the account field holds the username").toBe(true);
+      expect(sent.get("password") === PASSWORD, "the password field holds the password").toBe(true);
+      expect(sent.get("added")).toBe("");
+
+      await call(client, "browser_navigate", { url: `${web.url}/swap` });
+      const swapped = await call(client, "browser_login", { site: "local" });
+      expect(swapped.error).toBe(true);
+      expect(swapped.text).toMatch(/the page removed or changed the password field/);
+      expect(swapped.text).toMatch(/the fields it had filled were emptied; nothing was submitted/);
+      assertClean(swapped.text);
+      expect(web.posted).toHaveLength(1);
+    }, 120_000);
+
+    it("fills a site's extra fields where they are now after choosing the profile adds a field", async () => {
+      const web = await site();
+      onTestFinished(() => web.close());
+      addIdentity("profileshift", sb.env);
+      await vaultAdd(
+        "profileshift",
+        "local",
+        {
+          urls: [`${web.url}/login`],
+          username: USERNAME,
+          password: PASSWORD,
+          // The profile first: choosing it adds a field before the PIN, filled next.
+          fields: { profile: PROFILE, pin: PIN },
+          choices: ["profile"],
+        },
+        { env: sb.env },
+      );
+      const client = await start("profileshift");
+      await call(client, "browser_navigate", { url: `${web.url}/profileshift` });
+      const filled = await call(client, "browser_login", { site: "local", fields: { profile: "#role" } });
+      expect(filled.error, filled.text).toBe(false);
+      expect(filled.text).toMatch(/Filled the profile, pin, username and password of "local"/);
+      assertClean(filled.text);
+      expect(web.posted).toHaveLength(1);
+      const body = new URLSearchParams(web.posted[0]);
+      expect(body.get("role")).toBe("staff");
+      expect(body.get("pin") === PIN, "the PIN field holds the PIN").toBe(true);
+      expect(body.get("email") === USERNAME, "the email field holds the username").toBe(true);
+      expect(body.get("password") === PASSWORD, "the password field holds the password").toBe(true);
+      expect(body.get("branch")).toBe("");
     }, 120_000);
 
     it("refuses another origin, and browser_run_code_unsafe for an identity with a vault", async () => {

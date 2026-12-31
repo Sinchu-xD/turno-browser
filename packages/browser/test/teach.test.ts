@@ -685,18 +685,26 @@ describe("a taught sign-in at replay", () => {
   async function replay(flow: Flow, store: ReturnType<typeof memorySecretStore>, inForm = true, url = LOGIN) {
     writeFlow("teach", flow, sb.env);
     const called: string[] = [];
+    // One stand-in element for the username and the password: browser_login holds it, finds it
+    // again among the frame's fields (`nth`) and fills it there.
+    const element = {
+      ownerFrame: async () => frame,
+      evaluate: async () => "input text",
+      dispose: async () => {},
+    };
     const field = {
       count: async () => 1,
       fill: async () => {},
       evaluate: async () => inForm,
       press: async () => void called.push("Enter (browser_login)"),
-      // No element to hold it to: browser_login fills this stand-in as it found it.
-      elementHandle: async () => null,
+      elementHandle: async () => element,
     };
     const frame = {
       url: () => url,
       locator: (selector: string) => ({
         filter: () => ({ first: () => (selector === LOGIN_SELECTORS.code ? { count: async () => 0 } : field) }),
+        evaluateAll: async () => 0,
+        nth: () => field,
       }),
     };
     const page = { url: () => url, frames: () => [frame], waitForLoadState: async () => {} };
