@@ -880,21 +880,20 @@ export function solveCaptchaTool(): TurnoTool {
       // The checks this browser is the answer to and cannot play, for the refusal when no checkbox
       // took the call either.
       const unplayable = localWidgets.map((w) => w.kind as CaptchaLocalKind);
+      // Every checkbox on the page, whatever its check and whatever the policy says: the answer
+      // names the one it worked on by its place among these, never by a count the policy moves.
+      const checkboxes = widgets.filter((w) => !(LOCAL_KINDS as readonly string[]).includes(w.kind));
+      const checkboxLabel = (w: CaptchaWidget): string => {
+        const at = checkboxes.indexOf(w) + 1;
+        return `the ${["first", "second", "third", "fourth", "fifth"][at - 1] ?? `${at}th`} of ${checkboxes.length} on the page`;
+      };
       // The checkboxes the solver and the click can answer: the count names this one among those.
       // A checkbox the policy names is not answered: the next one it allows gets the call, the way
       // #1127 leaves the call to a checkbox when a local check will not play.
       const checkboxAllowed = (w: CaptchaWidget): boolean =>
         !(policyNames as readonly string[]).includes(`captcha:${w.kind}`);
-      // The checkboxes this call may answer, which is what "the first of N" counts: one the
-      // policy names is not one of them.
-      const checkboxCount = widgets.filter(
-        (w) => !(LOCAL_KINDS as readonly string[]).includes(w.kind) && checkboxAllowed(w),
-      ).length;
       const widget =
-        playable ??
-        widgets.find((w) => !(LOCAL_KINDS as readonly string[]).includes(w.kind) && checkboxAllowed(w)) ??
-        widgets.find((w) => !(LOCAL_KINDS as readonly string[]).includes(w.kind)) ??
-        widgets[0];
+        playable ?? checkboxes.find(checkboxAllowed) ?? checkboxes[0] ?? widgets[0];
       if (!widget) {
         // A v3 page has nothing to answer: say so instead of looking for a grid that is not there.
         const v3 = await readRecaptchaV3(page);
@@ -1009,7 +1008,7 @@ export function solveCaptchaTool(): TurnoTool {
         );
       }
       // A checkbox the policy disables is not clicked and not solved: the call says which policy.
-      if (offByPolicy(widget.kind as CaptchaLocalKind))
+      if (!checkboxAllowed(widget) || offByPolicy(widget.kind as CaptchaLocalKind))
         return fail(
           `a ${widget.kind} check is on the page and this identity's policy disables it (captcha:${widget.kind}), so this browser neither clicks it nor sends it to a solver. Hand it to the person with browser_request_human.`,
         );
@@ -1140,7 +1139,7 @@ export function solveCaptchaTool(): TurnoTool {
               type: "text",
               text: [
                 "### Captcha",
-                `Widget: ${WIDGETS[widget.kind].label}${checkboxCount > 1 ? ` (the first of ${checkboxCount} on the page)` : ""}`,
+                `Widget: ${WIDGETS[widget.kind].label}${checkboxes.length > 1 ? ` (${checkboxLabel(widget)})` : ""}`,
                 `Solver: ${solver.label}, ${seconds} s (${source.kind === "env" ? `key from ${CAPTCHA_ENV.key} in the environment` : "key from identity.json"})`,
                 placed,
                 `Logged in the reputation log of "${identity.id}".`,

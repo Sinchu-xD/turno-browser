@@ -36,6 +36,6 @@ Left, with why:
 - REVIEW-1147-3 M2 (all-disabled case): covered by main (`both.calls`, `linesBefore`); the reverse order is in place.
 - REVIEW-1147-3 M3 (per-kind tests) and REVIEW-1147-5 (the two GeeTest cases no lane runs): CI changed after those reviews and #1187 routes now; re-check the shard plan before deciding.
 - REVIEW-1147-3 M4 (format 21 numbers): main uses format 22 and tests it (`session-export.test.ts`); `settings.test.ts` has no bump test.
-- REVIEW-1152 candidates, found in this pass: a policy-named checkbox on the click-only path (no pointer or non-full consent) answers, and a click-only run says "Widget: <kind> (the first of N)" while N counts only the checkboxes a solver may answer. Both user-reachable.
+- REVIEW-1152 candidates, both fixed in this PR: a policy-named checkbox on the click-only path, and "the first of N" moved by the policy. The remaining one: a click-only run's success text still has no count at all (the click's own answer), only the solver's does.
 - REVIEW-1120-4 item 4: pin, or label, the x64 runner CI measures on; item 5 wording, if still there.
 - REVIEW-1183-2 minors and REVIEW-1147-5 (the rest).
