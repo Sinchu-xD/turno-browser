@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { WIDGETS, resolveCaptchaSource, solveCaptchaTool, taskApiSolver } from "../src/captcha.js";
+import {
+  WIDGETS,
+  classifyTilesForTest,
+  resolveCaptchaSource,
+  solveCaptchaTool,
+  taskApiSolver,
+} from "../src/captcha.js";
 import { Redactor, VaultGuard } from "../src/redact.js";
 import { readChallenges, readSolves, recordChallenge, recordSolve, reputationReport } from "../src/reputation.js";
 import { addIdentity } from "../src/identities.js";
@@ -122,6 +128,64 @@ describe("taskApiSolver", () => {
     });
     setTimeout(() => controller.abort(), 30);
     await expect(pending).rejects.toThrow("the solver did not answer in time");
+  });
+});
+
+describe("the image grid and the solver behind it", () => {
+  function withFetch(results: Record<string, unknown>[]) {
+    const bodies: { path: string; body: Record<string, unknown> }[] = [];
+    let poll = 0;
+    const fetch = (async (url: string | URL, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      bodies.push({ path, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+      if (path.endsWith("/createTask")) return json({ errorId: 0, taskId: 42 });
+      return json(results[Math.min(poll++, results.length - 1)]);
+    }) as typeof globalThis.fetch;
+    return { fetch, bodies };
+  }
+
+  it("asks task-api nothing for a grid's tiles, so no malformed task goes out", async () => {
+    // The task protocol reads a widget's token, not a question per tile: a grid sent to it would
+    // be a paid task with an empty site key, so task-api is never asked for tiles.
+    const f = withFetch([{ errorId: 0, status: "ready", solution: { scores: [0.9] } }]);
+    const solver = taskApiSolver({ endpoint: "https://s.example.com", key: KEY, fetch: f.fetch });
+    expect(solver.tiles).toBe(false);
+    expect(await classifyTilesForTest(solver, [new Uint8Array([1, 2, 3])], "crosswalks")).toEqual([]);
+    expect(f.bodies).toEqual([]);
+  });
+
+  it("treats a solver with no `tiles` field as one that cannot read them", async () => {
+    const seen: string[] = [];
+    const solver = {
+      label: "plain",
+      provider: "plain",
+      solve: async () => {
+        seen.push("asked");
+        return { token: "t" };
+      },
+    };
+    expect(await classifyTilesForTest(solver as never, [new Uint8Array([1])], "crosswalks")).toEqual([]);
+    expect(seen).toEqual([]);
+  });
+
+  it("takes one score per tile from a solver that reads them", async () => {
+    const seen: string[][] = [];
+    const solver = {
+      label: "tiles",
+      provider: "tiles",
+      tiles: true,
+      solve: async (request: { tiles?: { images: string[]; prompt: string } }) => {
+        seen.push(request.tiles?.images ?? []);
+        return { token: "", scores: [0.9, 0.1] } as never;
+      },
+    };
+    const scores = await classifyTilesForTest(
+      solver as never,
+      [new Uint8Array([1]), new Uint8Array([2])],
+      "crosswalks",
+    );
+    expect(scores).toEqual([0.9, 0.1]);
+    expect(seen[0]?.length).toBe(2);
   });
 });
 
@@ -336,6 +400,8 @@ describe("a page with two widgets", () => {
     grid = false,
   ) {
     const calls: { kind: string; siteKey: string }[] = [];
+    // Set by `tiles` below: a solver that reads tiles answers from this instead of a token task.
+    let tilesWith: undefined | ((request: { tiles?: { images: string[] } }) => number[]) = undefined;
     const page = {
       url: () => "https://shop.example.com/cart",
       evaluate: async (script: unknown, arg?: unknown) => {
@@ -381,6 +447,9 @@ describe("a page with two widgets", () => {
     );
     return {
       calls,
+      tiles: (decide: (request: { tiles?: { images: string[] } }) => number[]) => {
+        tilesWith = decide;
+      },
       lines: () => readSolves("shop", sb.env).map((s) => s.widget),
       handle: () =>
         solveCaptchaTool().handle(
@@ -410,7 +479,14 @@ describe("a page with two widgets", () => {
                   solver: {
                     label: "f",
                     provider: "f",
-                    solve: async (request: { widget: { kind: string; siteKey: string } }) => {
+                    get tiles() {
+                      return tilesWith !== undefined;
+                    },
+                    solve: async (request: {
+                      widget: { kind: string; siteKey: string };
+                      tiles?: { images: string[] };
+                    }) => {
+                      if (tilesWith) return { token: "", scores: tilesWith(request) } as never;
                       calls.push(request.widget);
                       return { token: "t" };
                     },
@@ -548,6 +624,39 @@ describe("a page with two widgets", () => {
     expect((res.content[0] as { text: string }).text).toMatch(/no captcha widget this tool can answer/);
   });
 
+  it("hands the grid to the person when the configured solver cannot read tiles", async () => {
+    // The grid's loop reloads rounds its model can never decide: it costs the site's budget and
+    // writes lines no model made. With a solver that cannot read tiles, the call stops before it.
+    const asked: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL) => {
+      asked.push(String(url));
+      throw new Error("no request may be sent");
+    }) as typeof fetch;
+    try {
+      const widget = { kind: "recaptcha", siteKey: "6Lc_aX8fAAAAAGzW3yxp1F0pQdD3lJ0aQ6bG7bVg" };
+      const tool = pageWith(
+        [widget],
+        "",
+        { recaptcha: "on", "recaptcha-grid": "on" },
+        undefined,
+        "keychain:s",
+        "",
+        false,
+        true,
+      );
+      const res = await tool.handle();
+      const text = (res.content[0] as { text: string }).text;
+      expect(asked).toEqual([]);
+      expect(tool.calls).toEqual([]);
+      // Only the click's line: no grid line and no reload line, because no loop ran.
+      expect(tool.lines()).toEqual(["recaptcha"]);
+      expect(text).toMatch(/cannot read a grid's tiles/);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   // reCAPTCHA's site key, as the page serves it: a forty-letter key, as its script makes them.
   const recaptcha = { kind: "recaptcha", siteKey: "6Lc_aX8fAAAAAGzW3yxp1F0pQdD3lJ0aQ6bG7bVg" };
 
@@ -570,7 +679,35 @@ describe("a page with two widgets", () => {
     expect((res.content[0] as { text: string }).text).toMatch(/turned recaptcha-grid on/);
   });
 
-  it("plays the grid itself when its switch is on and a solver can decide", async () => {
+  it("plays the grid's loop when its solver reads tiles", async () => {
+    // A tiles-reading solver reaches the loop: the grid's line is written, the round is read from
+    // the widget's traffic, and the tiles go to the solver one question each. Forcing the grid to
+    // never play would leave the line out and fail here.
+    const seen: string[] = [];
+    const tool = pageWith(
+      [recaptcha],
+      "",
+      { recaptcha: "on", "recaptcha-grid": "on" },
+      undefined,
+      "keychain:s",
+      "",
+      false,
+      true,
+    );
+    tool.tiles((request) => {
+      seen.push((request.tiles?.images.length ?? 0) > 0 ? "tiles" : "token");
+      return [0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9];
+    });
+    const res = await tool.handle();
+    // No round reaches the loop on this page (the widget's traffic is not there), but the call
+    // takes the grid branch, writes the grid's line after the click's, and names the grid. A grid
+    // forced to never play writes no grid line and stops at the refusal instead.
+    expect(tool.lines()).toEqual(["recaptcha", "recaptcha-grid"]);
+    expect((res.content[0] as { text: string }).text).toMatch(/reCAPTCHA v2 \(image grid\)/);
+    expect((res.content[0] as { text: string }).text).not.toMatch(/cannot read a grid's tiles/);
+  });
+
+  it("does not enter the grid's loop when its solver cannot read tiles", async () => {
     const tool = pageWith(
       [recaptcha],
       "",
@@ -582,11 +719,11 @@ describe("a page with two widgets", () => {
       true,
     );
     const res = await tool.handle();
-    // The grid reads the tiles through the solver's own model, which a token-only fake cannot
-    // answer: the call reaches the grid, and its line says so before the first tile.
-    expect(tool.lines()).toContain("recaptcha-grid");
+    // The grid is on, but its solver reads tokens, not tiles: no grid line, no loop, and the
+    // person gets the grid with a reason.
+    expect(tool.lines()).not.toContain("recaptcha-grid");
     expect(tool.calls).toEqual([]);
-    expect((res.content[0] as { text: string }).text).not.toMatch(/turned recaptcha-grid on/);
+    expect((res.content[0] as { text: string }).text).toMatch(/cannot read a grid's tiles/);
   });
 
   it("names the policy, not the switch, when a policy turns a check off", async () => {
