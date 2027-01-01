@@ -689,6 +689,7 @@ describe("a taught sign-in at replay", () => {
       count: async () => 1,
       fill: async () => {},
       evaluate: async () => inForm,
+      inputValue: async () => "",
       press: async () => void called.push("Enter (browser_login)"),
     };
     const frame = {

@@ -487,6 +487,14 @@ export function loginTool(): TurnoTool {
           code,
         };
         const filled: string[] = [];
+        /**
+         * The values this call typed so far, to tell an input it filled already: not empty ones, nor
+         * the choices (a profile), which are no secret.
+         */
+        const put: string[] = [];
+        const empty = async () => {
+          for (const field of secretFields) await field.fill("", { timeout: 5_000 }).catch(() => {});
+        };
         let last: Locator | undefined;
         let lastField: Locator | undefined;
         // With humanize on, the fields are clicked into and typed key by key (`human-input.ts`).
@@ -507,11 +515,24 @@ export function loginTool(): TurnoTool {
           }
           filled.push(extra.name);
           if (!extra.select) {
+            if (value && !site.choices.includes(extra.name)) put.push(value);
             last = typed;
             lastField = extra.locator;
           }
         }
         for (const [field, found] of fields) {
+          // Each field is found again by its selector here. When the page removed or moved the
+          // field, the selector may find an input this call filled already (a PIN in a password
+          // input): it is not overwritten. The input's value is read and compared here, so no
+          // value goes into the page; one equal to the field's own value is no other field's.
+          // When it cannot be read, the fill goes ahead, as before.
+          const now = put.length ? await found.inputValue({ timeout: 2_000 }).catch(() => undefined) : undefined;
+          if (now !== undefined && now !== values[field] && put.includes(now)) {
+            await empty();
+            throw new VaultError(
+              `the ${field} field now holds a value this call already filled (the page may have removed or moved it): the filled fields were emptied; nothing was submitted. Take a snapshot and call browser_login again.`,
+            );
+          }
           const locator = humanized ? humanized.wrapLocator(found, page) : found;
           try {
             await locator.fill(values[field]!, { timeout: 5_000 });
@@ -519,12 +540,13 @@ export function loginTool(): TurnoTool {
             throw new VaultError(`could not fill the ${field} field: ${vault.redactor.text(firstLine(error))}`);
           }
           filled.push(field);
+          if (values[field]) put.push(values[field]!);
           last = locator;
           lastField = found;
         }
 
         if (scriptRan()) {
-          for (const field of secretFields) await field.fill("", { timeout: 5_000 }).catch(() => {});
+          await empty();
           throw new VaultError(`${scriptDuringFill} The filled fields were emptied; nothing was submitted.`);
         }
         // A code sent before this fill is an old one, the code just typed included.
