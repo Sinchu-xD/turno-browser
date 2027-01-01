@@ -272,6 +272,32 @@ password fields.
 }
 ```
 
+<Figure
+  title="A batch stops at the first action that fails, or whose check does not hold"
+  description="Three steps. The agent sends the actions in one call, with browser_batch, up to 20 per call. turno runs them in order: browser_type, whose check holds because the field holds Alice; browser_click, whose check does not hold because the page does not show Saved; the actions after it do not run. turno stops the batch, and the result carries a snapshot of the page at the failure."
+  note={["The first two are the actions of the example above, whose second check also has a", { code: "url" }, ". The text also has the calls that fail before any step runs, and the dialog, which comes back with no snapshot."]}
+>
+  <Handoff
+    parties={[
+      { id: "agent", name: "The agent", tone: "agent" },
+      { id: "turno", name: "turno", tone: "turno" },
+    ]}
+    steps={[
+      { who: "agent", does: "Sends the actions in one call", detail: [{ code: "browser_batch" }, ", up to 20 per call"] },
+      {
+        who: "turno",
+        does: "Runs them in order",
+        goes: [
+          { what: { code: "browser_type" }, how: "ran", says: "Its check holds: the field holds “Alice”" },
+          { what: { code: "browser_click" }, how: "stops", says: "Its check does not hold: the page does not show “Saved”" },
+          { what: "The actions after it", how: "not-run", says: "Do not run" },
+        ],
+      },
+      { who: "turno", does: "Stops the batch", detail: "The result carries a snapshot of the page at the failure" },
+    ]}
+  />
+</Figure>
+
 When a click or a type fails because of the page, the error says why: the element that covers
 the target (a cookie banner, a dialog) with its buttons, or that the target is hidden or
 disabled, and the next step. The message starts with a code that stays the same from release to

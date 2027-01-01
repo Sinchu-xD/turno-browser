@@ -335,6 +335,33 @@ Some sites sign in with a session cookie, one without an expiry. Chrome drops th
   session cookies  the sign-in on portal.example.com uses cookies that end when Chrome closes (at an idle close too); turno-browser set work --keep-session-cookies true keeps them
 ```
 
+<Figure
+  title="A session cookie ends when Chrome closes, unless the identity keeps it"
+  description="A site signs in with a session cookie, and then Chrome closes. Two paths. By default, Chrome drops the cookie when it exits, and the identity is signed out at the next start. With --keep-session-cookies true, Chrome writes it to the profile's cookie store and loads it at the next start; the sign-in lasts until the site expires it, or until you sign out."
+  note="For the Chrome turno starts and the login window, not attach mode or another engine. The tabs of the last session do not come back. A Chrome killed less than 30 seconds after a sign-in can still lose it. The text below also has what it costs."
+>
+  <Choice
+    asks="A site signs in with a session cookie, and then Chrome closes"
+    paths={[
+      {
+        when: "By default",
+        steps: [{ does: "Chrome drops the cookie when it exits" }],
+        shows: "sign-in",
+        ends: { how: "stops", says: "Signed out at the next start" },
+      },
+      {
+        when: { code: ["--keep-session-", "cookies true"] },
+        steps: [
+          { does: "Chrome writes it to the profile's cookie store" },
+          { does: "Chrome loads it at the next start" },
+        ],
+        shows: { proof: "Inbox" },
+        ends: { how: "done", says: "The sign-in lasts until the site expires it, or until you sign out" },
+      },
+    ]}
+  />
+</Figure>
+
 `--keep-session-cookies true` keeps them. It is Chrome's own session restore (`--restore-last-session`, what "Continue where you left off" does in a person's Chrome): Chrome writes session cookies to the profile's cookie store like any other, encrypted the same way, and loads them at the next start. turno never reads or stores the values. What it costs:
 
 - The tabs of the last session do not come back. Session restore would reopen them, each loading its page again, so turno removes the ones Chrome saved (the `Sessions` folder of each profile in the identity's Chrome folder) before each start; Chrome brings back the session cookies either way. If that folder cannot be removed (on Windows, a file another program holds open), the start fails and says so instead of restoring the tabs.
