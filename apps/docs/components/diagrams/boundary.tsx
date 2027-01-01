@@ -51,12 +51,39 @@ export interface Crossing {
   outside: Outside;
 }
 
+/** One way out: where it goes, and a few words on what goes there. */
+export interface WayOut {
+  to: Words;
+  what?: Words;
+}
+
+/** The ways out that belong together, under their name. */
+export interface WaysOf {
+  of: Words;
+  out: WayOut[];
+}
+
+/** What stays on the inside, and the ways out, each under what it belongs to. */
+export interface Ways {
+  within: {
+    name: Words;
+    is?: Words;
+    /** What stays: its name for all of it, with a tick, and each thing. */
+    keeps: { name: Words; items: { what: Words; detail?: Words }[] };
+  };
+  edge: Words;
+  /** In two columns, side by side when they fit and one under the other when they do not. */
+  ways: [WaysOf[], WaysOf[]];
+}
+
 /**
  * An edge, the one dashed line of the kit, with its words on it. With `from` and `to`, a value
  * goes from the first place to the second, once, when the figure is seen, and on the other side
  * there is only its mark. With `sides`, it parts what is on one side from what is on the other.
+ * With `within` and `ways`, a line leaves what is inside and branches to each place it reaches.
  */
-export function Boundary(props: Crossing | { sides: [Side, Side]; edge: Words }) {
+export function Boundary(props: Crossing | Ways | { sides: [Side, Side]; edge: Words }) {
+  if ("ways" in props) return <Out {...props} />;
   return "sides" in props ? <Sides sides={props.sides} edge={props.edge} /> : <Value {...props} />;
 }
 
@@ -81,7 +108,7 @@ function Sides({ sides: [first, second], edge }: { sides: [Side, Side]; edge: Wo
 
 function OneSide({ side }: { side: Side }) {
   return (
-    <div className={`${k.side} ${side.file ? k.file : k.open}`}>
+    <div className={side.file ? `${k.side} ${k.file}` : k.side}>
       <div className={k.words}>
         <span className={k.big}>{say(side.name, true)}</span>
         {side.file ? (
@@ -104,6 +131,58 @@ function OneSide({ side }: { side: Side }) {
         ))}
       </ul>
       {side.foot ? <span className={k.detail}>{say(side.foot)}</span> : null}
+    </div>
+  );
+}
+
+function Out({ within, edge, ways }: Ways) {
+  return (
+    <div>
+      <div className={k.within}>
+        <div className={k.head}>
+          <Orb size={52} cursor={false} dial={false} />
+          <div className={k.words}>
+            <span className={k.big}>{say(within.name, true)}</span>
+            {within.is ? <span className={k.detail}>{say(within.is)}</span> : null}
+          </div>
+        </div>
+        <div className={k.keeps}>
+          <Outcome how="done">{say(within.keeps.name)}</Outcome>
+          <ul role="list" className={k.kept}>
+            {within.keeps.items.map((item, i) => (
+              // The items of a figure never change order, so the index is a stable key.
+              <li key={i} className={k.item}>
+                <span className={k.does}>{say(item.what)}</span>
+                {item.detail ? <span className={k.detail}>{say(item.detail)}</span> : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+      <div className={k.out}>
+        <div className={k.edge}>
+          <span>{say(edge)}</span>
+        </div>
+        <div className={k.ways}>
+          {ways.map((column, c) => (
+            <ul key={c} role="list" className={k.lane}>
+              {column.map((group, i) => (
+                <li key={i} className={k.group}>
+                  <span className={k.of}>{say(group.of, true)}</span>
+                  <ul role="list" className={k.reaches}>
+                    {group.out.map((way, j) => (
+                      <li key={j} className={k.reach}>
+                        <span className={k.does}>{say(way.to)}</span>
+                        {way.what ? <span className={k.detail}>{say(way.what)}</span> : null}
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+              ))}
+            </ul>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
