@@ -216,36 +216,56 @@ export async function solveGeetest(options: GeetestOptions): Promise<GeetestRun>
     page.off("response", onResponse);
   }
 
+  /**
+   * The kind the page has said so far, from the newest lot it asked for or the answers it gave: a
+   * beta type the policy names, or a slide the core cannot read, is a refusal here, so the loop
+   * stops before it drags or waits out a box for an answer it cannot give.
+   */
+  function kindOf(
+    reading: { value?: GeetestChallenge },
+    seen: { challenge?: GeetestChallenge; verdict?: GeetestVerdict },
+    early: GeetestChallenge | undefined,
+  ): GeetestChallenge | { refusal: string } | undefined {
+    const challenge = lastChallenge(reading, seen, early);
+    if (betaRefused && challenge !== undefined && challenge.type !== "slide") return { refusal: betaRefusal };
+    if (challenge?.type === "slide" && plannerSource() !== "native")
+      return {
+        refusal: `the slide needs the native addon for its outline scan (${plannerReason() ?? "not loaded"}); build it with pnpm native:build, or hand the slide to the person`,
+      };
+    return challenge;
+  }
+
   /** The slide, when its switch is on, its images arrived and the page shows a button. */
   async function answerSlide(): Promise<GeetestVerdict | { refusal: string }> {
     if (!allowed) return { state: "asked-again" };
     let misses = 0;
     let puzzles = 0;
     let verdictWaited = false;
+    // The kind is read before the first wait and again after each refresh, from the page's own
+    // answers: a beta type the policy names, or a slide the core cannot read, is refused as soon
+    // as those answers are read. The old code read them only after a wait, and a page whose
+    // answers named no type had its whole box waited out before anything was decided.
+    let read = kindOf(challengeReading, seen, early);
+    let readFrom = lastChallenge(challengeReading, seen, early);
     while (Date.now() - overallStart < overallMs && puzzles < MAX_PUZZLES && misses < MAX_MISSES) {
+      if (read !== undefined && "refusal" in read) return read;
       // The verdict is read from the tab's own list: this page emits no network event here.
       const verdict = await lateVerdict(options.requests);
       // A refusal is answered with a fresh lot the page asks for next: the newest one, not a retry.
       if (verdict?.state === "failed") {
         await wait(RETRY_WAIT_MS);
         await refreshChallenge(options.requests, challengeReading);
+        readFrom = lastChallenge(challengeReading, seen, early);
+        read = kindOf(challengeReading, seen, early);
         continue;
       }
       if (verdict) return verdict;
       if (seen.verdict) return seen.verdict;
-      // A kind is read from any answer: a drag is for a slide, and only a slide.
-      const challenge = lastChallenge(challengeReading, seen, early);
-      // The policy names the beta types, and this challenge is one of them: no puzzle, no solver.
-      if (betaRefused && challenge !== undefined && challenge.type !== "slide") return { state: "asked-again" };
-      // The slide's answer is the core's outline scan, so without the addon there is nothing to
-      // drag: a slide the policy names stops here, and one it does not goes to the solver below.
-      if (challenge?.type === "slide" && plannerSource() !== "native") {
-        return allowed
-          ? {
-              refusal: `the slide needs the native addon for its outline scan (${plannerReason() ?? "not loaded"}); build it with pnpm native:build, or hand the slide to the person`,
-            }
-          : { state: "asked-again" };
-      }
+      // What arrived while the verdict was awaited is read now: a drag is for a slide, only a slide.
+      const reread = kindOf(challengeReading, seen, early);
+      if (reread !== undefined && "refusal" in reread) return reread;
+      if (reread !== undefined) read = reread;
+      const challenge = read;
       if (challenge?.type === "slide" && challenge.bg && challenge.slice) {
         const button = page.locator(".geetest_btn").first();
         const box = await button.boundingBox({ timeout: 3_000 }).catch(() => null);
@@ -300,6 +320,13 @@ export async function solveGeetest(options: GeetestOptions): Promise<GeetestRun>
         continue;
       }
       await refreshChallenge(options.requests, challengeReading);
+      // A refresh that brought no new lot: the answers just read named no type, and a slide's
+      // images arrive rich in these bodies, so a slide is not waiting to be shown. One more wait
+      // would only meet the same answers, so the loop ends before it.
+      const newest = lastChallenge(challengeReading, seen, early);
+      if (newest === readFrom) return { state: "asked-again" };
+      readFrom = newest;
+      read = kindOf(challengeReading, seen, early);
       await wait(250);
     }
     // The verdict the last drag earned, when the page answered after the loop's last read.

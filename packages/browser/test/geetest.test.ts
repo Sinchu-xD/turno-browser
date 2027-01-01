@@ -385,19 +385,52 @@ describe("a GeeTest the core cannot read", () => {
     expect(run.refusal).toContain("the native addon");
   });
 
-  it("refuses the slide before it drags, and says what to build", async () => {
-    const run = await solveGeetest({
-      page: { on: () => undefined, off: () => undefined, evaluate: async () => 0 } as never,
-      requests: async () => [],
-      context: {} as never,
-      input: { remember: () => undefined } as never,
-      identity: { id: "slide", env: {} },
-      settings: { consent: "full", captchaLocal: { geetest: "on" } },
-      timeoutMs: 500,
-      maxTotalMs: 2_000,
-    });
-    // With the addon the slide is answered (or its lot missed) and no refusal comes; without it,
-    // the refusal names the build.
-    if (!native) expect(run.refusal).toContain("pnpm native:build");
+  it("refuses the slide once its answers are read, and says what to build", async () => {
+    // A slide the page asked for while it loaded: without the addon the loop stops on it as soon
+    // as it reads those answers, with the refusal that asks for the build.
+    const run = await withoutAddon(() =>
+      solveGeetest({
+        page: fakePage().page as never,
+        requests: async () => [
+          {
+            url: "https://gcaptcha4.geetest.com/load?callback=cb",
+            body: async () => 'cb({"status":"success","data":{"captcha_type":"slide","lot_number":"l"}})',
+          },
+        ],
+        context: {} as never,
+        input: { remember: () => undefined } as never,
+        identity: { id: "slide", env: {} },
+        settings: { consent: "full", captchaLocal: { geetest: "on" } },
+        timeoutMs: 500,
+        maxTotalMs: 2_000,
+      }),
+    );
+    expect(run.refusal).toContain("pnpm native:build");
+    expect(run.verdict).toBeUndefined();
+  });
+
+  it("ends its box when a refresh brings no new lot, without the addon", async () => {
+    // The answers are the page itself and nothing new ever comes. Each refresh is counted, so the
+    // two orders are told apart by events, not by time: the loop reads once before its first wait
+    // and once more, and stops there. The old code kept waiting until its box ran out.
+    let reads = 0;
+    const run = await withoutAddon(() =>
+      solveGeetest({
+        page: fakePage().page as never,
+        requests: async () => {
+          reads += 1;
+          return [{ url: "https://example.com/signup", body: async () => "" }];
+        },
+        context: {} as never,
+        input: { remember: () => undefined } as never,
+        identity: { id: "slide", env: {} },
+        settings: { consent: "full", captchaLocal: { geetest: "on" } },
+        timeoutMs: 300,
+        maxTotalMs: 2_000,
+      }),
+    );
+    expect(run.refusal).toBeUndefined();
+    expect(run.verdict?.state).toBe("asked-again");
+    expect(reads).toBe(3);
   });
 });

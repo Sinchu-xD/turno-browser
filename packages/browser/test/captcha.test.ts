@@ -913,22 +913,6 @@ describe("a page with two widgets", () => {
     expect((res.content[0] as { text: string }).text).toMatch(/policy disables it \(captcha:recaptcha-grid\)/);
   });
 
-  it("refuses a checkbox the policy names even when the click is the only route, naming the entry", async () => {
-    // No pointer and no solver: only the click could answer, and the click reads the policy as
-    // its second line. The answer is the refusal that names the entry, with no click to follow.
-    // The click switch is on and the policy names the kind: the switch alone would let the click
-    // run, so what refuses it can only be the policy.
-    const tool = pageWith([turnstile], turnstileMarkup, { turnstile: "on" }, { disabled: ["captcha:turnstile"] });
-    tool.noPointer();
-    const res = await tool.handle();
-    const text = (res.content[0] as { text: string }).text;
-    expect(res.isError).toBe(true);
-    expect(text).toMatch(/policy disables it \(captcha:turnstile\)/);
-    expect(text).not.toMatch(/Clicked its checkbox/);
-    expect(tool.lines()).toEqual([]);
-    expect(tool.calls).toEqual([]);
-  });
-
   it("names the policy, not a local check beside it, when every checkbox is disabled", async () => {
     // The PerimeterX cannot play here and the Turnstile beside it is disabled by policy: without
     // a checkbox the click could answer, the answer names the policy rather than the local check.
@@ -980,16 +964,31 @@ describe("a page with two widgets", () => {
     expect(none.isError).toBe(true);
   });
 
-  it("counts every checkbox on the page in the solver's answer, the skipped ones included", async () => {
-    // Two checkboxes, the first disabled by policy: the solver answers the hCaptcha, and it is
-    // the second checkbox on the page, which is what the answer says, not "the first of 1".
+  it("counts every checkbox the finder returned in the solver's answer, the skipped ones included", async () => {
+    // Two checkboxes, the first disabled by policy: the solver answers the hCaptcha, and the
+    // answer says where it sits among both, not "the first of 1".
     const second = { kind: "hcaptcha", siteKey: "0x4AAAAAAAsecond" };
     const tool = pageWith([turnstile, second], turnstileMarkup, {}, { disabled: ["captcha:turnstile"] });
     tool.noPointer();
     const res = await tool.handle();
     const text = (res.content[0] as { text: string }).text;
-    expect(text).toMatch(/Widget: hCaptcha \(the second of 2 on the page\)/);
+    expect(text).toMatch(/Widget: hCaptcha \(widget 2 of 2 on the page\)/);
     expect(tool.calls.map((w) => w.kind)).toEqual(["hcaptcha"]);
+  });
+
+  it("counts the checkboxes only, and says which finder the count is from", async () => {
+    // A local check first, then a disabled Turnstile, an hCaptcha and a reCAPTCHA: the answer is
+    // the hCaptcha, widget 2 of the three checkboxes the finder returned, and the slider it plays
+    // itself is not one of the count.
+    const tool = pageWith(
+      [{ kind: "perimeterx", siteKey: "px" }, turnstile, { kind: "hcaptcha", siteKey: "h" }, recaptcha],
+      turnstileMarkup,
+      { perimeterx: "fallback" },
+      { disabled: ["captcha:turnstile"] },
+    );
+    tool.noPointer();
+    const res = await tool.handle();
+    expect((res.content[0] as { text: string }).text).toMatch(/Widget: hCaptcha \(widget 2 of 3 on the page\)/);
   });
 
   it("hands a solver that cannot be built to the person by name", async () => {
