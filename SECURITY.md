@@ -435,7 +435,10 @@ What it does not guard against:
   restoring it; that is partial hardening, since a script in the page can change the attribute
   back, and the page can see the attribute change. The field also keeps its own autocomplete
   value in a `data-saved-autocomplete` attribute, which the page can read and which stays after
-  the call. A password typed by a person in a step is guarded the same way, by the hold.
+  the call. `browser_login` treats that label the same as the page's own autocomplete, on any
+  input that carries it and not only on the fields the current sign-in marked, so a later call
+  on the same page finds a field an earlier call marked; teach mode and flow tests read the
+  same selectors. A password typed by a person in a step is guarded the same way, by the hold.
 - A script (`browser_evaluate`, `browser_evaluate_page`, `browser_run_code_unsafe`) can
   transform a cookie or token before returning it, a screenshot shows what the page shows
   outside the fields it covers, and
@@ -530,9 +533,11 @@ What it costs:
 
 ### Recordings and flows
 
-Off by default. `browser_record` saves a flow (the agent's tool calls and the elements they
-targeted) and identity.json `record` saves every session as a flow, a Playwright trace and a
-screenshot per action. Flows are files of mode 600 under `~/.local/share/turno/browser/flows/`;
+`browser_record` saves a flow (the agent's tool calls and the elements they targeted) when the
+agent asks. identity.json `record` saves every session of an identity as a flow and a screenshot
+per action, both on by default (`--record-flows false` and `--record-screenshots false` turn them
+off), and as a Playwright trace only with `--record-traces true`: traces are not recorded by
+default. Flows are files of mode 600 under `~/.local/share/turno/browser/flows/`;
 traces and screenshots are under the identity's state folder, capped in size.
 
 - A flow keeps typed text as parameters. A sensitive parameter keeps no value: a password,
