@@ -255,6 +255,20 @@ async function findField(frames: Frame[], field: Field, skip: Locator[] = []): P
   return undefined;
 }
 
+/**
+ * What a field holds when it takes no input (disabled or read-only), or undefined when it takes
+ * input or cannot be read (a read that fails, a locator without the method): then it is filled
+ * as before. Only its value comes out of the page; nothing goes in.
+ */
+async function lockedValue(locator: Locator): Promise<string | undefined> {
+  try {
+    if (await locator.isEditable({ timeout: 2_000 })) return undefined;
+    return await locator.inputValue({ timeout: 2_000 });
+  } catch {
+    return undefined;
+  }
+}
+
 /** A field the model named: a snapshot ref or a selector, checked like a found one. */
 async function namedField(page: Page, target: string, field: Field, site: VaultSite): Promise<Locator> {
   const locator = await pick(/^(f\d+)?e\d+$/.test(target) ? page.getByRef(target) : page.locator(target));
@@ -427,6 +441,27 @@ export function loginTool(): TurnoTool {
             `"${siteKey}" holds passkeys only, no password${unavailable ? `, and ${unavailable.replace(/: sign in with method "password"$/, "")}` : ': sign in with method "passkey"'}`,
           );
         const skipped: string[] = [];
+        // On a later step of a sign-in, the username input may stay on the page disabled or
+        // read-only, holding the username the first step took: it cannot be filled, and is left
+        // as it is. Read in Node, so no value goes into the page. One that holds nothing is
+        // filled as before, and that fill fails.
+        // One that holds another username stops the call with nothing filled: the password goes
+        // only with the vault's username, as when it is filled. An input locked at this check and
+        // enabled later stops too, where the fill would have waited and overwritten it; the stop
+        // fills nothing, so it is kept.
+        // The match is trimmed and ignores case: sites echo a username back in another case (a
+        // user ID in capitals). A site that tells two accounts apart by case alone is a rare case,
+        // accepted here.
+        const username = fields.get("username");
+        const held = username ? await lockedValue(username) : undefined;
+        if (held?.trim()) {
+          if (held.trim().toLowerCase() !== credential.username.trim().toLowerCase())
+            throw new VaultError(
+              `the username field is disabled or read-only and holds another username than the one stored for "${siteKey}"; nothing was filled. Go back to the first step of the sign-in, or sign out, and call browser_login again`,
+            );
+          fields.delete("username");
+          skipped.push("the username (already on the page, in a disabled or read-only field)");
+        }
         if (extras.missing.length)
           skipped.push(
             `the ${list(extras.missing)} (no field of the page matched; ${refHint(extras.missing.some((n) => !site.choices.includes(n)))})`,
